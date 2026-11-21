@@ -11,6 +11,7 @@ public static class Commands
         ["auth/factotum"] = Factotum.MainAsync,
         ["auth/newns"] = AuthNewns.MainAsync,
         ["auth/secstore"] = Secstore.MainAsync,
+        ["auth/secstore2"] = Secstore2.MainAsync,
         ["auth/secstored"] = Secstored.MainAsync,
         ["auth/secuser"] = Secuser.MainAsync,
         ["aux/listen"] = Listen.MainAsync,

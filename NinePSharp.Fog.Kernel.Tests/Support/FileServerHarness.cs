@@ -101,6 +101,9 @@ public sealed class FileServerHarness : INinePFSDispatcher, INinePSessionLifecyc
     // An open of this file is refused with this error.
     public (string File, string Error)? Refusal { get; set; }
 
+    // A wstat of a file whose name starts with this is refused with this error.
+    public (string Prefix, string Error)? WStatRefusal { get; set; }
+
     // An open of the file gives the qid of the other, or of the root for "/": as a clone file's
     // gives its conversation's, or drawterm's union /dev #c's.
     public (string File, string As)? OpensAs { get; set; }
@@ -162,8 +165,13 @@ public sealed class FileServerHarness : INinePFSDispatcher, INinePSessionLifecyc
                 }
 
                 break;
-            case NinePMessage.MsgTwstat:
+            case NinePMessage.MsgTwstat wstat:
                 WStats++;
+                if (WStatRefusal is { } unchanged && opened.TryGetValue(wstat.Item.Fid, out string? named) && named.StartsWith(unchanged.Prefix, StringComparison.Ordinal))
+                {
+                    return new Rerror(wstat.Item.Tag, unchanged.Error);
+                }
+
                 break;
             case NinePMessage.MsgTwalk walked:
                 Walks.Enqueue(walked.Item.Wname.Length);
