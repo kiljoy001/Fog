@@ -102,7 +102,7 @@ public sealed class Lib9pTests : IAsyncLifetime
         Assert.Equal((byte)MessageTypes.Rattach, (await RpcAsync(t => new Tattach(t, 1, 5, "glenda", string.Empty)))[4]);
         Assert.Contains("attach afid 5", seen);
         Assert.Equal((byte)MessageTypes.Rclunk, (await RpcAsync(t => new Tclunk(t, 5)))[4]);
-        Assert.Equal([5u], Destroyed());
+        await DestroyedAsync(5);
         Assert.Equal("who?", Error(await RpcAsync(t => new Tauth(t, 6, "bad", string.Empty))));
         Assert.Equal("unknown fid", Error(await RpcAsync(t => new Tattach(t, 2, 6, "glenda", string.Empty))));
         Assert.Equal((byte)MessageTypes.Rauth, (await RpcAsync(t => new Tauth(t, 6, "glenda", string.Empty)))[4]);
@@ -142,7 +142,7 @@ public sealed class Lib9pTests : IAsyncLifetime
         Assert.Equal(["remove 1", "remove 2"], seen.Where(s => s.StartsWith("remove", StringComparison.Ordinal)));
         Assert.Equal("unknown fid", Error(await RpcAsync(t => new Tstat(t, 2))));
         Assert.Equal("unknown fid", Error(await RpcAsync(t => new Tstat(t, 3))));
-        Assert.Equal([2u, 3u], Destroyed());
+        await DestroyedAsync(2, 3);
     }
 
     [Fact]
@@ -231,11 +231,11 @@ public sealed class Lib9pTests : IAsyncLifetime
         Assert.Empty(Destroyed());
         await RespondParkedAsync();
         Assert.Equal(["parked"], await RepliesAsync(read));
-        Assert.Equal([2u], Destroyed());
+        await DestroyedAsync(2);
         Assert.Single(new Rwalk(await RpcAsync(t => new Twalk(t, 1, 1, ["f"]))).Wqid);
         Assert.Equal([2u], Destroyed());
         Assert.Equal((byte)MessageTypes.Rclunk, (await RpcAsync(t => new Tclunk(t, 1)))[4]);
-        Assert.Equal([2u, 1u], Destroyed());
+        await DestroyedAsync(2, 1);
     }
 
     [Fact]
@@ -251,7 +251,7 @@ public sealed class Lib9pTests : IAsyncLifetime
         Assert.Equal((byte)MessageTypes.Rclunk, (await RpcAsync(t => new Tclunk(t, 2)))[4]);
         await RespondParkedAsync();
         Assert.Equal(["parked", string.Empty], await RepliesAsync(read, flush));
-        Assert.Equal([2u], Destroyed());
+        await DestroyedAsync(2);
         Assert.Equal(string.Empty, Text(await RpcAsync(t => new Tflush(t, 999))));
 
         // A flush of its own tag waits for its own answer, in lib9p's rflush as here, and gets none.
@@ -276,7 +276,7 @@ public sealed class Lib9pTests : IAsyncLifetime
         Assert.Empty(Destroyed());
         Assert.Equal((byte)MessageTypes.Rstat, (await RpcAsync(t => new Tstat(t, 2)))[4]);
         Assert.Equal((byte)MessageTypes.Rclunk, (await RpcAsync(t => new Tclunk(t, 2)))[4]);
-        Assert.Equal([2u], Destroyed());
+        await DestroyedAsync(2);
     }
 
     [Fact]
@@ -574,6 +574,14 @@ public sealed class Lib9pTests : IAsyncLifetime
         }
 
         return last;
+    }
+
+    // The fids let go, once the server has let them go: lib9p, as Srv, closes a request's fids
+    // after writing its answer, so the answer can come first.
+    private async Task DestroyedAsync(params uint[] want)
+    {
+        await WaitForAsync(() => Destroyed().SequenceEqual(want));
+        Assert.Equal(want, Destroyed());
     }
 
     private List<uint> Destroyed() => [.. seen.Where(s => s.StartsWith("destroy ", StringComparison.Ordinal)).Select(s => uint.Parse(s[8..], System.Globalization.CultureInfo.InvariantCulture))];
