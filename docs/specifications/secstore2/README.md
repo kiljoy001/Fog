@@ -135,15 +135,20 @@ messages and the statuses are the C build's.
   refused; the KDF bounds refused before deriving.
 - **The command through Fog's processes**, as secstore's tests run secstore: the scenarios of
   `Secstore2.feature`, which are `test.sh`'s and `test.rc`'s checks.
-- **Against the C build on 9front.** The 9front oracle builds `hellatablet/secstore2`; a store
-  Fog writes is listed, verified and read there, and a store 9front writes is read by Fog.
+- **Against the C build on 9front.** `hellatablet/secstore2` built on 9front listed, verified
+  and read stores Fog wrote, and wrote stores Fog read. Two of the stores 9front wrote are kept
+  in `NinePSharp.Fog.Rc.Tests/Data/sc2`: `c`, alice's store as the C build put it, with the
+  digests its `digest` printed, and `passwd`, such a store holding a file Fog put, after the C
+  build's `passwd`. `Sc2Tests` opens both with the real Argon2id, and checks that the old
+  password no longer opens Fog's file.
 - **Mutation.** The new files join `fog-commands-auth` at 100%.
 
 Argon2id over 256 MiB takes seconds, and the gate runs each test under every mutant that
 reaches it. The command's tests run with the KDF replaced through an `AsyncLocal` seam, as
 `Authsrv.Random` replaces secstore's randomness, deriving a key from the password, salt and
-parameters by BLAKE2b; separate tests hold the real derivation to RFC 9106 and the format's
-vector, and check the command uses it when no test replaces it.
+parameters by BLAKE2b; separate tests hold the real derivation to RFC 9106, the format's
+vector and the 9front stores, and check the command uses it when no test replaces it. A
+fixture store derives once for all its files, since they share one KDF.
 
 ## Order of work
 

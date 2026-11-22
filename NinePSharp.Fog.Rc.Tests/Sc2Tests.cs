@@ -12,6 +12,13 @@ public sealed class Sc2Tests : IDisposable
     private const string Pass = "correct horse battery staple";
     private const string Plain = "key proto=pass service=test user=alice !password=hunter2\nkey proto=pass service=other user=bob !password=correct-horse\n";
 
+    // The plaintexts put into the stores in Data/sc2.
+    private const string Factotum = "key proto=pass service=test user=alice !password=hunter2\nkey proto=pass service=other user=alice !password=swordfish\n";
+
+    private static readonly string Notes = string.Concat(Enumerable.Range(1, 6).Select(i => $"line {i} of the notes, long enough to run past one ChaCha20 block\n"));
+
+    private static readonly string Fixtures = Path.Combine(AppContext.BaseDirectory, "Data", "sc2");
+
     public void Dispose() => Sc2.Kdf.Value = null;
 
     [Fact]
@@ -238,6 +245,39 @@ public sealed class Sc2Tests : IDisposable
         }
     }
 
+    // Data/sc2/c is alice's store as the C build put it on 9front with the password "c pass".
+    // Each file opens with the one key its shared KDF gives, and its digest is the one the C
+    // build's digest printed.
+    [Fact]
+    public void TheCBuildsStoreOpensWithItsDigests()
+    {
+        Dictionary<string, byte[]> files = Store("c", "c pass", (1, 1));
+        Assert.Equal(["empty", "factotum", "notes"], files.Keys.Order());
+        Assert.Equal(Factotum, Encoding.ASCII.GetString(files["factotum"]));
+        Assert.Equal(Notes, Encoding.ASCII.GetString(files["notes"]));
+        Assert.Empty(files["empty"]);
+        Assert.Equal("273c5049fb73dcd0483ea89e2b653c6c238219fd6bcbfa4c94b5f67304e6caaf", Hex(Path.Combine(Fixtures, "c", "factotum")));
+        Assert.Equal("d01ef56247305e2cff85ab759059a51f420cec551bd6d98446840a94e212e8c0", Hex(Path.Combine(Fixtures, "c", "notes")));
+        Assert.Equal("93421f05c506f803f80a29fb094ec9b9e0cb825458c447d04922bf55e7191a7c", Hex(Path.Combine(Fixtures, "c", "empty")));
+    }
+
+    // Data/sc2/passwd is such a store, with fogadd put by Fog, after the C build's passwd to
+    // "c new" on 9front: every file has the new epoch, revision and KDF, and the old password no
+    // longer opens Fog's file.
+    [Fact]
+    public void TheCBuildsPasswdOverFogsFileOpensWithTheNewPassword()
+    {
+        Dictionary<string, byte[]> files = Store("passwd", "c new", (2, 2));
+        Assert.Equal(["empty", "factotum", "fogadd", "notes"], files.Keys.Order());
+        Assert.Equal("written by fog into the c store\n", Encoding.ASCII.GetString(files["fogadd"]));
+        Assert.Equal(Factotum, Encoding.ASCII.GetString(files["factotum"]));
+        Assert.Equal(Notes, Encoding.ASCII.GetString(files["notes"]));
+        Assert.Empty(files["empty"]);
+
+        byte[] blob = File.ReadAllBytes(Path.Combine(Fixtures, "passwd", "fogadd"));
+        Assert.Equal("wrong password or corrupt file", Sc2.Open(blob, "c pass"u8, out _, out _));
+    }
+
     [Fact]
     public void ANewHeaderHasTheDefaults()
     {
@@ -258,6 +298,36 @@ public sealed class Sc2Tests : IDisposable
         Assert.Null(Sc2.Seal(h, Encoding.ASCII.GetBytes(Pass), Encoding.ASCII.GetBytes(Plain), out byte[] blob));
         return (blob, h);
     }
+
+    // A fixture store's files by name, opened with the key derived once from the first file's
+    // header, after checking every file is alice's, under its own name, with the store's epoch,
+    // revision and KDF.
+    private static Dictionary<string, byte[]> Store(string dir, string pass, (uint Epoch, uint Rev) want)
+    {
+        Dictionary<string, byte[]> files = [];
+        Sc2head? first = null;
+        byte[] key = new byte[Sc2.Keylen];
+        foreach (string path in Directory.GetFiles(Path.Combine(Fixtures, dir)))
+        {
+            byte[] blob = File.ReadAllBytes(path);
+            Assert.Null(Sc2.Parse(blob, out Sc2head h));
+            Assert.Equal(("alice", Path.GetFileName(path), want.Epoch, want.Rev), (h.Owner, h.Name, h.Epoch, h.Rev));
+            if (first is null)
+            {
+                first = h;
+                Assert.Equal((3u, 262144u, 1u), (h.T, h.M, h.P));
+                Assert.Null(Sc2.Derive(h, Encoding.ASCII.GetBytes(pass), key));
+            }
+
+            Assert.True(Sc2.SameKdf(first, h));
+            Assert.Null(Sc2.OpenKey(blob, h, key, out byte[] pt));
+            files[h.Name] = pt;
+        }
+
+        return files;
+    }
+
+    private static string Hex(string path) => Convert.ToHexString(Sc2.Digest(File.ReadAllBytes(path))).ToLowerInvariant();
 
     private static byte[] Sealed(out Sc2head h)
     {

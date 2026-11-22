@@ -52,6 +52,7 @@
     <None Update="Data\awk\**" CopyToOutputDirectory="PreserveNewest" />
     <None Update="Data\tm\**" CopyToOutputDirectory="PreserveNewest" />
     <None Update="Data\diff\**" CopyToOutputDirectory="PreserveNewest" />
+    <None Update="Data\sc2\**" CopyToOutputDirectory="PreserveNewest" />
   </ItemGroup>
 
 </Project>
