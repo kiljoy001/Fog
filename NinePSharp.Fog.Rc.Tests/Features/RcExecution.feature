@@ -7439,10 +7439,10 @@ Feature: rc runs scripts as 9front rc does
       """
       auth/secuser glenda </dev/cons >/dev/null
       auth/secstored -s tcp!127.0.0.1!17356 >/dev/null >[2=1]
-      while(! ~ `{cat /net/tcp/*/local >[2]/dev/null} *!17356*) sleep 0.1
+      tries=(); while(! ~ `{cat /net/tcp/*/local >[2]/dev/null} *!17356*){ if(~ $#tries 300) exit 'never came'; tries=($tries 1); sleep 0.1 }
       cd /tmp; echo hello there >notes
       echo secretpw | auth/secstore -i -s tcp!127.0.0.1!17356 -u glenda -p notes
-      while(! test -s /adm/secstore/store/glenda/notes) sleep 0.1
+      tries=(); while(! test -s /adm/secstore/store/glenda/notes){ if(~ $#tries 300) exit 'never came'; tries=($tries 1); sleep 0.1 }
       rm notes
       echo secretpw | auth/secstore -i -s tcp!127.0.0.1!17356 -u glenda -g notes; cat notes
       echo secretpw | auth/secstore -iv -s tcp!127.0.0.1!17356 -u glenda -G notes
@@ -7471,10 +7471,10 @@ Feature: rc runs scripts as 9front rc does
       """
       auth/secuser glenda </dev/cons >/dev/null
       auth/secstored -s tcp!127.0.0.1!17357 >/dev/null >[2=1]
-      while(! ~ `{cat /net/tcp/*/local >[2]/dev/null} *!17357*) sleep 0.1
+      tries=(); while(! ~ `{cat /net/tcp/*/local >[2]/dev/null} *!17357*){ if(~ $#tries 300) exit 'never came'; tries=($tries 1); sleep 0.1 }
       echo wrongpw | auth/secstore -i -s tcp!127.0.0.1!17357 -u glenda -G notes
       ~ $status *'invalid password on standard input' && echo refused
-      while(! ~ `{cat /adm/secstore/who/glenda} *failed*) sleep 0.1
+      tries=(); while(! ~ `{cat /adm/secstore/who/glenda} *failed*){ if(~ $#tries 300) exit 'never came'; tries=($tries 1); sleep 0.1 }
       cat /adm/secstore/who/glenda
       echo anything | auth/secstore -i -s tcp!127.0.0.1!17357 -u nobody -G notes
       ~ $status *'invalid password on standard input' && echo refused
@@ -7497,10 +7497,10 @@ Feature: rc runs scripts as 9front rc does
       """
       auth/secuser glenda </dev/cons >/dev/null
       auth/secstored -s tcp!127.0.0.1!17358 >/dev/null >[2=1]
-      while(! ~ `{cat /net/tcp/*/local >[2]/dev/null} *!17358*) sleep 0.1
+      tries=(); while(! ~ `{cat /net/tcp/*/local >[2]/dev/null} *!17358*){ if(~ $#tries 300) exit 'never came'; tries=($tries 1); sleep 0.1 }
       cd /tmp; echo hello there >notes
       echo secretpw | auth/secstore -i -s tcp!127.0.0.1!17358 -u glenda -p notes
-      while(! test -s /adm/secstore/store/glenda/notes) sleep 0.1
+      tries=(); while(! test -s /adm/secstore/store/glenda/notes){ if(~ $#tries 300) exit 'never came'; tries=($tries 1); sleep 0.1 }
       echo secretpw | auth/secstore -i -s tcp!127.0.0.1!17358 -u glenda -r notes
       while(test -e /adm/secstore/store/glenda/notes) sleep 0.1
       echo secretpw | auth/secstore -i -s tcp!127.0.0.1!17358 -u glenda -G notes
@@ -7527,13 +7527,13 @@ Feature: rc runs scripts as 9front rc does
       """
       auth/secuser glenda </dev/cons >/dev/null
       auth/secstored -s tcp!127.0.0.1!17359 >/dev/null >[2=1]
-      while(! ~ `{cat /net/tcp/*/local >[2]/dev/null} *!17359*) sleep 0.1
+      tries=(); while(! ~ `{cat /net/tcp/*/local >[2]/dev/null} *!17359*){ if(~ $#tries 300) exit 'never came'; tries=($tries 1); sleep 0.1 }
       cd /tmp; echo hello there >clear
       echo key |[3=1] auth/aescbc -i -e <clear >c.aes
       echo key |[3=1] auth/aescbc -i -d <c.aes
       echo wrongkey |[3=1] auth/aescbc -i -d <c.aes >/dev/null
       echo secretpw | auth/secstore -i -s tcp!127.0.0.1!17359 -u glenda -p clear >[2]/dev/null
-      while(! test -s /adm/secstore/store/glenda/clear) sleep 0.1
+      tries=(); while(! test -s /adm/secstore/store/glenda/clear){ if(~ $#tries 300) exit 'never came'; tries=($tries 1); sleep 0.1 }
       echo secretpw |[3=1] auth/aescbc -i -d </adm/secstore/store/glenda/clear
       auth/aescbc -x x
       """
@@ -7554,7 +7554,7 @@ Feature: rc runs scripts as 9front rc does
       """
       auth/secuser glenda </dev/cons >/dev/null
       auth/secstored -s tcp!127.0.0.1!17360 >/dev/null >[2=1]
-      while(! ~ `{cat /net/tcp/*/local >[2]/dev/null} *!17360*) sleep 0.1
+      tries=(); while(! ~ `{cat /net/tcp/*/local >[2]/dev/null} *!17360*){ if(~ $#tries 300) exit 'never came'; tries=($tries 1); sleep 0.1 }
       echo DISABLED >>/adm/secstore/who/glenda
       echo secretpw | auth/secstore -i -s tcp!127.0.0.1!17360 -u glenda -G notes
       echo 'exp 1700000000' >/adm/secstore/who/glenda
@@ -7575,15 +7575,15 @@ Feature: rc runs scripts as 9front rc does
       """
       auth/secuser glenda </dev/cons >/dev/null
       auth/secstored -s tcp!127.0.0.1!17361 >/dev/null >[2=1]
-      while(! ~ `{cat /net/tcp/*/local >[2]/dev/null} *!17361*) sleep 0.1
+      tries=(); while(! ~ `{cat /net/tcp/*/local >[2]/dev/null} *!17361*){ if(~ $#tries 300) exit 'never came'; tries=($tries 1); sleep 0.1 }
       cd /tmp; echo hello there >notes
       echo secretpw | auth/secstore -i -s tcp!127.0.0.1!17361 -u glenda -p notes >[2]/dev/null
-      while(! test -s /adm/secstore/store/glenda/notes) sleep 0.1
+      tries=(); while(! test -s /adm/secstore/store/glenda/notes){ if(~ $#tries 300) exit 'never came'; tries=($tries 1); sleep 0.1 }
       auth/secstore -c -s tcp!127.0.0.1!17361 -u glenda
       echo newsecretpw | auth/secstore -i -s tcp!127.0.0.1!17361 -u glenda -G notes
       echo secretpw | auth/secstore -i -s tcp!127.0.0.1!17361 -u glenda -G notes
       ~ $status *'invalid password on standard input' && echo the old one is refused
-      while(! ~ `{cat /adm/secstore/who/glenda} *failed*) sleep 0.1
+      tries=(); while(! ~ `{cat /adm/secstore/who/glenda} *failed*){ if(~ $#tries 300) exit 'never came'; tries=($tries 1); sleep 0.1 }
       cat /adm/secstore/who/glenda
       """
     Then it prints
@@ -7608,7 +7608,7 @@ Feature: rc runs scripts as 9front rc does
       """
       auth/secuser glenda </dev/cons >/dev/null
       auth/secstored -R -s tcp!127.0.0.1!17362 >/dev/null >[2=1]
-      while(! ~ `{cat /net/tcp/*/local >[2]/dev/null} *!17362*) sleep 0.1
+      tries=(); while(! ~ `{cat /net/tcp/*/local >[2]/dev/null} *!17362*){ if(~ $#tries 300) exit 'never came'; tries=($tries 1); sleep 0.1 }
       {echo secretpw; echo 1234567890} | auth/secstore -i -s tcp!127.0.0.1!17362 -u glenda -G notes
       echo -n secretpw | auth/secstore -i -s tcp!127.0.0.1!17362 -u glenda -G notes
       ~ $status *'missing PIN+SecureID on standard input' && echo no PIN
