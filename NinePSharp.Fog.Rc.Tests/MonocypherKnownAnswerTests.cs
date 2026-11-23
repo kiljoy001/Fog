@@ -1,3 +1,4 @@
+using System.Numerics;
 using System.Text;
 using NinePSharp.Fog.Commands;
 using Xunit;
@@ -5,9 +6,10 @@ using Xunit;
 namespace NinePSharp.Fog.Rc.Tests;
 
 // secstore2's primitives, Monocypher's ported, against answers computed apart from them: the
-// published vectors of RFC 7693, RFC 8439, RFC 9106 and draft-irtf-cfrg-xchacha-03, Python's
-// hashlib for BLAKE2b and a Python Poly1305 from its definition, each agreeing with Monocypher
-// 4.0.2 in C, and Monocypher for the Argon2id parameters RFC 9106 has no vector for.
+// published vectors of RFC 7693, RFC 7748, RFC 8439, RFC 9106 and draft-irtf-cfrg-xchacha-03,
+// Python's hashlib for BLAKE2b, a Python Poly1305 from its definition and a Python EdDSA from
+// RFC 8032, each agreeing with Monocypher 4.0.2 in C, and Monocypher for the Argon2id
+// parameters RFC 9106 has no vector for and EdDSA's BLAKE2b, which no RFC has a vector for.
 public sealed class MonocypherKnownAnswerTests
 {
     private const string Sunscreen = "Ladies and Gentlemen of the class of '99: If I could offer you only one tip for the future, sunscreen would be it.";
@@ -248,6 +250,190 @@ public sealed class MonocypherKnownAnswerTests
         Assert.Throws<ArgumentOutOfRangeException>(() => Argon2.Argon2id(new byte[32], "p"u8, "saltsalt"u8, 15, 1, 2));
         Argon2.Argon2id(new byte[4], "p"u8, "saltsalt"u8, 16, 1, 2);
     }
+
+    [Theory]
+    [InlineData("a546e36bf0527c9d3b16154b82465edd62144c0ac1fc5a18506a2244ba449ac4", "e6db6867583030db3594c1a424b15f7c726624ec26b3353b10a903a6d0ab1c4c", "c3da55379de9c6908e94ea4df28d084f32eccf03491c71f754b4075577a28552")]
+    [InlineData("4b66e9d4d1b4673c5ad22691957d6af5c11b6421e0ea01d42ca4169e7918ba0d", "e5210f12786811d3f4b7959d0538ae2c31dbe7106fc03c3efc4cd549c715a493", "95cbde9476e8907d7aade45cb4b873f88b595a68799fa152e6f8f7647aac7957")]
+    public void X25519GivesRfc7748sAnswers(string scalar, string u, string want)
+    {
+        byte[] shared = new byte[32];
+        X25519.SharedSecret(shared, Hex(scalar), Hex(u));
+        Assert.Equal(want, Lower(shared));
+    }
+
+    // RFC 7748's iteration: k and u start at 9, and each round k becomes X25519(k, u) and u the
+    // old k.
+    [Fact]
+    public void X25519GivesRfc7748sAnswersAfterOneAndAThousandRounds()
+    {
+        byte[] k = new byte[32];
+        byte[] u = new byte[32];
+        byte[] next = new byte[32];
+        k[0] = 9;
+        u[0] = 9;
+        for (int i = 1; i <= 1000; i++)
+        {
+            X25519.SharedSecret(next, k, u);
+            k.CopyTo(u, 0);
+            next.CopyTo(k, 0);
+            if (i == 1)
+            {
+                Assert.Equal("422c8e7a6227d7bca1350b3e2bb7279f7897b87bb6854b783c60e80311ae3079", Lower(k));
+            }
+        }
+
+        Assert.Equal("684cf59ba83309552800ef566f2f4d3c1c3887c49360e3875f2eb94d99532c51", Lower(k));
+    }
+
+    [Fact]
+    public void X25519GivesRfc7748sKeysAndTheSameSecretBothWays()
+    {
+        byte[] alice = Hex("77076d0a7318a57d3c16c17251b26645df4c2f87ebc0992ab177fba51db92c2a");
+        byte[] bob = Hex("5dab087e624a8a4b79e17f8b83800ee66f3bb1292618b6fd1c2f8b27ff88e0eb");
+        byte[] alicepub = new byte[32];
+        byte[] bobpub = new byte[32];
+        X25519.PublicKey(alicepub, alice);
+        X25519.PublicKey(bobpub, bob);
+        Assert.Equal("8520f0098930a754748b7ddcb43ef75a0dbf3a0d26381af4eba4a98eaa9b4e6a", Lower(alicepub));
+        Assert.Equal("de9edb7d7b7dc1b4d35b61c2ece435373f8343c85b78674dadfc7e146f882b4f", Lower(bobpub));
+
+        byte[] ab = new byte[32];
+        byte[] ba = new byte[32];
+        X25519.SharedSecret(ab, alice, bobpub);
+        X25519.SharedSecret(ba, bob, alicepub);
+        Assert.Equal("4a5d9d5ba4ce2de1728e3bf480350f25e07e21c947d19e3376f09b3c1e161742", Lower(ab));
+        Assert.Equal(Lower(ab), Lower(ba));
+    }
+
+    // Seeds of (7i + 31k + 1) mod 256, as the C build's vectors made them, which a Python EdDSA
+    // written from RFC 8032 with BLAKE2b-512 for SHA-512 gave as well.
+    [Theory]
+    [InlineData(0, "367afe3c5bc4da47ab53f793a636521f3f3087ed0c1d76b7283201af8e144a06")]
+    [InlineData(1, "4bd71e98a847f9aa78629454ea5d8d02b47a857b7a57355c783d192965b08c30")]
+    [InlineData(2, "f6c57f77e9398188956d377c5fd8660c6b915f82489ce158e401071a1b8552f4")]
+    [InlineData(3, "19dfd0202d95cf25634bc4bd5c09634acd820c2946ea333de863f8d33131e7b3")]
+    public void EddsaKeyPairGivesTheCBuildsKeyAndWipesTheSeed(int k, string want)
+    {
+        byte[] seed = Seed(k);
+        byte[] first = (byte[])seed.Clone();
+        byte[] secret = new byte[64];
+        byte[] pub = new byte[32];
+        Eddsa.KeyPair(secret, pub, seed);
+        Assert.Equal(want, Lower(pub));
+        Assert.Equal(Lower(first) + want, Lower(secret));
+        Assert.All(seed, b => Assert.Equal(0, b));
+    }
+
+    // Messages of (i + k) mod 256, either side of BLAKE2b's 128-byte block.
+    [Theory]
+    [InlineData(0, 0, "b911721e7710bc39c64a8c4ce9e4c60283fca9ad1a664538335c74cf235928cc8e9127f186ca02957a911642d2662015235ccd9961ce8e864c29c468eff9620c")]
+    [InlineData(0, 1, "8536866c9da3b24fb3341ebcaebd57a3a9e007f2aa9a468c2151468982dc95f2811a66fae8930715ffec530f04324fe8ea35d2edba8f838870b5581dd808dd05")]
+    [InlineData(0, 3, "5ba1a8e6886f8382573b93201f55c1118d430c260d678e74634ca5b87060d07a99f1c1ea41fe96caf15e8152be54b3fb3f2939a56fe12004b1220c35515cce0a")]
+    [InlineData(0, 64, "de50319da1d356276e9edec2e81ab22e4d7dddb2f33283da5865c118a7e1aadaa63624935afa3cc0519ad987a04317348bb520918e8c3dfee1adcd0aa5aa5404")]
+    [InlineData(0, 127, "6632f01ce7fde0b63803c9159a62a73a1ce4841b53bddd5037b24c5a02551e84e277136bda82c862058eceaa4f2518d6fc52ae24932f12e68069bd6b4c452808")]
+    [InlineData(0, 128, "7ead6cf80accc9b1f290cd4a617c3ebdef4567391659f20bfc9138c5bf77e806cb8baff210c23bb05c2f657090d6e036c6a441361ffac9edfb514868100aac0a")]
+    [InlineData(0, 129, "d14273a9c27697afae4b353d23a97dc0a7fb94c1a608ef7cfd70d34437aca3f5db4aa1c71d6a1820a71fcd974e8f14c8ba8ff9febe6688526d5115be07672b0b")]
+    [InlineData(0, 255, "f659a465a74c4d809d248e0550253e50840b1eee8ab391e0a4919a7f60221b1f827fd32036e700512500787de6fccc1505709a20602ba1beb149c1364e69b704")]
+    [InlineData(1, 0, "eb586ec3f9aea78459c6ecdfce947a01211c989c49458909a422a0987a89be58fcf502c3dfdaade77f827ecb91beefc1309513d4c8299ef1159d195afbc29a02")]
+    [InlineData(1, 128, "9a539c9e02b6e2c14eaa8b6001c153bc8d8336ce9b3873b2f5a83c151a2f1ffc4ef109caee6369cc20ad5dfafaff1de74f09f0546d73c59877e13300bd66e30f")]
+    [InlineData(1, 255, "45d2be5ee7d509f0501d3116ef4aa6fcd057ee7c1d2584ddacf67fa6987a57d6dd9577bdb47202b6d9c91e792f7e6d58ff86a3313e87f7f7e587ea4bf3fe8b02")]
+    [InlineData(2, 3, "c8575344be614941ae05cb9306a546ab81e73c22d20cadfc6c53548096bd56f59e2f990c0c590d7dc87d49632719e63870c33c25d66cee058038c0aeaa44460a")]
+    [InlineData(2, 64, "a54454d29fb3ff38cb6ebb778b7d0e7f72e5286f4301dea5758690f904a031b754978849f4b5b87ba6586b62fd94e2003c5f24d045022609402a23e592360c0b")]
+    [InlineData(2, 129, "921a75ce1651349cb5b737ba96d58c2b7d765f14924c87de9b9d7c980e3525c615a02f3f37ee83d1a46342b1ad8b20cb06645450b356d9f45daee9b048a1be04")]
+    [InlineData(3, 1, "d959c56f501f53f0d12b31aaab74f9f2a058996c035ba516e74f64b0c0368936bd2e72c90df51d5b56c492144e6ed53be02548e88a37e545419cf112d54e1f0e")]
+    [InlineData(3, 127, "de8892d835af07e371d7cd7af8c44524f3e07a08f7e2ac0eec58b7fc1267cdd164349c0629ab2edcbea1226dd23e2c9fe52b6f48925893543e2b1cb176867404")]
+    [InlineData(3, 255, "5ef284e78a311cb659fdd3104ffd6ba771386acd8a4a5db9eb271c7df1c11aa9fbf1b62ec5a76205fbe6f6fcf969362e30765e12814ae4858480d7d6fd6a2701")]
+    public void EddsaSignsAsTheCBuildDoesAndChecksWhatItSigned(int k, int length, string want)
+    {
+        byte[] secret = new byte[64];
+        byte[] pub = new byte[32];
+        Eddsa.KeyPair(secret, pub, Seed(k));
+        byte[] message = Count(length, k);
+        byte[] sig = new byte[64];
+        Eddsa.Sign(sig, secret, message);
+        Assert.Equal(want, Lower(sig));
+        Assert.True(Eddsa.Check(sig, pub, message));
+    }
+
+    [Theory]
+    [InlineData("message")]
+    [InlineData("R")]
+    [InlineData("S")]
+    [InlineData("key")]
+    public void EddsaRefusesAnythingChanged(string what)
+    {
+        byte[] secret = new byte[64];
+        byte[] pub = new byte[32];
+        Eddsa.KeyPair(secret, pub, Seed(0));
+        byte[] message = Count(129);
+        byte[] sig = new byte[64];
+        Eddsa.Sign(sig, secret, message);
+        switch (what)
+        {
+            case "message":
+                message[100] ^= 1;
+                break;
+            case "R":
+                sig[5] ^= 1;
+                break;
+            case "S":
+                sig[40] ^= 1;
+                break;
+            default:
+                pub[0] ^= 2;
+                break;
+        }
+
+        Assert.False(Eddsa.Check(sig, pub, message));
+    }
+
+    // S and S + L are the same scalar; the check takes only S below L, so a signature cannot be
+    // made into another one that also checks.
+    [Fact]
+    public void EddsaRefusesSAboveL()
+    {
+        byte[] secret = new byte[64];
+        byte[] pub = new byte[32];
+        Eddsa.KeyPair(secret, pub, Seed(0));
+        byte[] message = Count(3);
+        byte[] sig = new byte[64];
+        Eddsa.Sign(sig, secret, message);
+        BigInteger l = new(Hex("edd3f55c1a631258d69cf7a2def9de1400000000000000000000000000000010"), isUnsigned: true);
+        BigInteger s = new BigInteger(sig.AsSpan(32), isUnsigned: true) + l;
+        s.TryWriteBytes(sig.AsSpan(32), out _, isUnsigned: true);
+        Assert.False(Eddsa.Check(sig, pub, message));
+    }
+
+    // y = 2 has no x on the curve, as a key or as R.
+    [Fact]
+    public void EddsaRefusesAKeyOrROffTheCurve()
+    {
+        byte[] secret = new byte[64];
+        byte[] pub = new byte[32];
+        Eddsa.KeyPair(secret, pub, Seed(0));
+        byte[] message = Count(3);
+        byte[] sig = new byte[64];
+        Eddsa.Sign(sig, secret, message);
+        byte[] off = new byte[32];
+        off[0] = 2;
+        Assert.False(Eddsa.Check(sig, off, message));
+        off.CopyTo(sig, 0);
+        Assert.False(Eddsa.Check(sig, pub, message));
+    }
+
+    // A key with a point of order 8 added, signing a message whose h is odd: [S]B - [h]A - R is
+    // that point times -h, which eight times over is zero and four times over is not. Monocypher
+    // in C takes it, as its check multiplies by eight; a Python EdDSA made it.
+    [Fact]
+    public void EddsaChecksEightTimesTheDifferenceAsMonocypherDoes()
+    {
+        Assert.True(Eddsa.Check(
+            Hex("05ebcb7f2990582f7ebb59afe674747dce974d5a595440c50987b3f00f51642229db78994fef8312c4fbb8495da8fbcf6b5947f95d386d068b0bdd790bbd7503"),
+            Hex("714df50c2db6186e7509e81897efccfc1dec534eb5e6463221db3deead297afb"),
+            [7]));
+    }
+
+    private static byte[] Seed(int k) => Enumerable.Range(0, 32).Select(i => (byte)((i * 7) + (k * 31) + 1)).ToArray();
 
     private static byte[] Hex(string s) => Convert.FromHexString(s);
 

@@ -13,7 +13,12 @@
       "**/Authsrv.cs",
       "**/Blake2b.cs",
       "**/Chacha20.cs",
+      "**/Eddsa.cs",
+      "**/EddsaTables.cs",
       "**/Fdstream.cs",
+      "**/Fe.cs",
+      "**/Fe25519.cs",
+      "**/Ge.cs",
       "**/Pak.cs",
       "**/Password.cs",
       "**/Poly1305.cs",
@@ -29,7 +34,8 @@
       "**/Secuser.cs",
       "**/Ticket.cs",
       "**/Ticketreq.cs",
-      "**/Tlssrv.cs"
+      "**/Tlssrv.cs",
+      "**/X25519.cs"
     ],
     "mutation-level": "Standard",
     "additional-timeout": 300000,
