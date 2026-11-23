@@ -51,18 +51,24 @@ public sealed class FirstSessionSteps
     [AfterScenario]
     public async Task StopAllAsync()
     {
-        await StopAsync();
-        await stopping.CancelAsync();
-        authsrv?.Stop();
-        stopping.Dispose();
-        if (Directory.Exists(directory))
+        try
         {
-            Directory.Delete(directory, true);
+            await StopAsync();
         }
-
-        if (fogDirectory is not null)
+        finally
         {
-            Directory.Delete(fogDirectory, true);
+            await stopping.CancelAsync();
+            authsrv?.Stop();
+            stopping.Dispose();
+            if (Directory.Exists(directory))
+            {
+                Directory.Delete(directory, true);
+            }
+
+            if (fogDirectory is not null)
+            {
+                Directory.Delete(fogDirectory, true);
+            }
         }
     }
 
@@ -331,6 +337,9 @@ public sealed class FirstSessionSteps
     }
 
     // Every process killed and waited for, and the store committed and let go, as the host halts.
+    // A process still there after 30 seconds fails the scenario, after the store is let go: the
+    // host's sockets close only as their processes end, so one left holding a port would answer
+    // in the next boot's place, which takes the same ports.
     private async Task StopAsync()
     {
         if (host is null)
@@ -343,13 +352,15 @@ public sealed class FirstSessionSteps
             p.PostNote("kill");
         }
 
-        for (int i = 0; i < 100 && host.Kernel.Processes.Count > 1; i++)
+        for (int i = 0; i < 600 && host.Kernel.Processes.Count > 1; i++)
         {
             await Task.Delay(50);
         }
 
+        string[] left = [.. host.Kernel.Processes.Values.Where(p => p != Init).Select(p => p.Text)];
         host.Dispose();
         host = null;
+        Assert.True(left.Length == 0, $"the host's processes not ended by kill: {string.Join(' ', left)}");
     }
 
     private async Task AddUserAsync(string user, string? group)
