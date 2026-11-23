@@ -884,17 +884,26 @@ public sealed partial class Process
     // What a pipe end has queued and whether it has hung up, for a program that waits on readiness;
     // null for a descriptor that is not a pipe's end.
     // Whether the process holds the tree: by its root or dot, or, unless that table has been looked
-    // at already, by its namespace's mount table, which a live process's is never closed.
+    // at already, by its namespace's mount table, which a live process's is never closed. A
+    // process whose namespace has gone, as one may in the list the collector walks once it has
+    // left, holds nothing.
     internal bool Holds(MountTree tree, HashSet<MountTable> seen)
     {
         bool In(ResourceHandle handle) => handle.Identity.Provider == MountDevice.Provider && handle.Identity.Device == tree.Device;
-        if (process.Root.Frames.Concat(process.CurrentDirectory.Frames).Any(frame => In(frame.Handle)))
+        try
         {
-            return true;
-        }
+            if (process.Root.Frames.Concat(process.CurrentDirectory.Frames).Any(frame => In(frame.Handle)))
+            {
+                return true;
+            }
 
-        MountTable table = process.ProcessGroup.MountTable;
-        return seen.Add(table) && table.Snapshot().MountHeads.Any(head => In(head.From) || head.Mounts.Any(mount => In(mount.Target)));
+            MountTable table = process.ProcessGroup.MountTable;
+            return seen.Add(table) && table.Snapshot().MountHeads.Any(head => In(head.From) || head.Mounts.Any(mount => In(mount.Target)));
+        }
+        catch (NamespaceException error) when (error.Error == NamespaceError.NamespaceClosed)
+        {
+            return false;
+        }
     }
 
     internal async ValueTask<(long Queued, bool HungUp)?> PipeReadinessAsync(int fd)

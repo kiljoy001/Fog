@@ -165,6 +165,24 @@ public sealed class MountTreeTests : IAsyncDisposable
         Assert.Equal([tree.RootFid], server.Clunked);
     }
 
+    // The mounts are collected over a list of the processes taken before the walk, which a process
+    // may leave, its namespace terminated, while the walk goes on. A process whose namespace has
+    // gone holds nothing: asked, it answers no rather than throwing into the process collecting,
+    // which under load was a session's rc doing a cd.
+    [Fact]
+    public async Task AProcessWhoseNamespaceHasGoneHoldsNoMount()
+    {
+        MountTree tree = await AttachAsync();
+        Process init = await FogKernel.InMemory(new Dictionary<string, ProgramMain>()).BootAsync();
+        var release = new TaskCompletionSource();
+        long pid = init.Fork(RforkFlags.Proc, _ => release.Task);
+        Process child = init.Kernel.Processes[pid];
+        await Bounded(init.Kernel.Table.TerminateAsync(pid));
+
+        Assert.False(child.Holds(tree, []));
+        release.SetResult();
+    }
+
     public ValueTask DisposeAsync() => server.DisposeAsync();
 
     private static Task<T> Bounded<T>(Task<T> task) => task.WaitAsync(KernelDriver.Bound);
