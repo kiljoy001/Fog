@@ -8,6 +8,7 @@ internal sealed class PipeQueue
     private const int Atomic = 64 * 1024;
     private readonly object gate = new();
     private readonly LinkedList<byte[]> blocks = new();
+    private readonly LinkedList<TaskCompletionSource> readers = new();
     private TaskCompletionSource changed = NewSignal();
     private long read;
     private long written;
@@ -39,36 +40,66 @@ internal sealed class PipeQueue
         }
     }
 
+    // qread: the readers take their turns on the queue's rlock, a qlock, in the order they came, so
+    // the one that has waited longest is given what comes next. A reader interrupted while it waits
+    // leaves the line, passing its turn on if it had it.
     public async Task<ReadOnlyMemory<byte>> ReadAsync(int count, CancellationToken cancellationToken)
     {
-        for (; ;)
+        var turn = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        LinkedListNode<TaskCompletionSource> place;
+        lock (gate)
         {
-            Task wait;
-            lock (gate)
+            place = readers.AddLast(turn);
+            if (readers.First == place)
             {
-                if (blocks.First is { Value: byte[] block })
+                turn.SetResult();
+            }
+        }
+
+        try
+        {
+            await Waiting.UntilAsync(turn.Task, cancellationToken);
+            for (; ;)
+            {
+                Task wait;
+                lock (gate)
                 {
-                    blocks.RemoveFirst();
-                    if (block.Length > count)
+                    if (blocks.First is { Value: byte[] block })
                     {
-                        blocks.AddFirst(block[count..]);
-                        block = block[..count];
+                        blocks.RemoveFirst();
+                        if (block.Length > count)
+                        {
+                            blocks.AddFirst(block[count..]);
+                            block = block[..count];
+                        }
+
+                        read += block.Length;
+                        Signal();
+                        return block;
                     }
 
-                    read += block.Length;
-                    Signal();
-                    return block;
+                    if (closed)
+                    {
+                        return eof++ < 3 ? ReadOnlyMemory<byte>.Empty : throw new IOException(Hungup);
+                    }
+
+                    wait = changed.Task;
                 }
 
-                if (closed)
-                {
-                    return eof++ < 3 ? ReadOnlyMemory<byte>.Empty : throw new IOException(Hungup);
-                }
-
-                wait = changed.Task;
+                await Waiting.UntilAsync(wait, cancellationToken);
             }
-
-            await Waiting.UntilAsync(wait, cancellationToken);
+        }
+        finally
+        {
+            lock (gate)
+            {
+                bool first = readers.First == place;
+                readers.Remove(place);
+                if (first)
+                {
+                    readers.First?.Value.SetResult();
+                }
+            }
         }
     }
 

@@ -51,4 +51,40 @@ public sealed class PipeDeviceTests
         Assert.Equal((3L, true), device.Readiness(second));
         await device.ClunkAsync(b, Context, default);
     }
+
+    // qread takes the queue's rlock, a qlock, so the readers waiting on a queue are given what comes
+    // in the order they began to wait. rcpu's server relies on it: read -c waits for the rest of
+    // the script on the connection that mount, run from the script's first part, then reads for
+    // its 9P, and the rest of the script is read -c's.
+    [Fact]
+    public async Task ReadersWaitingOnAPipeAreGivenWhatComesInTheOrderTheyBeganToWait()
+    {
+        for (int i = 0; i < 100; i++)
+        {
+            var queue = new PipeQueue();
+            Task<ReadOnlyMemory<byte>> first = queue.ReadAsync(100, default);
+            Task<ReadOnlyMemory<byte>> second = queue.ReadAsync(100, default);
+            await queue.WriteAsync("a"u8.ToArray(), default).WaitAsync(KernelDriver.Bound);
+            await queue.WriteAsync("b"u8.ToArray(), default).WaitAsync(KernelDriver.Bound);
+            Assert.Equal("a", Text(await first.WaitAsync(KernelDriver.Bound)));
+            Assert.Equal("b", Text(await second.WaitAsync(KernelDriver.Bound)));
+        }
+    }
+
+    // A reader interrupted while it waits gives up its turn, as one woken from qlock by a note
+    // leaves the queue: the reader behind it is given what comes.
+    [Fact]
+    public async Task AReaderInterruptedWhileItWaitsLeavesWhatComesToTheNext()
+    {
+        var queue = new PipeQueue();
+        using var interrupt = new CancellationTokenSource();
+        Task<ReadOnlyMemory<byte>> first = queue.ReadAsync(100, interrupt.Token);
+        Task<ReadOnlyMemory<byte>> second = queue.ReadAsync(100, default);
+        await interrupt.CancelAsync();
+        await Assert.ThrowsAnyAsync<OperationCanceledException>(() => first.WaitAsync(KernelDriver.Bound));
+        await queue.WriteAsync("a"u8.ToArray(), default).WaitAsync(KernelDriver.Bound);
+        Assert.Equal("a", Text(await second.WaitAsync(KernelDriver.Bound)));
+    }
+
+    private static string Text(ReadOnlyMemory<byte> data) => System.Text.Encoding.UTF8.GetString(data.Span);
 }
