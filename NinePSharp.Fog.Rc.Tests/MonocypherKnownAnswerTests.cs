@@ -14,6 +14,10 @@ public sealed class MonocypherKnownAnswerTests
 {
     private const string Sunscreen = "Ladies and Gentlemen of the class of '99: If I could offer you only one tip for the future, sunscreen would be it.";
 
+    private static readonly BigInteger P = BigInteger.Pow(2, 255) - 19;
+
+    private static readonly BigInteger L = BigInteger.Pow(2, 252) + BigInteger.Parse("27742317777372353535851937790883648493");
+
     [Fact]
     public void Blake2bGivesRfc7693sAnswerForAbc()
     {
@@ -431,6 +435,184 @@ public sealed class MonocypherKnownAnswerTests
             Hex("05ebcb7f2990582f7ebb59afe674747dce974d5a595440c50987b3f00f51642229db78994fef8312c4fbb8495da8fbcf6b5947f95d386d068b0bdd790bbd7503"),
             Hex("714df50c2db6186e7509e81897efccfc1dec534eb5e6463221db3deead297afb"),
             [7]));
+    }
+
+    // A number read and written back is the number modulo p, an encoding from p up to 2^255 - 1
+    // with p taken off.
+    [Theory]
+    [InlineData("0")]
+    [InlineData("1")]
+    [InlineData("19")]
+    [InlineData("p-2")]
+    [InlineData("p-1")]
+    [InlineData("p")]
+    [InlineData("p+1")]
+    [InlineData("p+18")]
+    [InlineData("2^254-1")]
+    [InlineData("2^254")]
+    public void Fe25519WritesWhatItReadsModuloP(string what)
+    {
+        BigInteger n = Number(what);
+        Fe f = default;
+        Fe25519.FromBytes(ref f, Encode(n));
+        byte[] s = new byte[32];
+        Fe25519.ToBytes(s, f);
+        Assert.Equal(Lower(Encode(n % P)), Lower(s));
+    }
+
+    // A sum's limbs are left loose, its top one near 2^25; written out, a sum just below p or
+    // just above -p is still the number modulo p.
+    [Theory]
+    [InlineData("2^254-1", "2^254-19")]
+    [InlineData("2^254-1", "2^254-20")]
+    [InlineData("2^254-10", "2^254-10")]
+    [InlineData("2^254-1", "2^254-1000000")]
+    public void Fe25519WritesALooseSumNearPModuloP(string first, string second)
+    {
+        BigInteger a = Number(first), b = Number(second);
+        Fe fa = default, fb = default, sum = default, neg = default;
+        Fe25519.FromBytes(ref fa, Encode(a));
+        Fe25519.FromBytes(ref fb, Encode(b));
+        Fe25519.Add(ref sum, fa, fb);
+        Fe25519.Neg(ref neg, sum);
+        byte[] s = new byte[32];
+        Fe25519.ToBytes(s, sum);
+        Assert.Equal(Lower(Encode((a + b) % P)), Lower(s));
+        Fe25519.ToBytes(s, neg);
+        Assert.Equal(Lower(Encode((P - ((a + b) % P)) % P)), Lower(s));
+    }
+
+    // Invsqrt gives sqrt(1/x) for a square and sqrt(sqrt(-1)/x) for a non-square, the sign not
+    // chosen, so its square times x is 1 or sqrt(-1); it answers 1 for a square or zero.
+    [Theory]
+    [InlineData(4, 1)]
+    [InlineData(9, 1)]
+    [InlineData(2, 0)]
+    [InlineData(7, 0)]
+    [InlineData(8, 0)]
+    [InlineData(19, 0)]
+    public void Fe25519InvsqrtGivesARootOfOneOrSqrtm1OverX(int x, int square)
+    {
+        Fe fx = default, isr = default, check = default;
+        Fe25519.FromBytes(ref fx, Encode(x));
+        Assert.Equal(square, Fe25519.Invsqrt(ref isr, fx));
+        Fe25519.Sq(ref check, isr);
+        Fe25519.Mul(ref check, check, fx);
+        byte[] got = new byte[32];
+        byte[] want = new byte[32];
+        Fe25519.ToBytes(got, check);
+        Fe25519.ToBytes(want, square == 1 ? Fe25519.One : Fe25519.Sqrtm1);
+        Assert.Equal(Lower(want), Lower(got));
+    }
+
+    [Fact]
+    public void Fe25519InvsqrtOfZeroIsZeroAndAnswersOne()
+    {
+        Fe zero = default, isr = default;
+        Assert.Equal(1, Fe25519.Invsqrt(ref isr, zero));
+        byte[] s = new byte[32];
+        Fe25519.ToBytes(s, isr);
+        Assert.All(s, b => Assert.Equal(0, b));
+    }
+
+    // ModL is BigInteger's remainder by L, L itself and the numbers just above it included, where
+    // Barrett's estimate falls one short and L must be taken off at the end.
+    [Theory]
+    [InlineData("L")]
+    [InlineData("L+5")]
+    [InlineData("2L-1")]
+    [InlineData("2^252")]
+    [InlineData("2^512-1")]
+    [InlineData("L*2^256")]
+    [InlineData("L*2^256+L-1")]
+    public void EddsaModLGivesTheRemainderByL(string what)
+    {
+        BigInteger x = Number(what);
+        Span<uint> words = stackalloc uint[16];
+        byte[] bytes = new byte[64];
+        x.TryWriteBytes(bytes, out _, isUnsigned: true);
+        for (int i = 0; i < 16; i++)
+        {
+            words[i] = BitConverter.ToUInt32(bytes, 4 * i);
+        }
+
+        byte[] reduced = new byte[32];
+        Eddsa.ModL(reduced, words);
+        Assert.Equal(Lower(Encode(x % L)), Lower(reduced));
+    }
+
+    // A scalar's sliding window opens at its top bit plus one, at 1 for zero, as Monocypher's
+    // slide_init has it, and the digits its steps give, each doubled down to bit 0, make the
+    // scalar, whether stepping starts there or at bit 253 as a longer scalar beside it would.
+    [Theory]
+    [InlineData("0", 1)]
+    [InlineData("1", 1)]
+    [InlineData("2", 2)]
+    [InlineData("7", 3)]
+    [InlineData("2^252", 253)]
+    [InlineData("2^252+1", 253)]
+    [InlineData("L-1", 253)]
+    [InlineData("2^251-1", 251)]
+    [InlineData("2^200+2^100+3", 201)]
+    public void EddsaSlideOpensAtTheTopBitAndMakesTheScalar(string what, int nextCheck)
+    {
+        BigInteger n = Number(what);
+        byte[] scalar = Encode(n);
+        foreach (int width in new[] { 3, 5 })
+        {
+            Assert.Equal(nextCheck, new Eddsa.Slide(scalar).NextCheck);
+            foreach (int start in new[] { nextCheck, 253 })
+            {
+                var slide = new Eddsa.Slide(scalar);
+                BigInteger sum = 0;
+                for (int at = start; at >= 0; at--)
+                {
+                    sum = (sum * 2) + slide.Step(width, at, scalar);
+                }
+
+                Assert.Equal(n, sum);
+            }
+        }
+    }
+
+    // "p", "L", "2^k" and integers, joined by + and -, and one * or a leading 2 before L.
+    private static BigInteger Number(string what)
+    {
+        BigInteger Term(string t) => t switch
+        {
+            "p" => P,
+            "L" => L,
+            "2L" => 2 * L,
+            _ when t.StartsWith("2^", StringComparison.Ordinal) => BigInteger.Pow(2, int.Parse(t[2..], System.Globalization.CultureInfo.InvariantCulture)),
+            _ when t.Contains('*', StringComparison.Ordinal) => t.Split('*').Select(Term).Aggregate(BigInteger.One, (x, y) => x * y),
+            _ => BigInteger.Parse(t, System.Globalization.CultureInfo.InvariantCulture),
+        };
+
+        BigInteger n = 0;
+        int sign = 1;
+        int from = 0;
+        for (int i = 0; i <= what.Length; i++)
+        {
+            if (i == what.Length || (i > 0 && (what[i] == '+' || what[i] == '-')))
+            {
+                n += sign * Term(what[from..i]);
+                if (i < what.Length)
+                {
+                    sign = what[i] == '+' ? 1 : -1;
+                }
+
+                from = i + 1;
+            }
+        }
+
+        return n;
+    }
+
+    private static byte[] Encode(BigInteger n)
+    {
+        byte[] s = new byte[32];
+        n.TryWriteBytes(s, out _, isUnsigned: true);
+        return s;
     }
 
     private static byte[] Seed(int k) => Enumerable.Range(0, 32).Select(i => (byte)((i * 7) + (k * 31) + 1)).ToArray();

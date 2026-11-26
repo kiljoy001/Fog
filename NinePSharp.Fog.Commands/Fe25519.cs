@@ -99,7 +99,10 @@ internal static class Fe25519
     public static void ToBytes(Span<byte> s, in Fe h)
     {
         Fe t = h;
-        int q = ((19 * t[9]) + (1 << 24)) >> 25;
+
+        // Stryker disable once Bitwise : rounded or not, the estimate is within one of 19 times the top limb over 2^25, which matters only at a multiple of p, and below p in size there is none
+        int half = 1 << 24;
+        int q = ((19 * t[9]) + half) >> 25;
         for (int i = 0; i < 5; i++)
         {
             q += t[2 * i];
@@ -120,14 +123,16 @@ internal static class Fe25519
             t[(i * 2) + 1] -= q * (1 << 25);
         }
 
+        // Stryker disable once Bitwise : the limbs are unsigned here, which >> and >>> shift alike
+        uint r1 = (uint)t[1] >> 6, r2 = (uint)t[2] >> 13, r3 = (uint)t[3] >> 19, r6 = (uint)t[6] >> 7, r7 = (uint)t[7] >> 13, r8 = (uint)t[8] >> 20;
         BinaryPrimitives.WriteUInt32LittleEndian(s, (uint)t[0] | ((uint)t[1] << 26));
-        BinaryPrimitives.WriteUInt32LittleEndian(s[4..], ((uint)t[1] >> 6) | ((uint)t[2] << 19));
-        BinaryPrimitives.WriteUInt32LittleEndian(s[8..], ((uint)t[2] >> 13) | ((uint)t[3] << 13));
-        BinaryPrimitives.WriteUInt32LittleEndian(s[12..], ((uint)t[3] >> 19) | ((uint)t[4] << 6));
+        BinaryPrimitives.WriteUInt32LittleEndian(s[4..], r1 | ((uint)t[2] << 19));
+        BinaryPrimitives.WriteUInt32LittleEndian(s[8..], r2 | ((uint)t[3] << 13));
+        BinaryPrimitives.WriteUInt32LittleEndian(s[12..], r3 | ((uint)t[4] << 6));
         BinaryPrimitives.WriteUInt32LittleEndian(s[16..], (uint)t[5] | ((uint)t[6] << 25));
-        BinaryPrimitives.WriteUInt32LittleEndian(s[20..], ((uint)t[6] >> 7) | ((uint)t[7] << 19));
-        BinaryPrimitives.WriteUInt32LittleEndian(s[24..], ((uint)t[7] >> 13) | ((uint)t[8] << 12));
-        BinaryPrimitives.WriteUInt32LittleEndian(s[28..], ((uint)t[8] >> 20) | ((uint)t[9] << 6));
+        BinaryPrimitives.WriteUInt32LittleEndian(s[20..], r6 | ((uint)t[7] << 19));
+        BinaryPrimitives.WriteUInt32LittleEndian(s[24..], r7 | ((uint)t[8] << 12));
+        BinaryPrimitives.WriteUInt32LittleEndian(s[28..], r8 | ((uint)t[9] << 6));
 
         // Stryker disable all : the copy is wiped so no number derived from a key outlives the call, which no output shows
         Wipe(ref t);
@@ -237,6 +242,8 @@ internal static class Fe25519
         // t1 is the quartic character, t2 what it is checked against.
         Sq(ref t1, t0);
         Mul(ref t1, t1, x);
+
+        // Stryker disable once Statement : t2 is otherwise x to a power e with gcd(e - 1, p - 1) = 1, which equals x only at 0 and 1, where the answer is 1 either way
         Zero(ref t2);
         int z0 = IsEqual(x, t2);
         SetOne(ref t2);
@@ -285,6 +292,9 @@ internal static class Fe25519
 
     private static long Load24(ReadOnlySpan<byte> s) => s[0] | (s[1] << 8) | (s[2] << 16);
 
+    // A carry rounded to nearest: t over 2^bits, half of 2^bits added first.
+    private static long Round(long t, int bits) => (t + (1L << (bits - 1))) >> bits;
+
     // Monocypher's FE_CARRY: each limb brought within 2^25 or 2^24 of zero by a signed carry
     // into the next, rounding to nearest, and the carry out of the top limb brought round to the
     // bottom times 19, as 2^255 is 19 modulo p. The order is C's, which keeps every limb inside
@@ -292,40 +302,40 @@ internal static class Fe25519
     private static void Carry(ref Fe h, long t0, long t1, long t2, long t3, long t4, long t5, long t6, long t7, long t8, long t9)
     {
         long c;
-        c = (t0 + (1L << 25)) >> 26;
+        c = Round(t0, 26);
         t0 -= c * (1L << 26);
         t1 += c;
-        c = (t4 + (1L << 25)) >> 26;
+        c = Round(t4, 26);
         t4 -= c * (1L << 26);
         t5 += c;
-        c = (t1 + (1L << 24)) >> 25;
+        c = Round(t1, 25);
         t1 -= c * (1L << 25);
         t2 += c;
-        c = (t5 + (1L << 24)) >> 25;
+        c = Round(t5, 25);
         t5 -= c * (1L << 25);
         t6 += c;
-        c = (t2 + (1L << 25)) >> 26;
+        c = Round(t2, 26);
         t2 -= c * (1L << 26);
         t3 += c;
-        c = (t6 + (1L << 25)) >> 26;
+        c = Round(t6, 26);
         t6 -= c * (1L << 26);
         t7 += c;
-        c = (t3 + (1L << 24)) >> 25;
+        c = Round(t3, 25);
         t3 -= c * (1L << 25);
         t4 += c;
-        c = (t7 + (1L << 24)) >> 25;
+        c = Round(t7, 25);
         t7 -= c * (1L << 25);
         t8 += c;
-        c = (t4 + (1L << 25)) >> 26;
+        c = Round(t4, 26);
         t4 -= c * (1L << 26);
         t5 += c;
-        c = (t8 + (1L << 25)) >> 26;
+        c = Round(t8, 26);
         t8 -= c * (1L << 26);
         t9 += c;
-        c = (t9 + (1L << 24)) >> 25;
+        c = Round(t9, 25);
         t9 -= c * (1L << 25);
         t0 += c * 19;
-        c = (t0 + (1L << 25)) >> 26;
+        c = Round(t0, 26);
         t0 -= c * (1L << 26);
         t1 += c;
         h[0] = (int)t0;

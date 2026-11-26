@@ -72,6 +72,65 @@ public static class Eddsa
         return CheckEquation(signature, pub, h);
     }
 
+    // A 512-bit x modulo L by Barrett's reduction: the quotient estimated as x times
+    // floor(2^512 / L) over 2^512, x less that times L, and L taken off once more if it is still
+    // L or above. Only the low 256 bits are worked, as the answer is under 2L.
+    internal static void ModL(Span<byte> reduced, ReadOnlySpan<uint> x)
+    {
+        ReadOnlySpan<uint> r = [0x0a2c131b, 0xed9ce5a3, 0x086329a7, 0x2106215d, 0xffffffeb, 0xffffffff, 0xffffffff, 0xffffffff, 0xf];
+        Span<uint> xr = stackalloc uint[25];
+
+        // Stryker disable once Statement : stackalloc gives memory already zeroed, as nothing here skips its initialization
+        xr.Clear();
+        for (int i = 0; i < 9; i++)
+        {
+            ulong carry = 0;
+            for (int j = 0; j < 16; j++)
+            {
+                carry += xr[i + j] + ((ulong)r[i] * x[j]);
+                xr[i + j] = (uint)carry;
+
+                // Stryker disable once Assignment : carry is unsigned, which >>= and >>>= shift alike
+                carry >>= 32;
+            }
+
+            xr[i + 16] = (uint)carry;
+        }
+
+        xr[..8].Clear();
+
+        // Stryker disable once Equality : at i = 8 no word of L is taken, so one more round does nothing
+        for (int i = 0; i < 8; i++)
+        {
+            AddQuotientTimesL(xr, i);
+        }
+
+        {
+            ulong carry = 1;
+
+            // Stryker disable once Equality : a ninth word would be written past the eight RemoveL reads and those written out
+            for (int i = 0; i < 8; i++)
+            {
+                carry += (ulong)x[i] + (~xr[i] & 0xffffffff);
+                xr[i] = (uint)carry;
+
+                // Stryker disable once Assignment : carry is unsigned, which >>= and >>>= shift alike
+                carry >>= 32;
+            }
+        }
+
+        RemoveL(xr, xr[..8]);
+        for (int i = 0; i < 8; i++)
+        {
+            BinaryPrimitives.WriteUInt32LittleEndian(reduced[(4 * i)..], xr[i]);
+        }
+
+        // Stryker disable all : the working number is wiped as Monocypher wipes it, which no output shows
+        CryptographicOperations.ZeroMemory(System.Runtime.InteropServices.MemoryMarshal.AsBytes(xr));
+
+        // Stryker restore all
+    }
+
     // [S]B - [h]A, by doubling once a bit from the top and adding the signed digits of h's
     // 3-bit window over -A and S's 5-bit window over B as they fall due; then R is taken off and
     // the difference doubled three times, which must give zero.
@@ -158,7 +217,11 @@ public static class Eddsa
         Ge p = default, tmpd = default;
         Fe tmpa = default, tmpb = default;
         GePrecomp tmpc = default;
+
+        // Stryker disable once Statement : LookupAdd copies one of the comb's eight entries over all of tmpc before it reads it
         Fe25519.SetOne(ref tmpc.Yp);
+
+        // Stryker disable once Statement : as Yp's
         Fe25519.SetOne(ref tmpc.Ym);
         Zero(ref p);
         LookupAdd(ref p, ref tmpc, ref tmpa, ref tmpb, EddsaTables.CombLow, sscalar, 31);
@@ -188,11 +251,15 @@ public static class Eddsa
     private static void LookupAdd(ref Ge p, ref GePrecomp tmpc, ref Fe tmpa, ref Fe tmpb, GePrecomp[] comb, ReadOnlySpan<byte> scalar, int i)
     {
         byte teeth = (byte)(X25519.Bit(scalar, i) + (X25519.Bit(scalar, i + 32) << 1) + (X25519.Bit(scalar, i + 64) << 2) + (X25519.Bit(scalar, i + 96) << 3));
+
+        // Stryker disable once Bitwise : teeth is a byte, which >> and >>> shift alike
         byte high = (byte)(teeth >> 3);
         byte index = (byte)((teeth ^ (byte)(high - 1)) & 7);
         for (int j = 0; j < 8; j++)
         {
-            int select = 1 & (((j ^ index) - 1) >> 8);
+            // Stryker disable once Bitwise : j ^ index less 1 is -1 or 0 to 6, whose bit 8, the one kept, >> and >>> give alike
+            int below = ((j ^ index) - 1) >> 8;
+            int select = 1 & below;
             Fe25519.Ccopy(ref tmpc.Yp, comb[j].Yp, select);
             Fe25519.Ccopy(ref tmpc.Ym, comb[j].Ym, select);
             Fe25519.Ccopy(ref tmpc.T2, comb[j].T2, select);
@@ -209,6 +276,8 @@ public static class Eddsa
         Fe25519.Zero(ref p.X);
         Fe25519.SetOne(ref p.Y);
         Fe25519.SetOne(ref p.Z);
+
+        // Stryker disable once Statement : no use of the zero point reads its T: the check's first step is a doubling, which takes X, Y and Z only, and the comb's point starts with T zero
         Fe25519.Zero(ref p.T);
     }
 
@@ -219,6 +288,8 @@ public static class Eddsa
         Fe25519.Mul(ref x, h.X, recip);
         Fe25519.Mul(ref y, h.Y, recip);
         Fe25519.ToBytes(s, y);
+
+        // Stryker disable once Assignment : y is fully reduced, so the top bit of s[31] is clear and | sets it as ^ does
         s[31] ^= (byte)(Fe25519.IsOdd(x) << 7);
 
         // Stryker disable all : the coordinates are wiped as Monocypher wipes them, which no output shows
@@ -243,10 +314,13 @@ public static class Eddsa
         Fe25519.Mul(ref h.X, h.T, h.X);
         if (Fe25519.Invsqrt(ref h.X, h.X) == 0)
         {
+            // Stryker disable once Unary : the callers ask only whether the answer is 0
             return -1;
         }
 
         Fe25519.Mul(ref h.X, h.T, h.X);
+
+        // Stryker disable once Bitwise : s[31] is a byte, which >> and >>> shift alike
         if (Fe25519.IsOdd(h.X) == s[31] >> 7)
         {
             Fe25519.Neg(ref h.X, h.X);
@@ -348,10 +422,13 @@ public static class Eddsa
 
     private static void WipeGe(ref Ge p)
     {
+        // Stryker disable all : the point is wiped so nothing derived from a secret outlives its use, which no output shows
         Fe25519.Wipe(ref p.X);
         Fe25519.Wipe(ref p.Y);
         Fe25519.Wipe(ref p.Z);
         Fe25519.Wipe(ref p.T);
+
+        // Stryker restore all
     }
 
     // H(a || b || c) reduced modulo L.
@@ -384,6 +461,8 @@ public static class Eddsa
             {
                 carry += p[i + j] + ((ulong)aa[i] * bb[j]);
                 p[i + j] = (uint)carry;
+
+                // Stryker disable once Assignment : carry is unsigned, which >>= and >>>= shift alike
                 carry >>= 32;
             }
 
@@ -407,6 +486,8 @@ public static class Eddsa
         for (int i = 0; i < 8; i++)
         {
             carry += (ulong)x[i] + (~L[i] & 0xffffffff);
+
+            // Stryker disable once Assignment : carry is unsigned, which >>= and >>>= shift alike
             carry >>= 32;
         }
 
@@ -422,63 +503,24 @@ public static class Eddsa
         {
             carry += (ulong)x[i] + (~L[i] & mask);
             r[i] = (uint)carry;
+
+            // Stryker disable once Assignment : carry is unsigned, which >>= and >>>= shift alike
             carry >>= 32;
         }
     }
 
-    // A 512-bit x modulo L by Barrett's reduction: the quotient estimated as x times
-    // floor(2^512 / L) over 2^512, x less that times L, and L taken off once more if it is still
-    // L or above. Only the low 256 bits are worked, as the answer is under 2L.
-    private static void ModL(Span<byte> reduced, ReadOnlySpan<uint> x)
+    // The low 256 bits of the quotient's word i times L, added in at word i.
+    private static void AddQuotientTimesL(Span<uint> xr, int i)
     {
-        ReadOnlySpan<uint> r = [0x0a2c131b, 0xed9ce5a3, 0x086329a7, 0x2106215d, 0xffffffeb, 0xffffffff, 0xffffffff, 0xffffffff, 0xf];
-        Span<uint> xr = stackalloc uint[25];
-        xr.Clear();
-        for (int i = 0; i < 9; i++)
+        ulong carry = 0;
+        for (int j = 0; j < 8 - i; j++)
         {
-            ulong carry = 0;
-            for (int j = 0; j < 16; j++)
-            {
-                carry += xr[i + j] + ((ulong)r[i] * x[j]);
-                xr[i + j] = (uint)carry;
-                carry >>= 32;
-            }
+            carry += xr[i + j] + ((ulong)xr[i + 16] * L[j]);
+            xr[i + j] = (uint)carry;
 
-            xr[i + 16] = (uint)carry;
+            // Stryker disable once Assignment : carry is unsigned, which >>= and >>>= shift alike
+            carry >>= 32;
         }
-
-        xr[..8].Clear();
-        for (int i = 0; i < 8; i++)
-        {
-            ulong carry = 0;
-            for (int j = 0; j < 8 - i; j++)
-            {
-                carry += xr[i + j] + ((ulong)xr[i + 16] * L[j]);
-                xr[i + j] = (uint)carry;
-                carry >>= 32;
-            }
-        }
-
-        {
-            ulong carry = 1;
-            for (int i = 0; i < 8; i++)
-            {
-                carry += (ulong)x[i] + (~xr[i] & 0xffffffff);
-                xr[i] = (uint)carry;
-                carry >>= 32;
-            }
-        }
-
-        RemoveL(xr, xr[..8]);
-        for (int i = 0; i < 8; i++)
-        {
-            BinaryPrimitives.WriteUInt32LittleEndian(reduced[(4 * i)..], xr[i]);
-        }
-
-        // Stryker disable all : the working number is wiped as Monocypher wipes it, which no output shows
-        CryptographicOperations.ZeroMemory(System.Runtime.InteropServices.MemoryMarshal.AsBytes(xr));
-
-        // Stryker restore all
     }
 
     private static void Load32(Span<uint> dst, ReadOnlySpan<byte> src)
@@ -493,7 +535,7 @@ public static class Eddsa
     // window opens where two neighbouring bits differ, at most width bits wide, and its digit is
     // due at its lowest set bit. The scalars are below L, under 2^253, so bit 252 is the highest
     // looked at.
-    private struct Slide
+    internal struct Slide
     {
         public int NextCheck;
         private int nextIndex;
@@ -509,6 +551,8 @@ public static class Eddsa
 
             NextCheck = i + 1;
             nextIndex = -1;
+
+            // Stryker disable once Unary : the digit is given only at nextIndex, set with it, and no step looks at bit -1
             nextDigit = -1;
         }
 

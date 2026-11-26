@@ -34,7 +34,21 @@ public static class X25519
         output[31] |= 64;
     }
 
-    internal static int Bit(ReadOnlySpan<byte> s, int i) => i < 0 ? 0 : (s[i >> 3] >> (i & 7)) & 1;
+    internal static int Bit(ReadOnlySpan<byte> s, int i)
+    {
+        if (i < 0)
+        {
+            return 0;
+        }
+
+        // Stryker disable once Bitwise : i is not negative here, which >> and >>> shift alike
+        int at = i >> 3;
+        int shift = i & 7;
+
+        // Stryker disable once Bitwise : a byte is not negative, which >> and >>> shift alike
+        int b = s[at] >> shift;
+        return b & 1;
+    }
 
     // The ladder keeps P2 and P3 = P2 + P1 in projective x and z, replacing them each bit by
     // 2 * P2 and P2 + P3 after swapping them as the bit says. A swap is undone only by the next
@@ -75,7 +89,10 @@ public static class X25519
             Fe25519.Mul(ref z2, t1, t0);
         }
 
+        // Stryker disable once Statement : the scalar is trimmed, so bit 0, whose swap this is, is clear and the swap does nothing
         Fe25519.Cswap(ref x2, ref x3, swap);
+
+        // Stryker disable once Statement : as the swap above
         Fe25519.Cswap(ref z2, ref z3, swap);
 
         Fe25519.Invert(ref z2, z2);
