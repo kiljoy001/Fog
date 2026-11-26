@@ -2238,5 +2238,53 @@
     "commit": "fa21cce7a232",
     "print": "114c59649d01c418",
     "reason": "a thread's only redirection is linked to itself, so doredir follows the list round until the stack overflows"
+  },
+  {
+    "file": "Eddsa.cs",
+    "mutator": "Statement mutation",
+    "line": "at--;",
+    "commit": "40e9369aeb7f",
+    "print": "d19c008dced2e280",
+    "reason": "the check's loop never takes at down, so it never ends"
+  },
+  {
+    "file": "Eddsa.cs",
+    "mutator": "PostDecrementExpression to PostIncrementExpression mutation",
+    "line": "at--;",
+    "commit": "40e9369aeb7f",
+    "print": "d19c008dced2e280",
+    "reason": "the check's loop takes at up rather than down, so it never ends"
+  },
+  {
+    "file": "Eddsa.cs",
+    "mutator": "Statement mutation",
+    "line": "i--;",
+    "commit": "40e9369aeb7f",
+    "print": "fa0c2365aa4b3712",
+    "reason": "the search for a scalar's top bit never moves down from a clear bit, so it never ends"
+  },
+  {
+    "file": "Eddsa.cs",
+    "mutator": "PostIncrementExpression to PostDecrementExpression mutation",
+    "line": "for (int j = 0; j < w - 1; j++)",
+    "commit": "40e9369aeb7f",
+    "print": "9dee8acf138f81c6",
+    "reason": "a window's bits are counted down from 0 rather than up, so the loop never reaches its width"
+  },
+  {
+    "file": "Fe25519.cs",
+    "mutator": "PostIncrementExpression to PostDecrementExpression mutation",
+    "line": "for (int i = 0; i < n; i++)",
+    "commit": "40e9369aeb7f",
+    "print": "a8224ca05225dee1",
+    "reason": "the squarings are counted down from 0 rather than up, so the loop never reaches n"
+  },
+  {
+    "file": "RcShell.Trap.cs",
+    "mutator": "PostIncrementExpression to PostDecrementExpression mutation",
+    "line": "trap[i]++;",
+    "commit": "40e9369aeb7f",
+    "print": "d36fad3db5c0a949",
+    "reason": "the trap's count is set below zero and counted down, never reaching 0, so its function runs again without end"
   }
 ]
