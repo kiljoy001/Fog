@@ -131,6 +131,36 @@ public static class Eddsa
         // Stryker restore all
     }
 
+    // -A from A's encoding: y and the sign of x, x being num times invsqrt(num * den) for
+    // num = y^2 - 1 and den = d*y^2 + 1; if num * den is not a square the point is not on the
+    // curve. Variable time, for keys and signatures, which are public.
+    internal static int FromBytesNeg(ref Ge h, ReadOnlySpan<byte> s)
+    {
+        Fe25519.FromBytes(ref h.Y, s);
+        Fe25519.SetOne(ref h.Z);
+        Fe25519.Sq(ref h.T, h.Y);
+        Fe25519.Mul(ref h.X, h.T, Fe25519.D);
+        Fe25519.Sub(ref h.T, h.T, h.Z);
+        Fe25519.Add(ref h.X, h.X, h.Z);
+        Fe25519.Mul(ref h.X, h.T, h.X);
+        if (Fe25519.Invsqrt(ref h.X, h.X) == 0)
+        {
+            // Stryker disable once Unary : the callers ask only whether the answer is 0
+            return -1;
+        }
+
+        Fe25519.Mul(ref h.X, h.T, h.X);
+
+        // Stryker disable once Bitwise : s[31] is a byte, which >> and >>> shift alike
+        if (Fe25519.IsOdd(h.X) == s[31] >> 7)
+        {
+            Fe25519.Neg(ref h.X, h.X);
+        }
+
+        Fe25519.Mul(ref h.T, h.X, h.Y);
+        return 0;
+    }
+
     // [S]B - [h]A, by doubling once a bit from the top and adding the signed digits of h's
     // 3-bit window over -A and S's 5-bit window over B as they fall due; then R is taken off and
     // the difference doubled three times, which must give zero.
@@ -300,36 +330,6 @@ public static class Eddsa
         // Stryker restore all
     }
 
-    // -A from A's encoding: y and the sign of x, x being num times invsqrt(num * den) for
-    // num = y^2 - 1 and den = d*y^2 + 1; if num * den is not a square the point is not on the
-    // curve. Variable time, for keys and signatures, which are public.
-    private static int FromBytesNeg(ref Ge h, ReadOnlySpan<byte> s)
-    {
-        Fe25519.FromBytes(ref h.Y, s);
-        Fe25519.SetOne(ref h.Z);
-        Fe25519.Sq(ref h.T, h.Y);
-        Fe25519.Mul(ref h.X, h.T, Fe25519.D);
-        Fe25519.Sub(ref h.T, h.T, h.Z);
-        Fe25519.Add(ref h.X, h.X, h.Z);
-        Fe25519.Mul(ref h.X, h.T, h.X);
-        if (Fe25519.Invsqrt(ref h.X, h.X) == 0)
-        {
-            // Stryker disable once Unary : the callers ask only whether the answer is 0
-            return -1;
-        }
-
-        Fe25519.Mul(ref h.X, h.T, h.X);
-
-        // Stryker disable once Bitwise : s[31] is a byte, which >> and >>> shift alike
-        if (Fe25519.IsOdd(h.X) == s[31] >> 7)
-        {
-            Fe25519.Neg(ref h.X, h.X);
-        }
-
-        Fe25519.Mul(ref h.T, h.X, h.Y);
-        return 0;
-    }
-
     private static void Cache(ref GeCached c, in Ge p)
     {
         Fe25519.Add(ref c.Yp, p.Y, p.X);
@@ -420,15 +420,13 @@ public static class Eddsa
         Fe25519.Mul(ref s.T, q.X, q.T);
     }
 
+    // Stryker disable once all : the point is wiped so nothing derived from a secret outlives its use, which no output shows
     private static void WipeGe(ref Ge p)
     {
-        // Stryker disable all : the point is wiped so nothing derived from a secret outlives its use, which no output shows
         Fe25519.Wipe(ref p.X);
         Fe25519.Wipe(ref p.Y);
         Fe25519.Wipe(ref p.Z);
         Fe25519.Wipe(ref p.T);
-
-        // Stryker restore all
     }
 
     // H(a || b || c) reduced modulo L.

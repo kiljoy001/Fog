@@ -541,6 +541,22 @@ public sealed class MonocypherKnownAnswerTests
         Assert.Equal(Lower(Encode(x % L)), Lower(reduced));
     }
 
+    // A y whose x^2 = (y^2 - 1) / (d*y^2 + 1) is not a square names no point and is refused;
+    // one whose x^2 is a square is taken.
+    [Theory]
+    [InlineData(1, true)]
+    [InlineData(2, false)]
+    [InlineData(3, true)]
+    [InlineData(4, true)]
+    [InlineData(7, false)]
+    [InlineData(8, false)]
+    [InlineData(11, false)]
+    public void EddsaFromBytesNegRefusesAYOffTheCurve(int y, bool onCurve)
+    {
+        Ge h = default;
+        Assert.Equal(onCurve, Eddsa.FromBytesNeg(ref h, Encode(y)) == 0);
+    }
+
     // A scalar's sliding window opens at its top bit plus one, at 1 for zero, as Monocypher's
     // slide_init has it, and the digits its steps give, each doubled down to bit 0, make the
     // scalar, whether stepping starts there or at bit 253 as a longer scalar beside it would.
