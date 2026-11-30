@@ -27,6 +27,14 @@ public sealed class Preview1Steps(WasmDriver driver)
         driver.Init = await kernel.BootAsync();
     }
 
+    [Given(@"^a kernel that runs WASM applications with a host-call limit of (\d+) and an IO limit of (\d+)$")]
+    public async Task GivenLimitedKernel(long calls, long bytes)
+    {
+        driver.Store = new RamFs("ram", "#R", "none", clock: driver.Clock);
+        var kernel = new FogKernel(new Dictionary<string, ProgramMain>(), driver.Store, driver.Store.Root, "none", new WasmLoader(driver.Clock, new WasmLimits(calls, bytes)).LoadAsync);
+        driver.Init = await kernel.BootAsync();
+    }
+
     [Given(@"^""(.*)"" holds the application ""(.*)""$")]
     public Task GivenApplication(string path, string fixture)
         => WriteAsync(path, File.ReadAllBytes(Path.Combine(AppContext.BaseDirectory, "Fixtures", fixture + ".wasm")));
