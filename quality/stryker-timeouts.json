@@ -2286,5 +2286,13 @@
     "commit": "40e9369aeb7f",
     "print": "d36fad3db5c0a949",
     "reason": "the trap's count is set below zero and counted down, never reaching 0, so its function runs again without end"
+  },
+  {
+    "file": "RcShell.Ops.cs",
+    "mutator": "Null coalescing mutation (remove left)",
+    "line": "lp = lp.Next ?? lp;",
+    "commit": "ff0528cfbd08",
+    "print": "6c2d7190d4b6ad56",
+    "reason": "lp never moves on, so a left list of two or more words keeps the loop going, adding a word each time round"
   }
 ]
