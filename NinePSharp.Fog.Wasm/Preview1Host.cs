@@ -741,9 +741,15 @@ internal sealed class Preview1Host(Process process, TimeProvider clock, WasmLimi
     // whose writes come at its end, refuses the seek, as sysseek does, so is not moved.
     private Errno Write(int fd, uint vector, uint count, long offset, uint written)
     {
-        byte[] data = Gather(vector, count);
+        List<(uint Pointer, uint Length)> buffers = Buffers(vector, count);
+        foreach ((uint pointer, uint length) in buffers)
+        {
+            memory.Check(pointer, length);
+        }
+
         memory.Check(written, 4);
-        meter.Bytes((ulong)data.Length);
+        meter.Bytes((ulong)buffers.Sum(buffer => (long)buffer.Length));
+        byte[] data = Gather(vector, count);
         if (offset < 0 && (flags.GetValueOrDefault(fd) & Append) != 0 && Stat(fd).Type != '|')
         {
             Wait(process.SeekAsync(fd, 0, 2));
