@@ -63,6 +63,43 @@ public sealed class Preview1Steps(WasmDriver driver)
         waited = await driver.Init.WaitAsync().WaitAsync(Bound);
     }
 
+    [When(@"^a child blocked reading an empty pipe runs ""(.*)"" and the parent works before it writes$")]
+    public async Task WhenBlockedRead(string path)
+    {
+        var (input, toInput) = await driver.Init.PipeAsync();
+        var (output, fromOutput) = await driver.Init.PipeAsync();
+        child = driver.Init.Fork(RforkFlags.Fdg, async process =>
+        {
+            await process.DupAsync(input, 0);
+            await process.DupAsync(output, 1);
+            foreach (int end in new[] { input, toInput, output, fromOutput }.Where(fd => fd is not (0 or 1)))
+            {
+                await process.CloseAsync(end);
+            }
+
+            await process.ExecAsync(path, [path]);
+        });
+        await driver.Init.CloseAsync(input);
+        await driver.Init.CloseAsync(output);
+
+        int ran = await driver.Init.CreateAsync("/tmp/ran", NinePConstants.OWRITE, 0b110_110_110);
+        await driver.Init.WriteAsync(ran, "yes"u8.ToArray());
+        await driver.Init.CloseAsync(ran);
+
+        await driver.Init.WriteAsync(toInput, "x"u8.ToArray());
+        await driver.Init.CloseAsync(toInput);
+        Task<Waitmsg> wait = driver.Init.WaitAsync().WaitAsync(Bound);
+        var read = new StringBuilder();
+        for (ReadOnlyMemory<byte> block; !(block = await driver.Init.ReadAsync(fromOutput, 16).AsTask().WaitAsync(Bound)).IsEmpty;)
+        {
+            read.Append(Encoding.UTF8.GetString(block.Span));
+        }
+
+        await driver.Init.CloseAsync(fromOutput);
+        waited = await wait;
+        piped = read.ToString();
+    }
+
     [When(@"^a child with ""(.*)"" open as descriptor 1 execs ""(.*)""$")]
     public Task WhenExecWithOutput(string file, string path) => ExecWithOutputAsync(file, NinePConstants.OWRITE, path);
 

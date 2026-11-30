@@ -232,6 +232,14 @@ Feature: A WASI Preview 1 core module runs as a Fog process
     Then the parent's wait message for it is "report <pid>: wasm-exit 29"
 
   @WASI_NS_011
+  Scenario: A blocked read holds only the application's thread
+    Given "/bin/report" holds the application "blocked-read"
+    When a child blocked reading an empty pipe runs "/bin/report" and the parent works before it writes
+    Then the parent's wait message for it is empty
+    And the output file "/tmp/ran" holds "yes"
+    And the pipe holds "x"
+
+  @WASI_NS_011
   Scenario: A kernel call that ends the process ends the application as it would any process
     Given "/bin/report" holds the application "write-closed"
     When a child with a pipe whose other end is closed as descriptor 1 execs "/bin/report"
