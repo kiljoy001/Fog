@@ -107,6 +107,7 @@ internal sealed class Preview1Host(Process process, TimeProvider clock)
     private static Errno Map(string error) => error switch
     {
         Errors.BadFd => Errno.Badf,
+        Errors.NotSupported => Errno.Notsup,
         Errors.IsDirectory => Errno.Isdir,
         Errors.NegativeOffset => Errno.Inval,
         Errors.TooLong => Errno.Nametoolong,
@@ -170,6 +171,8 @@ internal sealed class Preview1Host(Process process, TimeProvider clock)
         ["fd_seek"] = new Func<int, long, int, int, int>((fd, offset, whence, position) => Call(() => Seek(Require(fd, Rights.FdSeek), offset, whence, (uint)position))),
         ["fd_tell"] = new Func<int, int, int>((fd, position) => Call(() => Seek(Require(fd, Rights.FdTell), 0, 1, (uint)position))),
         ["fd_close"] = new Func<int, int>(fd => Call(() => Close(fd))),
+        ["fd_sync"] = new Func<int, int>(fd => Call(() => Sync(Require(fd, Rights.FdSync)))),
+        ["fd_datasync"] = new Func<int, int>(fd => Call(() => Sync(Require(fd, Rights.FdDatasync)))),
         ["fd_renumber"] = new Func<int, int, int>((fd, to) => Call(() => Renumber(fd, to))),
         ["fd_fdstat_get"] = new Func<int, int, int>((fd, stat) => Call(() => FdStat(fd, (uint)stat))),
         ["fd_fdstat_set_flags"] = new Func<int, int, int>((fd, flags) => Call(() => SetFlags(Require(fd, Rights.FdFdstatSetFlags), flags))),
@@ -223,6 +226,8 @@ internal sealed class Preview1Host(Process process, TimeProvider clock)
         directories.Renumbered(fd, to);
         return Errno.Success;
     }
+
+    private Errno Sync(int fd) => Wait(process.SyncAsync(fd));
 
     private Errno Close(int fd)
     {

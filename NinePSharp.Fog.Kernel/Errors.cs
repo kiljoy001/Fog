@@ -38,6 +38,7 @@ internal static class Errors
     public const string TooLong = "name too long";
     public const string BadChar = "bad character in file name";
     public const string BlankName = "blank file name";
+    public const string NotSupported = "not supported";
 
     // lib9p's, for ramfs.
     public const string CreateNonDirectory = "create in non-directory";

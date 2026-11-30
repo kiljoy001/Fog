@@ -2,6 +2,7 @@ using System.Diagnostics.CodeAnalysis;
 using System.Text;
 using System.Threading.Channels;
 using NinePSharp.Constants;
+using NinePSharp.Fog.Storage;
 using NinePSharp.Messages;
 using NinePSharp.Namespaces;
 
@@ -350,6 +351,30 @@ public sealed partial class Process
         {
             // wstat: a mount point is not renamed, and is named in full, as chanpath gives it.
             throw new SyscallException(Errors.Name(path, Math.Max(Elements(path).Length, 1), Errors.IsMountPoint));
+        }
+    }
+
+    /// <summary>fsync: commits what the descriptor wrote, where its file server promises durability.</summary>
+    public async ValueTask SyncAsync(int fd)
+    {
+        ResourceOpenHandle handle = await HandleAsync(fd) ?? throw new SyscallException(Errors.BadFd);
+        if ((handle.Mode & 3) is not (NinePConstants.OWRITE or NinePConstants.ORDWR))
+        {
+            return;
+        }
+
+        if (devices.Device(handle.Resource) is not IDurableStore durable)
+        {
+            throw new SyscallException(Errors.NotSupported);
+        }
+
+        try
+        {
+            await durable.SyncAsync(handle, kernel.Context(Pid, User), CancellationToken.None);
+        }
+        catch (IOException error)
+        {
+            throw new SyscallException(error.Message);
         }
     }
 

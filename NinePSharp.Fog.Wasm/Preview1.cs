@@ -12,8 +12,6 @@ internal static class Preview1
 
     public static readonly IReadOnlyDictionary<string, int> Unprovided = new Dictionary<string, int>
     {
-        ["fd_datasync"] = 1,
-        ["fd_sync"] = 1,
         ["proc_raise"] = 1,
     };
 
