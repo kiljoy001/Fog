@@ -354,6 +354,11 @@ killing a process. The engine checks the process's pending kill or note at loop 
 and at every host call, so an import-free loop still reaches a check and ends. This replaces
 the fuel and supervisor alternatives in earlier drafts of this plan.
 
+The four ways to make that check possible, their costs and risks, and the recommendation
+are in [section 9](#9-containment-options-for-p1-08). The implementation is split there
+into a rewrite slice and a check/cleanup slice so the rewriter can be fuzzed and refused
+before the kernel depends on it.
+
 Features: new `WasmContainment.feature`:
 
 - an application looping forever without host calls is killed, with `kill` as its wait
@@ -769,7 +774,194 @@ Accepted at plan review:
 6. **Differential scope** (accepted as proposed): the single differential harness (C12) lands
    after the Preview 2 interfaces.
 
-## 9. Out of scope
+## 9. Containment options for P1-08
+
+This section records the decision input for P1-08, not an implementation. The accepted
+requirement is still that a WASM application is a kernel process and the kernel kills it;
+the question is only how an executing guest reaches a point where it can observe that kill.
+
+### 9.1 What the pinned engine exposes
+
+Read from the `WebAssembly` 2.1.0 assembly
+(`~/.nuget/packages/webassembly/2.1.0/lib/net9.0/WebAssembly.dll`), whose source is pinned
+at `70c46c0` in [Wasm.md](Wasm.md):
+
+- `WebAssembly.Runtime.Compile.FromBinary<TExports>` returns an
+  `InstanceCreator<TExports>`; `Compile.CreatePersistedAssembly` is the only other entry.
+- `CompilerConfiguration` has one extensibility point, `GetDelegateForType`; it does not
+  carry a fuel, epoch, deadline, instruction-count or interrupt callback.
+- `InstanceCreator<T>.Invoke(ImportDictionary)` returns an `Instance<T>`; `FunctionImport`
+  wraps a `Delegate` and rejects `Task`/`ValueTask` results (the reason `Preview1Host` blocks
+  on a dedicated thread).
+- `UnmanagedMemory` exposes `Grow`, `Start`, `Size` and `Copy`; it has no execution hook.
+- `Module.ReadFromBinary` and `Instruction`/`OpCode` expose parsing and re-emission, but the
+  public `Instruction` surface has `OpCode`, `WriteTo` and `Parse`, and no source offset.
+- `Compile`'s code emitter (`Compile.SectionCode`) is private, so there is no supported place
+  to insert a per-loop or per-call check without changing the engine or the module.
+
+There is no `fuel`, `epoch`, `interrupt`, `abort` or instruction-count member in the public
+surface. The engine runs compiled code to completion; disposing an `Instance` or its memory
+does not observe a token or stop JIT code.
+
+### 9.2 Option (a): a binary rewrite pass that injects a check
+
+**What it is.** Before `Module.ReadFromBinary`, parse the admitted core module, append a
+function type `() -> i32` and an import `fog.check` of that type, and insert
+`call fog.check; drop` at every function entry and at every `loop` body (the loop's
+back-edge is then checked once per iteration). Bind `fog.check` to a host delegate that
+reads the process's note state. Keep the rewrite independent of WASI: the import is internal
+to Fog and is not one of the Preview 1 names the application may write.
+
+Adding an import shifts every defined function index by one, so the rewriter must also
+adjust `call` operands to defined functions, function exports, the start function, element
+segment function indices and any other function index in the module. It must resize the
+type, import and code sections and each function body. A module the rewriter cannot decode
+or re-encode is refused with `exec header invalid`; it is never run without the check.
+
+**Cost.** The largest option that stays in the current engine: a complete MVP instruction
+decoder and encoder, section rebuilding, function-index fixups, admission tests, property
+tests over arbitrary images, and a fuzz campaign for the rewriter. It is a few hundred lines
+plus the test corpus, and it must be reviewed as security-sensitive. Startup pays one scan
+and one module copy per exec; runtime pays one call and return per loop iteration and per
+function entry. Module size grows by the inserted instructions and the import/type records.
+There is no new native dependency and no engine swap.
+
+**Risks.** A wrong index shift changes a call target; a wrong body-size or branch offset can
+make the engine reject or miscompile a module; a decoder gap lets an admitted module escape
+the check. Those are mitigated by refusing anything not fully understood, by running all
+existing admission fixtures through the rewriter, by a property that every admitted image
+still validates and every rewritten image still executes the same observable calls, and by
+fuzzing the rewriter. The pass must be applied to every core module, including each module
+inside a future component, or a component's module can evade it.
+
+**Kernel cleanup.** The check runs on the guest's thread and calls the same note path as a
+call boundary. `Process.Noted` throws `ExitException(note)`; `Guest.Run` returns the note
+text; `Preview1Module.RunAsync` calls `Process.Exits`; the process body then reaches
+`Process.RunAsync`, which calls `Exit`, `kernel.Table.TerminateAsync(Pid)` and delivers the
+`Waitmsg` (`Process.cs` lines 1394-1410 and `Process.Notes.cs` lines 226-236). Terminating
+the descriptor table clunks every handle, so the provider closes pipes and removes a file
+opened ORCLOSE exactly as for any process (`RamFs.cs` lines 221-227 are the ramfs case).
+The guest is stopped before its memory is disposed. This is the current exit path, not a
+second one.
+
+**Fog rules.** No Stryker, fuzz campaign, or Coyote run locally. The rewriter's unit and
+property tests run with `NinePSharp.Fog.Wasm.Tests`; `fog-wasm` mutation, the rewriter fuzz
+corpus and the kill scenario run on the gate, one at a time. This option needs no new
+license or platform dependency.
+
+### 9.3 Option (b): abandon or forcibly end the guest's thread
+
+**What it is.** Keep the existing dedicated guest thread and, on kill, try to make that
+thread stop: `Thread.Interrupt`, a cancellation token, disposing the `Instance`, or a
+forced abort.
+
+**Cost and risk.** .NET offers no safe forced stop for running managed code.
+`Thread.Interrupt` wakes a thread blocked in a wait and otherwise has no effect on a CPU
+loop; a `CancellationToken` and `Task` cancellation are cooperative and the compiled guest
+does not observe them; `Thread.Abort` and `Thread.Suspend` are not supported on .NET Core and
+throw `PlatformNotSupportedException`. Disposing `Instance` or `UnmanagedMemory` does not
+stop code already running. Abandoning the thread leaks it and its stack, and the guest can
+keep calling imports after the kernel has marked the process exited, writing through
+descriptors that were closed or reused and into disposed memory. There is no test that can
+prove the thread stopped. It is not safe.
+
+**Kernel cleanup.** Descriptors, ORCLOSE files and pipes can be closed by the kernel process
+exit, but the abandoned guest may still be running against them; cleanup would race the
+guest rather than follow it. This violates the profile's "the guest stops before its memory
+is disposed" rule.
+
+**Fog rules.** Rejected. It cannot be gated: a passing test only means the thread happened
+not to run again.
+
+### 9.4 Option (c): an engine with fuel or interruption
+
+**What it is.** Replace dotnet-webassembly with a runtime that can stop compiled code:
+Wasmtime's .NET bindings (fuel and epoch interruption), Wasmer's .NET binding, or WasmEdge's
+.NET binding. Fuel counts instructions and ends the guest when exhausted; epoch interruption
+lets a watchdog advance an epoch and makes the next check end the guest.
+
+**Cost.** A new engine and native dependency for each supported platform. Wasmtime is the
+closest fit for a reference engine (Apache-2.0 with LLVM exception); WasmEdge is Apache-2.0;
+Wasmer's runtime is MIT but the .NET binding's own license and support must be checked. All
+three ship native libraries, so single-file/AOT packaging, container images and the
+supported platform matrix need work; a native runtime cannot simply be used where native
+code is forbidden. Fog still supplies the WASI-to-namespace bridge, so the bridge tests and
+the differential harness remain. Preview 1 support is strongest; component-model support
+varies by binding and must be pinned before Preview 2. An engine swap also changes admission
+limits, trap names, memory-growth behavior and the meaning of the existing fixtures.
+
+**Risks.** Replacing the engine reopens every compatibility and refusal test. Fuel adds a
+per-instruction cost and a budget policy Fog does not yet have; epoch interruption needs a
+watchdog thread and a safe point in the native runtime. A native crash or a version skew is
+a host failure, not a guest trap. The license and the installed bundle become part of the
+runtime lock.
+
+**Kernel cleanup.** Fuel exhaustion or an epoch deadline is a trap: the engine stops the
+guest, the bridge returns the defined trap status, and the kernel's normal process exit
+closes descriptors, removes ORCLOSE files and delivers the `Waitmsg`. The engine and its
+memory must be disposed only after the guest has stopped.
+
+**Fog rules.** A valid fallback if the rewriter is rejected, but a larger project than
+P1-08. It needs its own engine-selection and license record, differential evidence and gate
+runs; it is not a local change.
+
+### 9.5 Option (d): a separate OS process per application with the OS kill
+
+**What it is.** Run the guest in a helper process, as `fog-wasi` already does for the host
+runner, and kill it with the operating system. The helper reaches the parent's namespace and
+descriptors over a private 9P connection or passed descriptors, and the kernel process waits
+for the helper.
+
+**Cost.** Descriptor passing, 9P attach and authentication, a namespace for the helper,
+pipe and console plumbing, a supervisor and resource limits, and a second process per
+application. The helper's fids live in its 9P client and its pipes live in its descriptor
+table; the parent must synthesize the `Waitmsg` and distinguish an OS signal from a WASM
+trap. Isolation.md already describes this shape for OS-process jobs, including cgroups,
+pidfds, namespaces and seccomp; reusing it for WASM would make every application an OS job
+and change the "one kernel process" model.
+
+**Risks.** A killed helper's 9P connection must be detected and its fids clunked; ORCLOSE
+removal then happens in the file server on clunk, but a lost connection or a reused
+descriptor can leak or remove the wrong thing. Pipes close only when the helper's ends are
+closed. The parent must not report success before reaping. The extra process and namespace
+setup dominate short applications.
+
+**Kernel cleanup.** The OS kill closes the helper's descriptors; the 9P server clunks the
+connection's fids, so ORCLOSE files are removed and pipes see hangup. The kernel wrapper
+process exits and its normal `Waitmsg` is delivered. That is correct only if the connection
+and supervisor reconcile every fid; it is more machinery than the in-process exit path.
+
+**Fog rules.** Strong containment and a real supervisor, but a different architecture and a
+large step. It is appropriate only if Fog decides untrusted tenants need OS isolation; it is
+not the P1-08 change.
+
+### 9.6 Recommendation
+
+Use option (a), a managed binary rewrite pass with a `fog.check` import, because it is the
+only option that keeps the accepted process model, the pinned engine, the kernel's existing
+descriptor/ORCLOSE/pipe cleanup and the "no native dependency" rule while stopping an
+import-free loop. It is also the option whose failure mode can be made closed: a module the
+rewriter cannot fully understand is refused before exec, not run unchecked.
+
+Split P1-08 into two reviewed slices:
+
+1. **P1-08a: rewrite and admission.** Add the decoder/encoder, `fog.check` type and import,
+   function-index fixups, loop and function-entry instrumentation, and refusal of anything
+   not understood. First write the Gherkin for a module with and without loops and the
+   property "every admitted image still validates, and every rewritten image still runs";
+   then the failing tests; then the code. Fuzz the rewriter with `fog-wasm` and add a
+   mutation scope only on the gate. No kernel behavior changes yet: the check returns zero.
+2. **P1-08b: check and cleanup.** Bind `fog.check` to the process note check, add the
+   import-free infinite-loop fixture, the host-call loop fixture and the ORCLOSE fixture,
+   and assert the `kill` Waitmsg, descriptor cleanup, ORCLOSE removal, kernel responsiveness
+   and release of the concurrent-guest slot. The check calls `Noted` on the guest thread;
+   `ExitException` follows the existing `Process.RunAsync` path.
+
+If P1-08a cannot be made small and reviewable, fall back to option (c) and record the engine
+choice and license before changing any bridge code. Do not use option (b), and do not use
+option (d) for step 4.
+
+## 10. Out of scope
 
 - Build-order step 5: WASM application services as Orleans grains mounted at `/mnt/{app}`.
 - WASI Preview 3, async component-model features, streams/futures in the component model, and
