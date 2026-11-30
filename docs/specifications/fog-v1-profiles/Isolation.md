@@ -1,6 +1,6 @@
 # linux-process-v1 execution boundary
 
-> The [Fog architecture](../fog-architecture/README.md) runs WASM applications as kernel processes inside the silo on any contemporary machine; containment of runaway guests needs a new design there.
+> The [Fog architecture](../fog-architecture/README.md) runs WASM applications as kernel processes inside the silo on any contemporary machine. Containment of a runaway guest is the kernel's normal kill of that process: the engine checks the process's pending kill or note at loop back-edges and at calls, so an import-free loop still ends. This Linux supervisor remains the boundary for OS-process jobs, not for WASM guests.
 
 Status: proposed first supported containment profile, not a claim that the current
 gateway can safely execute untrusted code. Installed host adapters, supervisors and

@@ -1,10 +1,11 @@
 # fog-wasi-namespace-v1: WASM applications as Fog processes
 
-Status: selected primary workload target; the exec formats and both WASI bridges are pending.
-The [compatibility tests](../../../tools/WasmCompatibility.Tests) exercise the actual
-engine with namespace file IO, not a complete WASI implementation. This supersedes the
-unimplemented Wasmtime/stdio-only `fog-wasi-v1` proposal and the earlier one-shot
-command model of this profile. Old runtime locks are incompatible.
+Status: selected primary workload target. Preview 1 core modules and their WASI bridge are
+implemented and tested; Preview 2 components are pending. The executable Preview 1
+scenarios are in [NinePSharp.Fog.Wasm.Tests](../../../NinePSharp.Fog.Wasm.Tests/Features),
+and the slice order is [WASM-PLAN.md](WASM-PLAN.md). This supersedes the unimplemented
+Wasmtime/stdio-only `fog-wasi-v1` proposal and the earlier one-shot command model of this
+profile. Old runtime locks are incompatible.
 
 Fog runs both WASI previews: Preview 1 core modules and Preview 2 components. Both are
 adapted to the same kernel calls, through one layer that resolves paths, keeps rights,
@@ -291,7 +292,6 @@ vectors and total copy sizes before allocating. Copy paths and write buffers int
 memory before the call; never pass guest pointers to the kernel. Reacquire the current
 memory base when copying results back.
 
-The inspected API supplies no fuel counter or interruption hook this profile can rely on.
 Select `meter=fog-host-io-v1`: each host call consumes one p_host_calls unit, invalid calls
 included, and validated calls charge their full requested buffer capacity against
 p_io_bytes before IO. For a component, a host call is one call of a lowered import, and
@@ -299,10 +299,13 @@ the byte capacity is every list's and string's length. Counters never reset. Exh
 either ends the process with status host-call-limit or io-limit; exit zero cannot hide
 it. These meters do not count guest instructions.
 
-A guest that loops without calling the host cannot be interrupted by a token or by
-disposing its instance: running JIT code does not observe either. Deadlines and memory,
-CPU and stack containment of the whole host process follow [Isolation.md](Isolation.md),
-including infinite loops without imports.
+A WASM application is a process like any other, and containment is the kernel's normal kill
+of that process. The engine checks the process's pending kill or note at loop back-edges and
+at every call, so a guest that loops without calling the host still reaches a check and
+ends; no fuel counter and no supervisor are involved. A note ends the process with its text
+as the status, as it does for any process, and the normal exit path closes descriptors and
+removes ORCLOSE files. Memory, CPU and stack containment of the whole host process still
+follow [Isolation.md](Isolation.md).
 
 ## Exit and cleanup
 
@@ -312,8 +315,10 @@ including infinite loops without imports.
 | `proc_exit(N)` or `exit-with-code(N)`, N not zero | `wasm-exit N` |
 | `run` returns err, `exit(err)` | `wasm-exit 1` |
 | a trap | `wasm-trap: ` and the trap's description |
+| a note, including `kill` | the note's text |
 
-In every case the guest stops before its memory is disposed, and then the process exits
+A note is delivered at a call or at a loop back-edge, as for any process; a guest cannot
+turn a kill into an empty status. In every case the guest stops before its memory is disposed, and then the process exits
 as any process does: its descriptors are closed, files opened ORCLOSE are removed, and its
 parent's wait returns the Waitmsg.
 
@@ -361,15 +366,18 @@ fixed rather than the script skipped.
 
 ## Evidence and gates
 
-[WasiNamespace.feature](WasiNamespace.feature) (Preview 1, and what both previews share),
-[WasiPreview2.feature](WasiPreview2.feature), [WasmComponents.feature](WasmComponents.feature),
-[WasiDifferential.feature](WasiDifferential.feature)
-and [ProcessFileSyscalls.feature](../plan9-namespace/ProcessFileSyscalls.feature) are design
-specifications pending executable bindings. The engine fixture proves numeric imports,
-compiled guest memory, async IO bridging and descriptor leases, not full WASI or
-containment. Run:
+The Preview 1 scenarios of [WasiNamespace.feature](WasiNamespace.feature) are bound by
+`NinePSharp.Fog.Wasm.Tests/Features/Preview1*.feature`, and the runner scenarios of
+[WasiDifferential.feature](WasiDifferential.feature) by `WasiRunner.feature`. The remaining
+Preview 1 tags, [WasiPreview2.feature](WasiPreview2.feature),
+[WasmComponents.feature](WasmComponents.feature), and
+[ProcessFileSyscalls.feature](../plan9-namespace/ProcessFileSyscalls.feature) are design
+specifications still pending executable bindings. Run locally:
 
-`bash scripts/check-wasm-compatibility.sh /path/to/pinned/dotnet-webassembly`
+`dotnet test NinePSharp.Fog.Wasm.Tests/NinePSharp.Fog.Wasm.Tests.csproj -c Release`
+
+The mutation, fuzz, Coyote and conformance gates run on the gate, one at a time, through
+`scripts/run-quality.sh`.
 
 Fixture applications are built with pinned toolchains: wasi-sdk for C and Rust's
 `wasm32-wasip1` and `wasm32-wasip2` targets, each pinned by version and hash. The Preview 1
@@ -380,4 +388,4 @@ these scenarios and their fixtures.
 Production slices enter the standard BDD, property, fuzz, mutation and Coyote pipeline with
 no surviving or uncovered mutations. The component parser and the canonical ABI are fuzzed;
 read-ahead against stream drop, descriptor close and process exit are Coyote scenarios.
-Compatibility tests are additional evidence.
+The kill scenarios in the WASM test project are the containment evidence.
