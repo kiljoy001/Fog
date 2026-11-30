@@ -109,8 +109,41 @@ public sealed class Preview1Steps(WasmDriver driver)
     public void ThenPipeHolds(string contents)
         => Assert.Equal(contents.Replace("\\n", "\n", StringComparison.Ordinal).Replace("\\0", "\0", StringComparison.Ordinal), piped);
 
+    [Then(@"^the parent's wait message for it starts with ""(.*)""$")]
+    public void ThenWaitStarts(string prefix) => Assert.StartsWith(prefix.Replace("<pid>", child.ToString(CultureInfo.InvariantCulture), StringComparison.Ordinal), waited!.Message, StringComparison.Ordinal);
+
+    [Then(@"^the output file ""(.*)"" holds ""(.*)""$")]
+    public async Task ThenFileHolds(string path, string contents)
+    {
+        int fd = await driver.Init.OpenAsync(path, NinePConstants.OREAD);
+        try
+        {
+            Assert.Equal(contents, Encoding.UTF8.GetString((await driver.Init.ReadAsync(fd, 64)).Span));
+        }
+        finally
+        {
+            await driver.Init.CloseAsync(fd);
+        }
+    }
+
+    [Then(@"^the file ""(.*)"" is gone$")]
+    public async Task ThenFileGone(string path)
+        => await Assert.ThrowsAsync<SyscallException>(async () => await driver.Init.StatAsync(path));
+
     [Then("the parent's wait message for it is empty")]
     public void ThenWaitEmpty() => ThenWaitMessage(string.Empty);
+
+    [When(@"^a child with ""(.*)"" open as descriptor 1 and ""(.*)"" open ORCLOSE as descriptor 3 execs ""(.*)""$")]
+    public async Task WhenExecWithOrClose(string output, string scratch, string path)
+    {
+        child = driver.Init.Fork(RforkFlags.Fdg, async process =>
+        {
+            await process.DupAsync(await process.OpenAsync(output, NinePConstants.OWRITE), 1);
+            await process.DupAsync(await process.OpenAsync(scratch, NinePConstants.OREAD | NinePConstants.ORCLOSE), 3);
+            await process.ExecAsync(path, [path]);
+        });
+        waited = await driver.Init.WaitAsync().WaitAsync(Bound);
+    }
 
     [Then(@"^the parent's wait message for it is ""(.*)""$")]
     public void ThenWaitMessage(string message)

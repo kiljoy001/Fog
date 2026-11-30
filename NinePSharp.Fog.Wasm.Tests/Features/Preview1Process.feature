@@ -209,6 +209,16 @@ Feature: A WASI Preview 1 core module runs as a Fog process
     When a child with a pipe as descriptor 1 execs "/bin/report"
     Then the pipe holds "timezone=GMT 0 GMT 0\n0\n\n\nregion=north\n"
 
+  @WASI_NS_014
+  Scenario: A trap leaves what it wrote and the kernel cleans up its ORCLOSE descriptor
+    Given "/bin/report" holds the application "trap-after-write"
+    And "/tmp/out" holds ""
+    And "/tmp/scratch" holds ""
+    When a child with "/tmp/out" open as descriptor 1 and "/tmp/scratch" open ORCLOSE as descriptor 3 execs "/bin/report"
+    Then the parent's wait message for it starts with "report <pid>: wasm-trap: unreachable"
+    And the output file "/tmp/out" holds "partial"
+    And the file "/tmp/scratch" is gone
+
   @WASI_NS_022
   Scenario: fd_write on a descriptor that is not open is BADF
     Given "/bin/report" holds the application "write-fd-9"
