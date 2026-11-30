@@ -63,6 +63,26 @@ internal sealed class Preview1Host(Process process, TimeProvider clock)
     public Delegate Function(string name)
         => Functions().TryGetValue(name, out Delegate? function) ? function : Preview1.Unsupported(Preview1.Unprovided[name]);
 
+    // The kernel's error strings as Preview 1 errnos, as Wasm.md tabulates them.
+    internal static Errno Map(string error) => error switch
+    {
+        Errors.BadFd => Errno.Badf,
+        Errors.NotSupported => Errno.Notsup,
+        Errors.IsDirectory => Errno.Isdir,
+        Errors.NegativeOffset => Errno.Inval,
+        Errors.TooLong => Errno.Nametoolong,
+        Errors.BlankName => Errno.Inval,
+        Errors.NoSpace => Errno.Nospc,
+        _ when error.StartsWith(Errors.BadChar, StringComparison.Ordinal) => Errno.Inval,
+        _ when error.StartsWith(Errors.NoCreate, StringComparison.Ordinal) => Errno.Rofs,
+        _ when error.StartsWith(Errors.NotExist, StringComparison.Ordinal) => Errno.Noent,
+        _ when error.StartsWith(Errors.NotDirectory, StringComparison.Ordinal) => Errno.Notdir,
+        _ when error.StartsWith(AlreadyExists, StringComparison.Ordinal) => Errno.Exist,
+        _ when error.StartsWith(Errors.Permission, StringComparison.Ordinal) => Errno.Acces,
+        NotEmpty => Errno.Notempty,
+        _ => Errno.Io,
+    };
+
     private static int Call(Func<Errno> call)
     {
         try
@@ -102,24 +122,6 @@ internal sealed class Preview1Host(Process process, TimeProvider clock)
             return (int)Map(error.Message);
         }
     }
-
-    // The kernel's error strings as Preview 1 errnos, as Wasm.md tabulates them.
-    private static Errno Map(string error) => error switch
-    {
-        Errors.BadFd => Errno.Badf,
-        Errors.NotSupported => Errno.Notsup,
-        Errors.IsDirectory => Errno.Isdir,
-        Errors.NegativeOffset => Errno.Inval,
-        Errors.TooLong => Errno.Nametoolong,
-        Errors.BlankName => Errno.Inval,
-        _ when error.StartsWith(Errors.BadChar, StringComparison.Ordinal) => Errno.Inval,
-        _ when error.StartsWith(Errors.NotExist, StringComparison.Ordinal) => Errno.Noent,
-        _ when error.StartsWith(Errors.NotDirectory, StringComparison.Ordinal) => Errno.Notdir,
-        _ when error.StartsWith(AlreadyExists, StringComparison.Ordinal) => Errno.Exist,
-        _ when error.StartsWith(Errors.Permission, StringComparison.Ordinal) => Errno.Acces,
-        NotEmpty => Errno.Notempty,
-        _ => Errno.Io,
-    };
 
     // A kernel call made for the guest, on the guest's thread.
     private static T Wait<T>(ValueTask<T> call) => call.AsTask().GetAwaiter().GetResult();
