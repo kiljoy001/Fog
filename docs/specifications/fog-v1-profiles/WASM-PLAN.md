@@ -90,7 +90,7 @@ The bridge covers nearly every row of the kernel-call table. The remaining gaps 
 | `NOSPC`, `ROFS` error mapping | `Preview1Host.Map` has no case; `Errors` has no constant | `file system full` is NOSPC, `mounted directory forbids creation` is ROFS. |
 | Metering | absent | `meter=fog-host-io-v1`: one `p_host_calls` unit per host call, including invalid calls; validated calls charge full buffer capacity against `p_io_bytes` before IO; exhaustion exits with `host-call-limit` or `io-limit`, even over a zero exit. |
 | Concurrent guest bound | absent | Bound how many WASM processes may run at once. |
-| Containment | absent; Wasm.md defers to Isolation.md, whose supervisor is per OS process | A loop without imports cannot be stopped from inside the process by a token or disposal. Fuel instrumented into the module, or a per-machine supervisor, still needs a design decision. |
+| Containment | absent | A WASM application is a process like any other: the kernel kills it. The engine checks the process's pending kill or note at loop back-edges and at calls, so even a loop without imports is stopped. No fuel counter and no supervisor. |
 | Blocked-read isolation (`@WASI_NS_011`) | only the "kernel call ends the process" case is tested | A blocked `fd_read` holds only the guest's thread; other processes keep running. |
 | Memory growth (`@WASI_NS_008`) | implementation looks correct but is untested | A host access after guest memory growth reads the current base and validates the new range; no pointer or span survives a kernel call. |
 | Trap cleanup (`@WASI_NS_014`) | cleanup is the kernel's normal exit path but is untested for WASM | A trap does not roll back writes; descriptors close; ORCLOSE files are removed. |
@@ -139,22 +139,21 @@ containment decision before component admission because components contain core 
 | 6 | P1-05 Trap cleanup evidence | P1-01 |
 | 7 | P1-06 Blocked-read evidence | P1-01 |
 | 8 | P1-07 Metering and concurrent-guest bound | P1-01 |
-| 9 | P1-08a Containment design decision | P1-07 |
-| 10 | P1-08b Fuel containment | P1-08a |
-| 11 | P1-09 Preview 1 conformance record | P1-02..P1-08 |
-| 12 | C1 Component parser and profile validation | P1-09 |
-| 13 | C2 Core-module linking | C1 |
-| 14 | C3 Canonical ABI | C2 |
-| 15 | C4 `run` and process exit | C3 |
-| 16 | C5 Resources and handle tables | C4 |
-| 17 | C6 Shared bridge and filesystem metadata | C5 |
-| 18 | C7 File streams | C6 |
-| 19 | C8 Pollables, clocks, random, stdio, terminal | C7 |
-| 20 | C9 Sockets refusal and remaining errors | C8 |
-| 21 | C10 Read-ahead interleavings (Coyote) | C7, C8 |
-| 22 | C11 Component metering | C4, C7 |
-| 23 | C12 Differential harness for both previews | C9 |
-| 24 | X2 Final step-4 gate and status update | all |
+| 9 | P1-08 Kill containment | P1-07 |
+| 10 | P1-09 Preview 1 conformance record | P1-02..P1-08 |
+| 11 | C1 Component parser and profile validation | P1-09 |
+| 12 | C2 Core-module linking | C1 |
+| 13 | C3 Canonical ABI | C2 |
+| 14 | C4 `run` and process exit | C3 |
+| 15 | C5 Resources and handle tables | C4 |
+| 16 | C6 Shared bridge and filesystem metadata | C5 |
+| 17 | C7 File streams | C6 |
+| 18 | C8 Pollables, clocks, random, stdio, terminal | C7 |
+| 19 | C9 Sockets refusal and remaining errors | C8 |
+| 20 | C10 Read-ahead interleavings (Coyote) | C7, C8 |
+| 21 | C11 Component metering | C4, C7 |
+| 22 | C12 Differential harness for both previews | C9 |
+| 23 | X2 Final step-4 gate and status update | all |
 
 P1-04, P1-05 and P1-06 are evidence slices: they may expose no production change. They are
 listed separately because each has a distinct design scenario and each must be seen passing
@@ -328,7 +327,7 @@ Features: new `WasmMetering.feature` with new tags `@WASM_METER_001` and `@WASM_
 - `proc_exit(0)` cannot hide either status;
 - counters do not reset across calls;
 - with a bound of N concurrent WASM processes, the N+1th exec waits or fails as the chosen
-  policy says, and a process that ends releases its slot.
+  policy says, and a process that ends, exits or is killed releases its slot.
 
 Tests first: a WAT fixture that loops on `random_get` or `fd_write`; a unit test for the meter;
 a two-process test for the bound.
@@ -347,50 +346,42 @@ Code:
 Gates: local build/tests; gate `fog-wasm` mutation; fuzz unchanged (meter counts are tested
 by mutation); the production runtime-lock source is a separate review item.
 
-### P1-08a Containment design decision
+### P1-08 Kill containment
 
-This is a design slice, not an implementation. It must settle the gap
-[Isolation.md](Isolation.md) names: the in-process engine has no fuel counter or interruption
-hook the profile can rely on.
-
-Features/tests: none; the output is a reviewed document, proposed as
-`docs/specifications/fog-v1-profiles/WasmContainment.md`, linked from `Isolation.md` and
-`Wasm.md`.
-
-The document must decide:
-
-- **Fuel instrumentation in the module** (the proposed choice): rewrite each core module
-  before compilation with a decrement at every loop back-edge and function entry; exhaustion
-  traps with a defined `wasm-trap: ` status; the budget comes from the process deadline and a
-  configured instruction limit; a component's modules each get a share, or the component
-  gets one shared budget.
-- **Per-machine supervisor** (the alternative): one OS process per Fog silo, killable as a
-  unit; cannot stop one guest without killing the silo, so it cannot replace in-process
-  containment for a long-lived kernel.
-
-The document also fixes the status string, the interaction with `proc_exit(0)`, and how the
-budget is reported in a wait status. No code until this document is reviewed.
-
-### P1-08b Fuel containment
+Containment is the kernel's normal kill of the process. There is no fuel counter and no
+per-machine supervisor: a WASM application is an ordinary Fog process, and killing it is
+killing a process. The engine checks the process's pending kill or note at loop back-edges
+and at every host call, so an import-free loop still reaches a check and ends. This replaces
+the fuel and supervisor alternatives in earlier drafts of this plan.
 
 Features: new `WasmContainment.feature`:
 
-- an application looping forever without host calls ends at its deadline/trap status;
-- an application looping with host calls is stopped by the existing meters first or by fuel,
-  consistently;
-- the rest of the kernel stays responsive while the guest loops.
+- an application looping forever without host calls is killed, with `kill` as its wait
+  status, and is cleaned up as any process is: descriptors close and ORCLOSE files are
+  removed;
+- an application looping with host calls is killed at a call, with the same status;
+- a guest blocked in a host call is interrupted by the note and ends;
+- the rest of the kernel stays responsive while the guest loops;
+- a guest that returns or exits normally is unaffected;
+- a killed guest releases its place in the concurrent-guest bound and its meter.
 
-Tests first: a WAT fixture with an infinite loop and no imports; a fixture with a finite loop
-that must not trip the budget; unit tests on the instrumentation pass (every back-edge
-instrumented, no double decrement); property/fuzz: any admitted module is either instrumented
-to a valid module or refused, never crashes the rewriter.
+Tests first: a WAT fixture with an infinite loop and no imports; a fixture with an infinite
+loop that calls a host function; a fixture that writes a file and holds an ORCLOSE descriptor
+before looping; a test that writes `kill` to `/proc/{pid}/note` and waits. Assert the Waitmsg,
+the closed descriptors, the removed ORCLOSE file, and that another process ran meanwhile.
 
-Code: `FuelInstrumentation.cs` operating on the binary before `Module.ReadFromBinary`; an
-admission limit on instrumented size; the budget threaded through `WasmLoader`; reuse in C2
-for each core module in a component.
+Code:
+
+- route the process's pending-kill/note state into the engine's execution check: the check
+  runs at every loop back-edge and at every import call, and throws the process's exit
+  exception, so `Guest.RunAsync` reports the same status a killed process has;
+- no fuel decrement and no instruction budget; the check reads only the process state;
+- keep the check overhead proportional to branches and calls, not to every instruction;
+- the same check is reused by every core module of a component in C2.
 
 Gates: local build/tests; gate `fog-wasm` mutation; extend the `fog-wasm` fuzz corpus with
-instrumented and malformed modules; verify the fixture in the gate run, not locally.
+modules whose loops and calls exercise the check. The kill scenario runs on the gate as part
+of the WASM test project, not as a separate campaign.
 
 ### P1-09 Preview 1 conformance record
 
@@ -465,7 +456,8 @@ instantiation.
 Code:
 
 - `CoreInstance.cs`: instantiate each core module with dotnet-webassembly, bind only the
-  component's core imports, keep each `UnmanagedMemory` separate;
+  component's core imports, keep each `UnmanagedMemory` separate, and give each module the
+  P1-08 kill check at its loop back-edges and calls;
 - `CoreLinker.cs`: typed delegates for core-to-core function imports, generated per signature;
 - memory export selection from canonical options.
 
@@ -685,7 +677,8 @@ Code:
 - one meter per component instance, charged once per lowered import call, including invalid
   calls;
 - charge every string/list length and total copy capacity before the kernel call;
-- reuse the `WasmMeter` and statuses from P1-07.
+- reuse the `WasmMeter` and statuses from P1-07, and the process kill check from P1-08 at each
+  lowered import and at each core module's loop back-edges.
 
 Gate: local build/tests; gate `fog-wasm` mutation.
 
@@ -715,7 +708,9 @@ Gates: local script unit tests; full run on the gate only. This is the step-4 ev
 ### X2 Final step-4 gate and status update
 
 - Update `Wasm.md` status to implemented for Preview 1 and Preview 2, naming the remaining
-  known limitations (no sockets, no network device, containment status, step 5 out of scope).
+  known limitations (no sockets, no network device, step 5 out of scope).
+- Record that containment is the kernel's process kill, with the engine's back-edge and call
+  checks, and that an import-free infinite loop is killed and cleaned up.
 - Update the design feature files to point at their executable bindings, or mark the bound
   tags.
 - Run the full gate: `scripts/run-quality.sh --full` on the gate, one mutation scope at a
@@ -754,21 +749,25 @@ the scope to `scripts/run-quality.sh` in the same commit that creates it.
 - The pinned WIT snapshot under `Fixtures/wit/` is committed with its source URL and commit;
   a test checks the host allowlist against it.
 
-## 8. Decisions requested at plan review
+## 8. Decisions
 
-1. **Durability**: provider capability versus null-wstat convention for `fd_sync`/
-   `fd_datasync`. The plan proposes a capability.
-2. **Containment**: fuel instrumentation (proposed) versus a per-machine supervisor, and the
-   status string for exhaustion. This needs its own reviewed document before P1-08b.
-3. **Runtime metering source**: the plan passes `WasmLimits` from the loader and leaves the
-   operator's runtime lock for a later slice; confirm this is acceptable for step 4.
-4. **Project layout**: keep the component layer in `NinePSharp.Fog.Wasm` (proposed) or split
-   into a new assembly with its own Stryker scope.
-5. **Preview 1 closeout order**: confirm that P1-02/P1-03 (durability and error mapping) must
-   land before Preview 2, or whether P2 can start after P1-01/P1-07 with those two tracked in
-   parallel.
-6. **Differential scope**: confirm that the single differential harness (C12) may land after
-   the Preview 2 interfaces, rather than before Preview 2 starts.
+Accepted at plan review:
+
+1. **Durability** (accepted as proposed): a provider capability for `fd_sync`/`fd_datasync`,
+   not a null-wstat convention.
+2. **Containment** (changed and accepted): the kernel's normal kill of the process. A WASM
+   application is a process like any other; the engine checks the process's pending kill or
+   note at loop back-edges and at every call, so an import-free loop is stopped. There is no
+   fuel counter and no supervisor. The wait status is the note's, `kill` for a kill, and
+   cleanup is the kernel's normal exit path.
+3. **Runtime metering source** (accepted as proposed): `WasmLimits` comes from the loader;
+   the operator's runtime lock is a later slice.
+4. **Project layout** (accepted as proposed): keep the component layer in
+   `NinePSharp.Fog.Wasm` with one mutation scope.
+5. **Preview 1 closeout order** (accepted as proposed): P1-02 and P1-03 land before Preview 2
+   starts.
+6. **Differential scope** (accepted as proposed): the single differential harness (C12) lands
+   after the Preview 2 interfaces.
 
 ## 9. Out of scope
 
@@ -777,6 +776,6 @@ the scope to `scripts/run-quality.sh` in the same commit that creates it.
   any gated feature.
 - A network device, and therefore working `wasi:sockets`; the profile requires the interfaces
   to exist and return `not-supported`.
-- Sockets over Plan 9, GPU/NPU passthrough, and the Linux supervisor of Isolation.md beyond
-  the containment decision above.
+- Sockets over Plan 9, GPU/NPU passthrough, fuel instrumentation, and the Linux supervisor
+  of Isolation.md. Containment is the kernel's process kill only.
 - Pushing any branch.
