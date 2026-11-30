@@ -157,6 +157,13 @@ Feature: A WASI Preview 1 core module runs as a Fog process
       | path-longest-invalid  | report <pid>: wasm-exit 25 | a mebibyte of 0xff, copied and not UTF-8, ILSEQ |
       | path-too-long-invalid | report <pid>: wasm-exit 37 | a mebibyte and a byte of 0xff, never copied     |
 
+  @WASI_NS_008
+  Scenario: A host call after memory grows reads the current base
+    Given "/bin/report" holds the application "grow-between-calls"
+    And "/tmp/f" holds "hello"
+    When a child with "/tmp/f" open for reading as descriptor 3 and a pipe as descriptor 1 execs "/bin/report"
+    Then the pipe holds "hello"
+
   @WASI_NS_017
   Scenario: A host call reaches guest memory above 2 GiB
     Given "/bin/report" holds the application "high-memory"
