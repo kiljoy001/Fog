@@ -45,3 +45,10 @@ Feature: REAP ends the virtual process and its helper immediately
     Given "/bin/report" holds the application "hello"
     When the parent races a reap with a child that exits normally
     Then the child's one wait status is empty or kill
+
+  @WASM_REAP_004
+  Scenario: A second helper waits for the only admitted slot and runs after the first is reaped
+    Given a kernel that runs WASM applications in a helper with one concurrent application
+    And "/bin/report" holds the application "spin-ready"
+    When the parent starts two spinning children under a one-guest cap and reaps the first
+    Then the reap wait message for it is "report <pid>: kill"

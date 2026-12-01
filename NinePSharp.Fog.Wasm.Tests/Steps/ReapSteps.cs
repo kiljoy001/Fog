@@ -117,6 +117,29 @@ public sealed class ReapSteps(WasmDriver driver)
         Assert.True(waited!.Message == string.Empty || waited.Message == $"report {expected}: kill", waited.Message);
     }
 
+    [When("the parent starts two spinning children under a one-guest cap and reaps the first")]
+    public async Task WhenTwoUnderCap()
+    {
+        await WriteFileAsync("/tmp/first", string.Empty);
+        await WriteFileAsync("/tmp/second", string.Empty);
+        child = driver.Init.Fork(RforkFlags.Fdg, async process =>
+        {
+            await process.DupAsync(await process.OpenAsync("/tmp/first", NinePConstants.OWRITE), 1);
+            await process.ExecAsync("/bin/report", ["report"]);
+        });
+        long second = driver.Init.Fork(RforkFlags.Fdg, async process =>
+        {
+            await process.DupAsync(await process.OpenAsync("/tmp/second", NinePConstants.OWRITE), 1);
+            await process.ExecAsync("/bin/report", ["report"]);
+        });
+        await Task.Delay(500);
+        Assert.Equal(0UL, (await driver.Init.StatAsync("/tmp/second")).Length);
+        await driver.Init.Kernel.Processes[child].ReapAsync("kill");
+        waited = await driver.Init.WaitAsync().WaitAsync(Bound);
+        await driver.Init.Kernel.Processes[second].ReapAsync("kill");
+        await driver.Init.WaitAsync().WaitAsync(Bound);
+    }
+
     [Then(@"^the reap wait message for it is ""(.*)""$")]
     public void ThenReapWait(string message)
         => Assert.Equal(message.Replace("<pid>", child.ToString(System.Globalization.CultureInfo.InvariantCulture), StringComparison.Ordinal), waited!.Message);
@@ -138,5 +161,12 @@ public sealed class ReapSteps(WasmDriver driver)
         await driver.Init.CloseAsync(output);
         await driver.Init.ReadAsync(fromOutput, 5).AsTask().WaitAsync(Bound);
         await driver.Init.CloseAsync(fromOutput);
+    }
+
+    private async Task WriteFileAsync(string path, string text)
+    {
+        int fd = await driver.Init.CreateAsync(path, NinePConstants.OWRITE, 0b110_110_110);
+        await driver.Init.WriteAsync(fd, System.Text.Encoding.UTF8.GetBytes(text));
+        await driver.Init.CloseAsync(fd);
     }
 }
