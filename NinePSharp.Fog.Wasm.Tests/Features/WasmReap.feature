@@ -19,3 +19,11 @@ Feature: REAP ends the virtual process and its helper immediately
     When the parent posts kill to the spinning child and waits
     Then the reap wait message for it is "report <pid>: kill"
     And the reaped child has no proc entry
+
+  @WASM_REAP_002
+  Scenario: Reaping the helper clunks an ORCLOSE descriptor
+    Given "/bin/report" holds the application "spin-ready"
+    And "/tmp/scratch" holds ""
+    When the parent starts a spinning child holding "/tmp/scratch" ORCLOSE as descriptor 3 and reaps it
+    Then the reap wait message for it is "report <pid>: kill"
+    And the file "/tmp/scratch" is gone

@@ -32,6 +32,25 @@ public sealed class ReapSteps(WasmDriver driver)
         waited = await driver.Init.WaitAsync().WaitAsync(Bound);
     }
 
+    [When(@"^the parent starts a spinning child holding ""(.*)"" ORCLOSE as descriptor 3 and reaps it$")]
+    public async Task WhenSpinningWithOrClose(string scratch)
+    {
+        var (output, fromOutput) = await driver.Init.PipeAsync();
+        child = driver.Init.Fork(RforkFlags.Fdg, async process =>
+        {
+            await process.DupAsync(output, 1);
+            await process.DupAsync(await process.OpenAsync(scratch, NinePConstants.OREAD | NinePConstants.ORCLOSE), 3);
+            await process.CloseAsync(fromOutput);
+            await process.CloseAsync(output);
+            await process.ExecAsync("/bin/report", ["report"]);
+        });
+        await driver.Init.CloseAsync(output);
+        await driver.Init.ReadAsync(fromOutput, 5).AsTask().WaitAsync(Bound);
+        await driver.Init.CloseAsync(fromOutput);
+        await driver.Init.Kernel.Processes[child].ReapAsync("kill");
+        waited = await driver.Init.WaitAsync().WaitAsync(Bound);
+    }
+
     [Then(@"^the reap wait message for it is ""(.*)""$")]
     public void ThenReapWait(string message)
         => Assert.Equal(message.Replace("<pid>", child.ToString(System.Globalization.CultureInfo.InvariantCulture), StringComparison.Ordinal), waited!.Message);
