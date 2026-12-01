@@ -74,6 +74,22 @@ public sealed class WasmNinePServerTests
     }
 
     [Fact]
+    public async Task AReapedSameProcessGenerationRefusesOldFids()
+    {
+        Process init = await FogKernel.InMemory(new Dictionary<string, ProgramMain>()).BootAsync();
+        (NinePClient first, Task serving) = await ConnectAsync(init, "one");
+        uint root = first.GetNextFid();
+        await first.AttachAsync(root, NinePConstants.NoFid, "none", "one");
+        uint old = first.GetNextFid();
+        await first.WalkAsync(root, old, ["tmp"]);
+        await init.ReapAsync("kill");
+        first.Dispose();
+        await serving.WaitAsync(TimeSpan.FromSeconds(1));
+
+        await Assert.ThrowsAsync<NinePException>(async () => await ConnectAsync(init, "two"));
+    }
+
+    [Fact]
     public async Task ClunkClosesTheProcessDescriptorOnce()
     {
         Process init = await FogKernel.InMemory(new Dictionary<string, ProgramMain>()).BootAsync();
