@@ -1,4 +1,5 @@
 using System.Buffers.Binary;
+using System.Security.Cryptography;
 using System.Text;
 using NinePSharp.Client;
 using NinePSharp.Constants;
@@ -167,6 +168,21 @@ internal sealed class Helper
             "initial-cwd" => new Func<int, int>(pointer => Call(() => WriteNone(pointer))),
             _ => throw new NotSupportedException(name),
         },
+        "wasi:cli/exit" => name switch
+        {
+            "exit" => new Action<int>(code => throw new HelperExit(code)),
+            _ => throw new NotSupportedException(name),
+        },
+        "wasi:clocks/monotonic-clock" => name switch
+        {
+            "now" => new Func<long>(() => (long)((Int128)System.Diagnostics.Stopwatch.GetTimestamp() * 1_000_000_000 / System.Diagnostics.Stopwatch.Frequency)),
+            _ => throw new NotSupportedException(name),
+        },
+        "wasi:random/random" => name switch
+        {
+            "get-random-bytes" => new Func<int, int, int>((pointer, length) => Call(() => Random(pointer, length))),
+            _ => throw new NotSupportedException(name),
+        },
         "wasi_snapshot_preview1" => Preview1(name),
         _ => throw new NotSupportedException(module),
     };
@@ -259,6 +275,17 @@ internal sealed class Helper
     private int WriteNone(int pointer)
     {
         WriteU32(pointer, 0);
+        return 0;
+    }
+
+    private int Random(int pointer, int length)
+    {
+        if (length < 0 || length > 1 << 20)
+        {
+            return 28;
+        }
+
+        WriteBytes(pointer, RandomNumberGenerator.GetBytes(length));
         return 0;
     }
 
