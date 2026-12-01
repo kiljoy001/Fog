@@ -42,7 +42,7 @@ public sealed class WasmLoader(TimeProvider clock, WasmLimits? limits = null, st
             byte[] component = await process.ReadImageAsync(path, ImageLimit);
             try
             {
-                ComponentBinary.Validate(component);
+                return ComponentModule.Load(component).RunAsync;
             }
             catch (ComponentException)
             {

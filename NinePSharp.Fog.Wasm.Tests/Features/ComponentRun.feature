@@ -1,0 +1,14 @@
+@fog_wasm_component
+Feature: A component's core module is linked and its run entry is lifted
+  The component layer reads the component, admits its core module, instantiates it and calls the
+  exported run. This fixture uses a core module with no imports and a no-argument run; the full
+  canonical ABI follows in C3.
+
+  Background:
+    Given a kernel that runs WASM applications
+
+  @WASM_COMPONENT_002
+  Scenario: A minimal component runs its core module's run entry
+    Given "/bin/app" holds the component "component-run"
+    When a child with a pipe as descriptor 1 execs "/bin/app"
+    Then the parent's wait message for it is empty
