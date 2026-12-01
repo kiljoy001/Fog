@@ -17,29 +17,28 @@ public sealed class ComponentSteps(WasmDriver driver)
     [When(@"^a child with pipes as descriptors 1 and 2 execs ""(.*)""$")]
     public async Task WhenStdoutAndStderr(string path)
     {
-        var (stdout, fromOut) = await driver.Init.PipeAsync();
         var (stderr, fromErr) = await driver.Init.PipeAsync();
+        await driver.Init.RenumberAsync(stderr, 10);
+        await driver.Init.RenumberAsync(fromErr, 11);
         driver.Init.Fork(RforkFlags.Fdg, async process =>
         {
-            await process.DupAsync(stdout, 1);
-            await process.DupAsync(stderr, 2);
-            await process.CloseAsync(fromOut);
-            await process.CloseAsync(fromErr);
-            await process.CloseAsync(stdout);
-            await process.CloseAsync(stderr);
+            await process.DupAsync(10, 2);
+            await process.CloseAsync(11);
+            await process.CloseAsync(10);
             await process.ExecAsync(path, [path]);
         });
-        await driver.Init.CloseAsync(stdout);
-        await driver.Init.CloseAsync(stderr);
+        await driver.Init.CloseAsync(10);
+
         Task<Waitmsg> wait = driver.Init.WaitAsync().WaitAsync(WasmDriver.Bound);
         var text = new StringBuilder();
-        for (ReadOnlyMemory<byte> block; !(block = await driver.Init.ReadAsync(fromErr, 64).AsTask().WaitAsync(WasmDriver.Bound)).IsEmpty;)
+        for (ReadOnlyMemory<byte> block; !(block = await driver.Init.ReadAsync(11, 64).AsTask().WaitAsync(WasmDriver.Bound)).IsEmpty;)
         {
             text.Append(Encoding.UTF8.GetString(block.Span));
         }
 
         error = text.ToString();
         waited = await wait;
+        await driver.Init.CloseAsync(11);
     }
 
     [Then(@"^the stderr pipe holds ""(.*)""$")]
