@@ -26,6 +26,23 @@ public sealed class CanonicalAbiTests
     }
 
     [Fact]
+    public void ByteListsRoundTripAndObeyTheListLimit()
+    {
+        byte[] value = [1, 2, 3];
+
+        Assert.Equal(value, CanonicalAbi.LiftList(CanonicalAbi.LowerList(value)));
+        Assert.Throws<FormatException>(() => CanonicalAbi.LiftList(new byte[CanonicalAbi.MaxListBytes + 1]));
+    }
+
+    [Fact]
+    public void AResultLiftsAndLowersItsDiscriminant()
+    {
+        Assert.Equal((true, 0u), CanonicalAbi.LiftResult(CanonicalAbi.LowerResult(true, 0)));
+        Assert.Equal((false, 3u), CanonicalAbi.LiftResult(CanonicalAbi.LowerResult(false, 3)));
+        Assert.Throws<FormatException>(() => CanonicalAbi.LiftResult([2, 0, 0, 0, 0, 0, 0, 0]));
+    }
+
+    [Fact]
     public void AStringAtTheMaximumLengthIsRefusedAboveIt()
     {
         string maximum = new('a', CanonicalAbi.MaxStringBytes);

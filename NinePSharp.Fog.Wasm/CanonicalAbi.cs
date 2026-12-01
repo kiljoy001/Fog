@@ -9,6 +9,7 @@ namespace NinePSharp.Fog.Wasm;
 internal static class CanonicalAbi
 {
     public const int MaxStringBytes = 1 << 20;
+    public const int MaxListBytes = 1 << 20;
 
     private static readonly Encoding Utf8 = Encoding.GetEncoding(
         "utf-8",
@@ -46,5 +47,39 @@ internal static class CanonicalAbi
         {
             throw new FormatException(error.Message, error);
         }
+    }
+
+    public static byte[] LowerList(ReadOnlySpan<byte> bytes)
+        => bytes.Length <= MaxListBytes ? bytes.ToArray() : throw new FormatException("list too long");
+
+    public static byte[] LiftList(ReadOnlySpan<byte> bytes)
+        => bytes.Length <= MaxListBytes ? bytes.ToArray() : throw new FormatException("list too long");
+
+    // result<_, u32> as the canonical ABI lays it out: a little-endian discriminant followed by
+    // the error payload; an ok result leaves the payload zero.
+    public static byte[] LowerResult(bool ok, uint code)
+    {
+        var bytes = new byte[8];
+        BinaryPrimitives.WriteInt32LittleEndian(bytes, ok ? 0 : 1);
+        BinaryPrimitives.WriteUInt32LittleEndian(bytes.AsSpan(4), ok ? 0 : code);
+        return bytes;
+    }
+
+    public static (bool Ok, uint Code) LiftResult(ReadOnlySpan<byte> bytes)
+    {
+        if (bytes.Length != 8)
+        {
+            throw new FormatException("result needs eight bytes");
+        }
+
+        int discriminant = BinaryPrimitives.ReadInt32LittleEndian(bytes);
+        uint code = BinaryPrimitives.ReadUInt32LittleEndian(bytes[4..]);
+        return discriminant switch
+        {
+            0 when code == 0 => (true, 0),
+            0 => throw new FormatException("ok result carries a payload"),
+            1 => (false, code),
+            _ => throw new FormatException("bad result discriminant"),
+        };
     }
 }
