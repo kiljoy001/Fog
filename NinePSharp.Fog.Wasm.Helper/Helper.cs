@@ -131,19 +131,40 @@ internal sealed class Helper
     {
         Module module = Module.ReadFromBinary(new MemoryStream(spec.Module));
         var imports = new ImportDictionary();
-        foreach (string name in module.Imports.OfType<Import.Function>().Select(function => function.Field).Distinct())
+        foreach (Import.Function function in module.Imports.OfType<Import.Function>().DistinctBy(function => (function.Module, function.Field)))
         {
-            imports.Add("wasi_snapshot_preview1", name, new FunctionImport(Function(name)));
+            imports.Add(function.Module, function.Field, new FunctionImport(Function(function.Module, function.Field)));
         }
 
         Instance<object> instance = Compile.FromBinary<object>(new MemoryStream(spec.Module))(imports);
         object exports = instance.Exports;
         memory = (UnmanagedMemory)exports.GetType().GetProperty("memory")!.GetValue(exports)!;
-        ((Action)Delegate.CreateDelegate(typeof(Action), exports, "_start"))();
+        Action entry;
+        try
+        {
+            entry = (Action)Delegate.CreateDelegate(typeof(Action), exports, "run");
+        }
+        catch (ArgumentException)
+        {
+            entry = (Action)Delegate.CreateDelegate(typeof(Action), exports, "_start");
+        }
+
+        entry();
         return 0;
     }
 
-    private Delegate Function(string name) => name switch
+    private Delegate Function(string module, string name) => module switch
+    {
+        "wasi:cli/stdout" => name switch
+        {
+            "write" => new Func<int, int, int>((pointer, length) => Call(() => WriteStdout(pointer, length))),
+            _ => throw new NotSupportedException(name),
+        },
+        "wasi_snapshot_preview1" => Preview1(name),
+        _ => throw new NotSupportedException(module),
+    };
+
+    private Delegate Preview1(string name) => name switch
     {
         "args_get" => new Func<int, int, int>((list, buffer) => Call(() => Strings(spec.Args, list, buffer))),
         "args_sizes_get" => new Func<int, int, int>((count, size) => Call(() => Sizes(spec.Args, count, size))),
@@ -173,6 +194,19 @@ internal sealed class Helper
         Rwrite result = client.WriteAsync(open.Fid, (ulong)open.Offset, data).GetAwaiter().GetResult();
         open.Offset += result.Count;
         WriteU32(written, result.Count);
+        return 0;
+    }
+
+    private int WriteStdout(int pointer, int length)
+    {
+        if (!descriptors.TryGetValue(1, out Open? open))
+        {
+            return Badf;
+        }
+
+        byte[] data = ReadBytes(pointer, length);
+        Rwrite result = client.WriteAsync(open.Fid, (ulong)open.Offset, data).GetAwaiter().GetResult();
+        open.Offset += result.Count;
         return 0;
     }
 

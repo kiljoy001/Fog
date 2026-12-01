@@ -13,6 +13,14 @@ Feature: A component's core module is linked and its run entry is lifted
     When a child with a pipe as descriptor 1 execs "/bin/app"
     Then the parent's wait message for it is empty
 
+  @WASM_COMPONENT_004
+  Scenario: A component writes to stdout through the WASI 0.2 interface and the helper
+    Given a kernel that runs WASM applications in a helper
+    And "/bin/app" holds the component "component-stdout"
+    When a child with a pipe as descriptor 1 execs "/bin/app"
+    Then the pipe holds "hello"
+    And the parent's wait message for it is empty
+
   @WASM_COMPONENT_003
   Scenario: A component links two core modules with separate memories
     Given "/bin/app" holds the linked component "component-link-a" and "component-link-b"
