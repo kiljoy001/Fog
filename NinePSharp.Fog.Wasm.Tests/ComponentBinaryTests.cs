@@ -66,6 +66,21 @@ public sealed class ComponentBinaryTests
     }
 
     [Fact]
+    public void ACoreInstanceAndAliasAreRead()
+    {
+        byte[] instance = [0, 0, 0, 0];
+        byte[] alias = [0, 0, 0, 0, 3, 0, (byte)'a', (byte)'d', (byte)'d'];
+        byte[] image = [0x00, 0x61, 0x73, 0x6d, 0x0d, 0x00, 0x01, 0x00,
+            .. Section(1, Fixture("component-link-a")), .. Section(2, instance),
+            .. Section(6, alias), .. Section(11, Strings("wasi:cli/run@0.2.12"))];
+
+        ComponentImage component = ComponentBinary.Read(image);
+
+        Assert.Equal([0u], component.Instances);
+        Assert.Equal([(0u, "add")], component.Aliases);
+    }
+
+    [Fact]
     public void AComponentStartSectionIsRefused()
     {
         ComponentImage image = ComponentBinary.Read([0x00, 0x61, 0x73, 0x6d, 0x0d, 0x00, 0x01, 0x00, .. Section(9, []), .. Section(11, Strings("wasi:cli/run@0.2.12"))]);
