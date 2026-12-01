@@ -74,6 +74,17 @@ public sealed class ReapSteps(WasmDriver driver)
         await driver.Init.CloseAsync(fromOutput);
     }
 
+    [When("the parent starts a spinning child and leaves it running")]
+    public async Task WhenStartsSpinningAndWaits()
+    {
+        await StartSpinningChildAsync();
+        Task<Waitmsg> wait = driver.Init.WaitAsync();
+        await Task.Delay(300);
+        Assert.False(wait.IsCompleted, "the spinning child ended before it was reaped");
+        await driver.Init.Kernel.Processes[child].ReapAsync("kill");
+        waited = await wait.WaitAsync(Bound);
+    }
+
     [Then(@"^the reap wait message for it is ""(.*)""$")]
     public void ThenReapWait(string message)
         => Assert.Equal(message.Replace("<pid>", child.ToString(System.Globalization.CultureInfo.InvariantCulture), StringComparison.Ordinal), waited!.Message);
