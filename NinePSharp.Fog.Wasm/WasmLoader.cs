@@ -10,7 +10,7 @@ public sealed class WasmLoader(TimeProvider clock, WasmLimits? limits = null, st
     // The largest image exec reads.
     public const int ImageLimit = 64 << 20;
 
-    private readonly WasmAdmission? admission = limits is { ConcurrentProcesses: > 0 } allowed ? new WasmAdmission(allowed.ConcurrentProcesses) : null;
+    private readonly WasmAdmission? admission = limits is { } allowed && allowed.ConcurrentProcesses > 0 ? new WasmAdmission(allowed.ConcurrentProcesses) : null;
 
     public async ValueTask<ProgramMain?> LoadAsync(Process process, string path, ReadOnlyMemory<byte> header)
     {
