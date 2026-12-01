@@ -133,10 +133,23 @@ public sealed class ReapSteps(WasmDriver driver)
             await process.ExecAsync("/bin/report", ["report"]);
         });
         await Task.Delay(500);
-        Assert.Equal(0UL, (await driver.Init.StatAsync("/tmp/second")).Length);
-        await driver.Init.Kernel.Processes[child].ReapAsync("kill");
+        ulong firstLength = (await driver.Init.StatAsync("/tmp/first")).Length;
+        ulong secondLength = (await driver.Init.StatAsync("/tmp/second")).Length;
+        Assert.True(firstLength == 5 ^ secondLength == 5, $"the cap admitted both: first={firstLength} second={secondLength}");
+        long running = firstLength == 5 ? child : second;
+        long waiting = firstLength == 5 ? second : child;
+        child = running;
+
+        await driver.Init.Kernel.Processes[running].ReapAsync("kill");
         waited = await driver.Init.WaitAsync().WaitAsync(Bound);
-        await driver.Init.Kernel.Processes[second].ReapAsync("kill");
+        string waitingFile = firstLength == 5 ? "/tmp/second" : "/tmp/first";
+        for (int i = 0; i < 50 && (await driver.Init.StatAsync(waitingFile)).Length == 0; i++)
+        {
+            await Task.Delay(20);
+        }
+
+        Assert.Equal(5UL, (await driver.Init.StatAsync(waitingFile)).Length);
+        await driver.Init.Kernel.Processes[waiting].ReapAsync("kill");
         await driver.Init.WaitAsync().WaitAsync(Bound);
     }
 
