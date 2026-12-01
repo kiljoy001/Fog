@@ -132,9 +132,15 @@ public sealed class ReapSteps(WasmDriver driver)
             await process.DupAsync(await process.OpenAsync("/tmp/second", NinePConstants.OWRITE), 1);
             await process.ExecAsync("/bin/report", ["report"]);
         });
-        await Task.Delay(500);
-        ulong firstLength = (await driver.Init.StatAsync("/tmp/first")).Length;
-        ulong secondLength = (await driver.Init.StatAsync("/tmp/second")).Length;
+        ulong firstLength = 0;
+        ulong secondLength = 0;
+        for (int i = 0; i < 100 && firstLength == 0 && secondLength == 0; i++)
+        {
+            await Task.Delay(20);
+            firstLength = (await driver.Init.StatAsync("/tmp/first")).Length;
+            secondLength = (await driver.Init.StatAsync("/tmp/second")).Length;
+        }
+
         Assert.True(firstLength == 5 ^ secondLength == 5, $"the cap admitted both: first={firstLength} second={secondLength}");
         long running = firstLength == 5 ? child : second;
         long waiting = firstLength == 5 ? second : child;

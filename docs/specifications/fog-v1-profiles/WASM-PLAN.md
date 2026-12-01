@@ -988,6 +988,66 @@ The earlier alternatives are rejected for P1-08:
   replaces the pinned engine with a native dependency, changes every compatibility test and
   needs its own license, platform and bundle record.
 
+## 11. Preview 2 component model: what is needed on top of Preview 1
+
+Preview 2 adds a component layer above the Preview 1 engine and bridge. The virtual process,
+its namespace, helpers, private 9P, REAP and cleanup stay exactly as they are; the helper
+runs a component instead of a core module and links its core modules in its own process.
+
+### 11.1 What the component layer owns
+
+- **Dispatch.** `WasmLoader` sends the component preamble to `ComponentBinary`, which validates
+  the component layer and version before any core module is instantiated. A component is
+  never handed to `Preview1Module`.
+- **Profile.** The component binary's imports and exports are checked against the WASI 0.2
+  allowlist and the per-version function table: `wasi:io`, `wasi:clocks`, `wasi:random`,
+  `wasi:filesystem`, `wasi:sockets` and `wasi:cli`, at 0.2.0 through 0.2.12. `wasi:http`,
+  `wasi:clocks/timezone`, 0.3, functions newer than the imported version, and every gated
+  feature are refused with `exec header invalid`.
+- **Core linking.** The component's core modules are instantiated by dotnet-webassembly,
+  each with its own memory and no start section; the component's core instances, aliases and
+  canonical options decide how they are linked. `wasi_snapshot_preview1` imports inside a
+  component are refused.
+- **Canonical ABI.** Every lifted/lowered value follows the pinned `CanonicalABI.md`: strings
+  and lists checked for encoding, length and memory range; `realloc` and `post-return`
+  checked; no span on guest memory survives a call; result pointers and alignment checked.
+- **Resources.** Descriptor, stream, pollable and error handles are table entries with
+  owned/borrowed state, parent-child links and a bound. A descriptor resource owns a process
+  descriptor; streams have their own offsets and read-ahead; dropping a stream or descriptor
+  with live children traps.
+- **WASI mapping.** The Preview 2 interfaces reuse the Preview 1 bridge rules: path
+  resolution and held-directory identity, open flags and rights, stat conversion, error
+  mapping, append/sync, and the private 9P transport from the helper. Streams, pollables and
+  read-ahead are the new part.
+- **Meter and kill.** A component's lowered imports charge the same kernel-side meter as
+  Preview 1. REAP fences the helper's 9P requests and kills the helper; component modules
+  have no separate lifecycle.
+
+### 11.2 Slices and tests
+
+The existing C1-C12 list in section 5 remains the order:
+
+| Slice | First failing evidence |
+| --- | --- |
+| C1 component parser/profile | component preamble reaches `ComponentBinary`; each `@WASM_CM_002` refusal; WIT table snapshot; parser fuzz |
+| C2 core linking | two core modules with separate memories; start/shared/imported-memory refusals |
+| C3 canonical ABI | `@WASM_CM_004`-`007`; string/list trap and realloc fixtures; ABI fuzz |
+| C4 `run`/exit | `@WASI_P2_001`-`003`; run export and `wasm-exit` statuses |
+| C5 resources | `@WASM_CM_008`-`010`; handle ownership and bound traps |
+| C6 filesystem paths/stat | `@WASI_P2_007`-`012`, `019`-`021`, `023`, `026`; shared bridge keeps Preview 1 at 235 tests |
+| C7 file streams | `@WASI_P2_013`-`017`, `024`, `025`; stream offsets and error resources |
+| C8 poll/stdio/clocks | `@WASI_P2_004`-`006`, `014`, `015`, `018`, `027` |
+| C9 sockets/remaining errors | `@WASI_P2_028` and the remaining `@WASI_P2_022` rows |
+| C10 read-ahead interleavings | `@WASI_P2_030` under Coyote |
+| C11 component meter | `@WASM_CM_012` |
+| C12 differential | `WasiDifferential.feature` against Wasmtime and jco |
+
+The fixtures use pinned `wasm-tools`/Rust `wasm32-wasip2`, committed as Preview 1's are;
+small malformed components use a test-only builder. The first test for C1 is
+`ComponentAdmission.feature`: a component preamble must reach the component parser and fail
+with `component header invalid`, not the core-module refusal. That test is expected to fail
+until C1 lands.
+
 ## 10. Out of scope
 
 - Build-order step 5: WASM application services as Orleans grains mounted at `/mnt/{app}`.
