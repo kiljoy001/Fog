@@ -29,6 +29,34 @@ Feature: A component's core module is linked and its run entry is lifted
     Then the pipe holds "AEC"
     And the parent's wait message for it is empty
 
+  @WASM_COMPONENT_006
+  Scenario: A hostile environment pointer is refused without killing the helper
+    Given a kernel that runs WASM applications in a helper
+    And "/bin/app" holds the component "component-env-overflow"
+    When a child with a pipe as descriptor 1 execs "/bin/app" with the arguments "report daily"
+    Then the parent's wait message for it is empty
+
+  @WASM_COMPONENT_007
+  Scenario: A component exits through wasi:cli/exit
+    Given a kernel that runs WASM applications in a helper
+    And "/bin/app" holds the component "component-exit"
+    When a child with a pipe as descriptor 1 execs "/bin/app"
+    Then the parent's wait message for it is "app <pid>: wasm-exit 3"
+
+  @WASM_COMPONENT_008
+  Scenario: A component reads the monotonic clock
+    Given a kernel that runs WASM applications in a helper
+    And "/bin/app" holds the component "component-clock"
+    When a child with a pipe as descriptor 1 execs "/bin/app"
+    Then the pipe holds "C"
+
+  @WASM_COMPONENT_009
+  Scenario: A component reads bounded random bytes
+    Given a kernel that runs WASM applications in a helper
+    And "/bin/app" holds the component "component-random"
+    When a child with a pipe as descriptor 1 execs "/bin/app"
+    Then the pipe holds "R"
+
   @WASM_COMPONENT_003
   Scenario: A component links two core modules with separate memories
     Given "/bin/app" holds the linked component "component-link-a" and "component-link-b"
