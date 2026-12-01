@@ -90,7 +90,7 @@ The bridge covers nearly every row of the kernel-call table. The remaining gaps 
 | `NOSPC`, `ROFS` error mapping | `Preview1Host.Map` has no case; `Errors` has no constant | `file system full` is NOSPC, `mounted directory forbids creation` is ROFS. |
 | Metering | absent | `meter=fog-host-io-v1`: one `p_host_calls` unit per host call, including invalid calls; validated calls charge full buffer capacity against `p_io_bytes` before IO; exhaustion exits with `host-call-limit` or `io-limit`, even over a zero exit. |
 | Concurrent guest bound | absent | Bound how many WASM processes may run at once. |
-| Containment | absent | A WASM application is a process like any other: the kernel kills it. The engine checks the process's pending kill or note at loop back-edges and at calls, so even a loop without imports is stopped. No fuel counter and no supervisor. |
+| Containment | designed, pending | A Fog REAP system call reaps the virtual process and kills the one OS helper that executes the guest, so an import-free loop dies with it; imports are fenced and the normal exit path clunks descriptors, removes ORCLOSE files, hangs up pipes and delivers the `kill` Waitmsg. |
 | Blocked-read isolation (`@WASI_NS_011`) | only the "kernel call ends the process" case is tested | A blocked `fd_read` holds only the guest's thread; other processes keep running. |
 | Memory growth (`@WASI_NS_008`) | implementation looks correct but is untested | A host access after guest memory growth reads the current base and validates the new range; no pointer or span survives a kernel call. |
 | Trap cleanup (`@WASI_NS_014`) | cleanup is the kernel's normal exit path but is untested for WASM | A trap does not roll back writes; descriptors close; ORCLOSE files are removed. |
@@ -346,47 +346,237 @@ Code:
 Gates: local build/tests; gate `fog-wasm` mutation; fuzz unchanged (meter counts are tested
 by mutation); the production runtime-lock source is a separate review item.
 
-### P1-08 Kill containment
+### P1-08 Kill containment: a REAP system call and one OS helper per guest
 
-Containment is the kernel's normal kill of the process. There is no fuel counter and no
-per-machine supervisor: a WASM application is an ordinary Fog process, and killing it is
-killing a process. The engine checks the process's pending kill or note at loop back-edges
-and at every host call, so an import-free loop still reaches a check and ends. This replaces
-the fuel and supervisor alternatives in earlier drafts of this plan.
+Containment is now the kernel's normal kill of the virtual process, implemented by a **REAP
+system call** and **one OS helper process per guest**. The virtual process remains the
+authority: its namespace, descriptors, user and Waitmsg are exactly as before. The helper is
+an implementation detail that executes the guest image; it holds no authority of its own.
+A kill removes the virtual process from the kernel immediately, fences every import, and
+kills the helper, so even an import-free loop dies with it. See
+[section 9](#9-containment-decision) for the rejected alternatives.
 
-The four ways to make that check possible, their costs and risks, and the recommendation
-are in [section 9](#9-containment-options-for-p1-08). The implementation is split there
-into a rewrite slice and a check/cleanup slice so the rewriter can be fuzzed and refused
-before the kernel depends on it.
+This replaces the earlier in-process check design. It is a larger change than the managed
+rewrite, so it is split into the five slices below and no slice starts with code.
 
-Features: new `WasmContainment.feature`:
+#### P1-08.1 The virtual process and its helper
 
-- an application looping forever without host calls is killed, with `kill` as its wait
-  status, and is cleaned up as any process is: descriptors close and ORCLOSE files are
-  removed;
-- an application looping with host calls is killed at a call, with the same status;
-- a guest blocked in a host call is interrupted by the note and ends;
-- the rest of the kernel stays responsive while the guest loops;
-- a guest that returns or exits normally is unaffected;
-- a killed guest releases its place in the concurrent-guest bound and its meter.
+At exec of `/bin/{app}`, the kernel:
 
-Tests first: a WAT fixture with an infinite loop and no imports; a fixture with an infinite
-loop that calls a host function; a fixture that writes a file and holds an ORCLOSE descriptor
-before looping; a test that writes `kill` to `/proc/{pid}/note` and waits. Assert the Waitmsg,
-the closed descriptors, the removed ORCLOSE file, and that another process ran meanwhile.
+1. creates the virtual process as it does today (`Process.Fork` and `Process.ExecAsync`,
+   `Process.cs:732` and `:751`);
+2. reads the module or component with the process's own authority, as
+   `WasmLoader.LoadAsync` does now;
+3. starts one helper OS process, `fog-wasm-helper`, with a private socketpair and no host
+   filesystem path to the module;
+4. hands the helper the module bytes, argv, environment and preopen/descriptor table over
+   the private protocol;
+5. records the helper's pid, process handle and protocol generation in the virtual process.
 
-Code:
+The helper is not a Fog process and does not appear in `/proc`. It runs as the guest's
+unprivileged user where one is configured, with no inherited descriptors except its socket
+(and a diagnostic stderr); it cannot open host files except through the private protocol.
+The virtual process still owns the descriptors, so closing the process closes the guest's
+authority whether or not the helper is still draining a call.
 
-- route the process's pending-kill/note state into the engine's execution check: the check
-  runs at every loop back-edge and at every import call, and throws the process's exit
-  exception, so `Guest.RunAsync` reports the same status a killed process has;
-- no fuel decrement and no instruction budget; the check reads only the process state;
-- keep the check overhead proportional to branches and calls, not to every instruction;
-- the same check is reused by every core module of a component in C2.
+The existing `fog-wasi` runner is the launch model, not the implementation: it boots its own
+kernel, writes the image, makes pipes, forks a child, moves the pipe ends to descriptors
+0, 1 and 2, binds a host directory, execs, waits and copies back
+(`NinePSharp.Fog.Wasm/WasiRunner.cs:24-88`; the descriptor setup is `StdioAsync` at
+`:124-144`; the host streams are `NinePSharp.Fog.Wasi/Program.cs:1-6`). It reaches its
+directory by binding it into a child's namespace (`WasiRunner.cs:54-55`) and gives the child
+pipes as descriptors 0, 1 and 2. The helper keeps those stdio and bind mechanics, but its
+authority comes from the virtual process over the private protocol rather than from a fresh
+in-process kernel.
 
-Gates: local build/tests; gate `fog-wasm` mutation; extend the `fog-wasm` fuzz corpus with
-modules whose loops and calls exercise the check. The kill scenario runs on the gate as part
-of the WASM test project, not as a separate campaign.
+#### P1-08.2 Helper protocol: private 9P over a socketpair
+
+The first design uses **private 9P over a socketpair**, not passed host descriptors.
+
+- The kernel creates a Unix socketpair and starts the helper with one end as descriptor 3.
+  The helper is the 9P client; the kernel runs a private 9P server bound to that virtual
+  process. The only attach is an `aname` carrying a one-time token and the process's exec
+  generation; the server checks the peer and token. This is the private-channel pattern of
+  [Isolation.md](Isolation.md) (two private 9P channels, no TLS or AAN on the socketpair),
+  but the tree is the virtual process's namespace, not a job broker.
+- The helper attaches and reads a read-only `/spec` file: argv, environment, the module or
+  component bytes, and the fid numbers of the inherited descriptors (0, 1, 2 and each
+  preopen). The kernel reads the image and descriptors itself; the helper never opens
+  `/bin/{app}` by a host path.
+- Each WASI descriptor is a 9P fid held by the server. The helper keeps a private map from
+  its WASI fd number to that fid. `fd_read`, `fd_write`, `fd_pread`, `fd_pwrite`,
+  `fd_filestat_get` and `fd_close` become `Tread`, `Twrite`, `Tread`/`Twrite` at an offset,
+  `Tstat` and `Tclunk`; `path_open` and the path calls walk or create from a directory fid;
+  `fd_renumber` moves the helper's map entry and the server's descriptor entry in one step.
+  The kernel applies the process's user, namespace, rights and file-server checks to every
+  message exactly as it does for an in-process call. The private protocol adds the few
+  process-descriptor operations standard 9P lacks, such as renumber and preopen names, as
+  private messages; it is not a general 9P server and accepts no other attach.
+- The helper has no host descriptors for guest files, pipes or the console. Fog pipes are
+  kernel objects, not OS pipes, so passing an OS fd cannot represent them. A regular file
+  passed by `SCM_RIGHTS` would also bypass the per-call identity check, the held-directory
+  map and ORCLOSE. Passed descriptors are therefore not the first design; a later
+  optimization may pass only the immutable module bytes or a diagnostic stream, while the
+  kernel still owns every guest descriptor.
+
+This keeps one rule in one place: the 9P server, like the in-process bridge, is the only
+code that touches the process's namespace and descriptors. The helper is untrusted but has
+nothing to gain from forging a call, because the server authorizes every message.
+
+#### P1-08.3 REAP: immediate virtual-process kill and fencing
+
+The **REAP system call** (also reached by writing `kill` to `/proc/{pid}/ctl` or posting the
+`kill` note) is the one path that ends a guest immediately:
+
+1. under the process's lock, mark the process reaped, bump its import generation, and refuse
+   every new import or 9P request for that generation; wake waiters with `kill` as the
+   status and remove the proc-table entry (`kernel.Table.TerminateAsync(Pid)`, the same call
+   `Process.RunAsync` makes at `Process.cs:1409`);
+2. cancel in-flight 9P operations, close the private socket, and send `SIGKILL` to the
+   helper through its recorded pidfd/process handle, never a recycled numeric pid; wait for
+   the helper for a bounded time;
+3. clunk every fid the helper held. The server's fid table is the complete set of guest
+   descriptors, so ORCLOSE files are removed by the provider on clunk
+   (`RamFs.cs:221-227` is the ramfs case), pipes see their other end close and hang up, and
+   every descriptor is closed once;
+4. release the guest's admission slot and its kernel-side meter, and deliver the `kill`
+   Waitmsg.
+
+The fence is checked at the start and end of every 9P request, so a helper that is already
+inside a read or write cannot make a later call succeed. A write the provider had already
+accepted is not rolled back, consistent with the profile. A result that arrives after the
+reap is discarded rather than written into disposed memory or a reused descriptor. Repeated
+reaps are no-ops; a normal exit racing a reap produces one Waitmsg, from whichever
+transition wins. If the helper cannot be reaped within the bound, the host reports
+`cleanup-failed`/quarantines as [Isolation.md](Isolation.md) requires rather than claiming
+success.
+
+The meter is kernel-side for the same reason: a helper cannot be trusted to count its own
+host calls or bytes. Each 9P request charges the process's meter before the server performs
+the operation, and the slot is released by the same reap path. This preserves the
+`host-call-limit` and `io-limit` statuses already implemented for Preview 1.
+
+#### P1-08.4 Reconciling every fid when the helper dies
+
+The kernel's per-connection fid table is authoritative. On any helper death, expected or
+not, the server:
+
+- stops accepting new fids for that generation;
+- cancels reads and waits that name a fid from it;
+- clunks every fid in the table, once, through the provider;
+- forgets the helper's pid, socket and generation; and
+- releases the process's descriptors as the normal exit path does.
+
+The helper's own OS descriptors die with the OS process; the server never receives a host
+fd from it. A completed `Twrite` is visible; a `Tread` whose response was lost is simply not
+delivered. ORCLOSE removal happens on clunk, not on helper exit directly, so a helper killed
+mid-call still removes exactly the files that were open ORCLOSE. A new exec generation
+cannot reuse an old fid or arrive after the old generation's fence.
+
+#### P1-08.5 Distinguishing an OS kill from a WASM trap
+
+The helper sends a final `/status` record before a normal exit: the WASI status is empty,
+`wasm-exit N` or `wasm-trap: ` plus the trap. The kernel also records whether it initiated a
+REAP.
+
+| What happened | Waitmsg status |
+| --- | --- |
+| the guest returns or exits normally | empty, `wasm-exit N` or `wasm-trap: ...` as today |
+| the kernel REAPs | `kill` (the note's text) |
+| the helper dies by an OS signal not sent by REAP | `wasm-helper: signal N` |
+| the helper exits without a status record | `wasm-helper: exited N` |
+
+An OS kill is therefore never reported as a WASM trap, and a trap is never hidden by a
+helper exit. If REAP races a helper that is already reporting a trap, the transition that
+wins is the one Waitmsg; the other record is ignored. These four cases are separate
+scenarios, not a single "helper failed" test.
+
+#### P1-08.6 Startup cost for short applications
+
+A helper costs process spawn, socketpair setup, 9P version/attach, spec transfer and engine
+compile before `_start`. That startup can dominate a short application even when the same
+image is page-cached. The helper reports timestamps for spawn, attach, spec received,
+compile done and `_start`; the kernel records the same points around the spawn. The gate
+benchmark runs `hello` and `exit-0` many times, cold and warm, and records p50/p95/max and
+the split between spawn, attach, compile and first import. It compares against the current
+in-process Preview 1 fixture and against `fog-wasi` on the same machine.
+
+No fixed budget is set before the first measurement. Add
+`scripts/measure-wasm-helper-startup.sh` (gate only): it runs the helper on `hello` and
+`exit-0` for a fixed count, records the phase timestamps and reports p50/p95/max in JSON
+under `.artifacts/wasm-helper-startup.json`. The first gate run records the numbers in the
+plan or a quality note; later runs fail on a regression beyond the bound set then. If short
+applications are too slow, the options are a preloaded helper image, a narrower spec
+transfer, or revisiting option (c); a shared warm pool is not allowed because it breaks one
+helper per guest. This is measured, not guessed.
+
+#### P1-08.7 Resource limits without cgroups
+
+The helper is one OS process, so the parent applies limits before or at spawn and keeps a
+wall-clock watchdog. On Linux without cgroups:
+
+- `RLIMIT_CPU` (soft `SIGXCPU`, hard `SIGKILL`), `RLIMIT_NOFILE`, `RLIMIT_NPROC`,
+  `RLIMIT_FSIZE`, `RLIMIT_CORE=0` and `RLIMIT_STACK` are set on the helper; the helper
+  needs only a few descriptors and a bounded stack.
+- `RLIMIT_AS` is not reliable for a .NET process because the CLR reserves large virtual
+  address ranges; the design uses `DOTNET_GCHeapHardLimit` and the WASM memory maximum
+  instead, with `RLIMIT_DATA` only after it is measured against the pinned runtime.
+- the kernel/reaper owns a wall-clock deadline and sends `SIGKILL` to the helper's process
+  group; `RLIMIT_CPU` is the backstop if the watchdog is late.
+- `no_new_privs`, a dedicated unprivileged user where configured, and a closed descriptor
+  set prevent the helper from using host authority it was not given.
+- the per-kernel admission bound (P1-07) still counts guests; REAP releases the slot even
+  when the helper has not yet exited.
+
+`Isolation.md`'s cgroup/namespace/seccomp profile remains the stronger option for OS jobs;
+this P1-08 design is the cgroup-free fallback the host can run today. rlimits are per
+helper, not per Fog process tree, so the reaper must also enforce the total helper count.
+
+#### P1-08.8 Slices, features and tests
+
+Each slice writes its Gherkin first, then failing tests, then code. Mutation, fuzz and
+Coyote run on the gate, one at a time; never locally.
+
+1. **H1 helper exec and 9P bridge.** Features in `WasmHelper.feature`: a helper starts for
+   `/bin/{app}`, attaches with its token, reads `/spec`, reports its timestamps, runs
+   `hello`, receives argv/environment, sees a preopen and reads/writes through fids, and
+   returns an empty status. Tests first: socketpair/9P protocol unit tests with a fake
+   process, then the Gherkin with an in-process kernel. Code: helper project, spawn and
+   socketpair, `/spec`, 9P client/server, fid-to-descriptor mapping, status record. Gate:
+   `fog-wasm` mutation and a 9P message fuzz target; startup measurement recorded.
+2. **H2 REAP system call and fencing.** Features in `WasmReap.feature`: `reap(pid)` and
+   `kill` note/ctl remove the proc entry; a later import is fenced; the Waitmsg is `kill`;
+   repeated reap is a no-op; a reap racing normal exit gives one Waitmsg. Tests first:
+   unit tests for generation/fence and Gherkin with a fake helper that keeps calling.
+   Code: `ReapAsync`, generation, fence checks at request start/end, socket close, helper
+   kill/wait, slot and meter release. Gate: mutation and Coyote for the race.
+3. **H3 kill of a spinning guest.** Features in `WasmContainment.feature`: an import-free
+   infinite loop is killed; a loop that calls imports is killed; the helper receives the
+   OS kill; the Waitmsg is `kill`; the parent and another process keep running. Tests first:
+   the loop fixtures and a bound on the time to reap. Code: helper SIGKILL through the
+   recorded handle/pidfd, bounded wait, status mapping. Gate: mutation; the scenario runs
+   with the WASM tests.
+4. **H4 ORCLOSE, pipe and descriptor cleanup on reap.** Features in
+   `WasmReapCleanup.feature`: a guest holds an ORCLOSE file, a pipe and a normal descriptor
+   when killed; after reap the ORCLOSE file is gone, the pipe's other end reads end of file,
+   each descriptor is closed once, a late helper response writes nothing, and a new exec
+   generation sees no old fid. Tests first: provider/pipe unit tests then the Gherkin.
+   Code: fid-table reconciliation, cancellation, clunk ordering, generation isolation.
+   Gate: mutation and Coyote for late-response/drop interleavings.
+5. **H5 kernel responsiveness, resource limits and startup.** Features in
+   `WasmResponsiveness.feature`: a spinning guest does not stall the kernel; the reaper's
+   helper wait is bounded; `RLIMIT_CPU`/watchdog end a runaway helper; the helper count and
+   memory admission hold; the startup benchmark reports p50/p95 against the baseline.
+   Tests first: timing/limit tests marked for the gate, plus the startup harness. Code:
+   watchdog/rlimit setup, non-blocking reap bookkeeping, benchmark script. Gate: only; no
+   local heavy runs.
+
+The old Preview 1 tests continue to run throughout. H1 can keep the in-process bridge as a
+test double until the helper protocol passes; H2-H4 must not pass by falling back to it.
+
+Gates: local `dotnet build` and the touched test projects; gate `fog-wasm` mutation, the 9P
+fuzz target, and Coyote for the reap/read-ahead races. The startup and responsiveness
+numbers are recorded from the gate, not from pop-os.
 
 ### P1-09 Preview 1 conformance record
 
@@ -461,8 +651,8 @@ instantiation.
 Code:
 
 - `CoreInstance.cs`: instantiate each core module with dotnet-webassembly, bind only the
-  component's core imports, keep each `UnmanagedMemory` separate, and give each module the
-  P1-08 kill check at its loop back-edges and calls;
+  component's core imports, keep each `UnmanagedMemory` separate, and run each module in the
+  guest's helper, where P1-08's reap kills the helper and fences its imports;
 - `CoreLinker.cs`: typed delegates for core-to-core function imports, generated per signature;
 - memory export selection from canonical options.
 
@@ -682,8 +872,8 @@ Code:
 - one meter per component instance, charged once per lowered import call, including invalid
   calls;
 - charge every string/list length and total copy capacity before the kernel call;
-- reuse the `WasmMeter` and statuses from P1-07, and the process kill check from P1-08 at each
-  lowered import and at each core module's loop back-edges.
+- reuse the `WasmMeter` and statuses from P1-07, charged by the kernel's 9P server for each
+  lowered import, and rely on P1-08's REAP fence for component imports.
 
 Gate: local build/tests; gate `fog-wasm` mutation.
 
@@ -760,11 +950,11 @@ Accepted at plan review:
 
 1. **Durability** (accepted as proposed): a provider capability for `fd_sync`/`fd_datasync`,
    not a null-wstat convention.
-2. **Containment** (changed and accepted): the kernel's normal kill of the process. A WASM
-   application is a process like any other; the engine checks the process's pending kill or
-   note at loop back-edges and at every call, so an import-free loop is stopped. There is no
-   fuel counter and no supervisor. The wait status is the note's, `kill` for a kill, and
-   cleanup is the kernel's normal exit path.
+2. **Containment** (changed and accepted): a Fog **REAP** system call plus **one OS helper
+   process per guest**. REAP reaps the virtual process immediately, fences its imports,
+   closes its descriptors and kills the helper; an import-free loop dies with the helper.
+   The wait status is `kill` for a reap, a trap remains `wasm-trap: ...`, and an unexpected
+   helper death is `wasm-helper: ...`. No fuel counter or in-process check remains.
 3. **Runtime metering source** (accepted as proposed): `WasmLimits` comes from the loader;
    the operator's runtime lock is a later slice.
 4. **Project layout** (accepted as proposed): keep the component layer in
@@ -774,192 +964,25 @@ Accepted at plan review:
 6. **Differential scope** (accepted as proposed): the single differential harness (C12) lands
    after the Preview 2 interfaces.
 
-## 9. Containment options for P1-08
+## 9. Containment decision
 
-This section records the decision input for P1-08, not an implementation. The accepted
-requirement is still that a WASM application is a kernel process and the kernel kills it;
-the question is only how an executing guest reaches a point where it can observe that kill.
+**Chosen: option (d), one OS helper process per guest, plus a REAP system call.** The
+virtual process stays the authority; the helper executes the guest under private 9P; REAP
+reaps the virtual process immediately and kills the helper. The full design, protocol,
+cleanup, statuses, costs and slices are in
+[P1-08](#p1-08-kill-containment-a-reap-system-call-and-one-os-helper-per-guest).
 
-### 9.1 What the pinned engine exposes
+The earlier alternatives are rejected for P1-08:
 
-Read from the `WebAssembly` 2.1.0 assembly
-(`~/.nuget/packages/webassembly/2.1.0/lib/net9.0/WebAssembly.dll`), whose source is pinned
-at `70c46c0` in [Wasm.md](Wasm.md):
-
-- `WebAssembly.Runtime.Compile.FromBinary<TExports>` returns an
-  `InstanceCreator<TExports>`; `Compile.CreatePersistedAssembly` is the only other entry.
-- `CompilerConfiguration` has one extensibility point, `GetDelegateForType`; it does not
-  carry a fuel, epoch, deadline, instruction-count or interrupt callback.
-- `InstanceCreator<T>.Invoke(ImportDictionary)` returns an `Instance<T>`; `FunctionImport`
-  wraps a `Delegate` and rejects `Task`/`ValueTask` results (the reason `Preview1Host` blocks
-  on a dedicated thread).
-- `UnmanagedMemory` exposes `Grow`, `Start`, `Size` and `Copy`; it has no execution hook.
-- `Module.ReadFromBinary` and `Instruction`/`OpCode` expose parsing and re-emission, but the
-  public `Instruction` surface has `OpCode`, `WriteTo` and `Parse`, and no source offset.
-- `Compile`'s code emitter (`Compile.SectionCode`) is private, so there is no supported place
-  to insert a per-loop or per-call check without changing the engine or the module.
-
-There is no `fuel`, `epoch`, `interrupt`, `abort` or instruction-count member in the public
-surface. The engine runs compiled code to completion; disposing an `Instance` or its memory
-does not observe a token or stop JIT code.
-
-### 9.2 Option (a): a binary rewrite pass that injects a check
-
-**What it is.** Before `Module.ReadFromBinary`, parse the admitted core module, append a
-function type `() -> i32` and an import `fog.check` of that type, and insert
-`call fog.check; drop` at every function entry and at every `loop` body (the loop's
-back-edge is then checked once per iteration). Bind `fog.check` to a host delegate that
-reads the process's note state. Keep the rewrite independent of WASI: the import is internal
-to Fog and is not one of the Preview 1 names the application may write.
-
-Adding an import shifts every defined function index by one, so the rewriter must also
-adjust `call` operands to defined functions, function exports, the start function, element
-segment function indices and any other function index in the module. It must resize the
-type, import and code sections and each function body. A module the rewriter cannot decode
-or re-encode is refused with `exec header invalid`; it is never run without the check.
-
-**Cost.** The largest option that stays in the current engine: a complete MVP instruction
-decoder and encoder, section rebuilding, function-index fixups, admission tests, property
-tests over arbitrary images, and a fuzz campaign for the rewriter. It is a few hundred lines
-plus the test corpus, and it must be reviewed as security-sensitive. Startup pays one scan
-and one module copy per exec; runtime pays one call and return per loop iteration and per
-function entry. Module size grows by the inserted instructions and the import/type records.
-There is no new native dependency and no engine swap.
-
-**Risks.** A wrong index shift changes a call target; a wrong body-size or branch offset can
-make the engine reject or miscompile a module; a decoder gap lets an admitted module escape
-the check. Those are mitigated by refusing anything not fully understood, by running all
-existing admission fixtures through the rewriter, by a property that every admitted image
-still validates and every rewritten image still executes the same observable calls, and by
-fuzzing the rewriter. The pass must be applied to every core module, including each module
-inside a future component, or a component's module can evade it.
-
-**Kernel cleanup.** The check runs on the guest's thread and calls the same note path as a
-call boundary. `Process.Noted` throws `ExitException(note)`; `Guest.Run` returns the note
-text; `Preview1Module.RunAsync` calls `Process.Exits`; the process body then reaches
-`Process.RunAsync`, which calls `Exit`, `kernel.Table.TerminateAsync(Pid)` and delivers the
-`Waitmsg` (`Process.cs` lines 1394-1410 and `Process.Notes.cs` lines 226-236). Terminating
-the descriptor table clunks every handle, so the provider closes pipes and removes a file
-opened ORCLOSE exactly as for any process (`RamFs.cs` lines 221-227 are the ramfs case).
-The guest is stopped before its memory is disposed. This is the current exit path, not a
-second one.
-
-**Fog rules.** No Stryker, fuzz campaign, or Coyote run locally. The rewriter's unit and
-property tests run with `NinePSharp.Fog.Wasm.Tests`; `fog-wasm` mutation, the rewriter fuzz
-corpus and the kill scenario run on the gate, one at a time. This option needs no new
-license or platform dependency.
-
-### 9.3 Option (b): abandon or forcibly end the guest's thread
-
-**What it is.** Keep the existing dedicated guest thread and, on kill, try to make that
-thread stop: `Thread.Interrupt`, a cancellation token, disposing the `Instance`, or a
-forced abort.
-
-**Cost and risk.** .NET offers no safe forced stop for running managed code.
-`Thread.Interrupt` wakes a thread blocked in a wait and otherwise has no effect on a CPU
-loop; a `CancellationToken` and `Task` cancellation are cooperative and the compiled guest
-does not observe them; `Thread.Abort` and `Thread.Suspend` are not supported on .NET Core and
-throw `PlatformNotSupportedException`. Disposing `Instance` or `UnmanagedMemory` does not
-stop code already running. Abandoning the thread leaks it and its stack, and the guest can
-keep calling imports after the kernel has marked the process exited, writing through
-descriptors that were closed or reused and into disposed memory. There is no test that can
-prove the thread stopped. It is not safe.
-
-**Kernel cleanup.** Descriptors, ORCLOSE files and pipes can be closed by the kernel process
-exit, but the abandoned guest may still be running against them; cleanup would race the
-guest rather than follow it. This violates the profile's "the guest stops before its memory
-is disposed" rule.
-
-**Fog rules.** Rejected. It cannot be gated: a passing test only means the thread happened
-not to run again.
-
-### 9.4 Option (c): an engine with fuel or interruption
-
-**What it is.** Replace dotnet-webassembly with a runtime that can stop compiled code:
-Wasmtime's .NET bindings (fuel and epoch interruption), Wasmer's .NET binding, or WasmEdge's
-.NET binding. Fuel counts instructions and ends the guest when exhausted; epoch interruption
-lets a watchdog advance an epoch and makes the next check end the guest.
-
-**Cost.** A new engine and native dependency for each supported platform. Wasmtime is the
-closest fit for a reference engine (Apache-2.0 with LLVM exception); WasmEdge is Apache-2.0;
-Wasmer's runtime is MIT but the .NET binding's own license and support must be checked. All
-three ship native libraries, so single-file/AOT packaging, container images and the
-supported platform matrix need work; a native runtime cannot simply be used where native
-code is forbidden. Fog still supplies the WASI-to-namespace bridge, so the bridge tests and
-the differential harness remain. Preview 1 support is strongest; component-model support
-varies by binding and must be pinned before Preview 2. An engine swap also changes admission
-limits, trap names, memory-growth behavior and the meaning of the existing fixtures.
-
-**Risks.** Replacing the engine reopens every compatibility and refusal test. Fuel adds a
-per-instruction cost and a budget policy Fog does not yet have; epoch interruption needs a
-watchdog thread and a safe point in the native runtime. A native crash or a version skew is
-a host failure, not a guest trap. The license and the installed bundle become part of the
-runtime lock.
-
-**Kernel cleanup.** Fuel exhaustion or an epoch deadline is a trap: the engine stops the
-guest, the bridge returns the defined trap status, and the kernel's normal process exit
-closes descriptors, removes ORCLOSE files and delivers the `Waitmsg`. The engine and its
-memory must be disposed only after the guest has stopped.
-
-**Fog rules.** A valid fallback if the rewriter is rejected, but a larger project than
-P1-08. It needs its own engine-selection and license record, differential evidence and gate
-runs; it is not a local change.
-
-### 9.5 Option (d): a separate OS process per application with the OS kill
-
-**What it is.** Run the guest in a helper process, as `fog-wasi` already does for the host
-runner, and kill it with the operating system. The helper reaches the parent's namespace and
-descriptors over a private 9P connection or passed descriptors, and the kernel process waits
-for the helper.
-
-**Cost.** Descriptor passing, 9P attach and authentication, a namespace for the helper,
-pipe and console plumbing, a supervisor and resource limits, and a second process per
-application. The helper's fids live in its 9P client and its pipes live in its descriptor
-table; the parent must synthesize the `Waitmsg` and distinguish an OS signal from a WASM
-trap. Isolation.md already describes this shape for OS-process jobs, including cgroups,
-pidfds, namespaces and seccomp; reusing it for WASM would make every application an OS job
-and change the "one kernel process" model.
-
-**Risks.** A killed helper's 9P connection must be detected and its fids clunked; ORCLOSE
-removal then happens in the file server on clunk, but a lost connection or a reused
-descriptor can leak or remove the wrong thing. Pipes close only when the helper's ends are
-closed. The parent must not report success before reaping. The extra process and namespace
-setup dominate short applications.
-
-**Kernel cleanup.** The OS kill closes the helper's descriptors; the 9P server clunks the
-connection's fids, so ORCLOSE files are removed and pipes see hangup. The kernel wrapper
-process exits and its normal `Waitmsg` is delivered. That is correct only if the connection
-and supervisor reconcile every fid; it is more machinery than the in-process exit path.
-
-**Fog rules.** Strong containment and a real supervisor, but a different architecture and a
-large step. It is appropriate only if Fog decides untrusted tenants need OS isolation; it is
-not the P1-08 change.
-
-### 9.6 Recommendation
-
-Use option (a), a managed binary rewrite pass with a `fog.check` import, because it is the
-only option that keeps the accepted process model, the pinned engine, the kernel's existing
-descriptor/ORCLOSE/pipe cleanup and the "no native dependency" rule while stopping an
-import-free loop. It is also the option whose failure mode can be made closed: a module the
-rewriter cannot fully understand is refused before exec, not run unchecked.
-
-Split P1-08 into two reviewed slices:
-
-1. **P1-08a: rewrite and admission.** Add the decoder/encoder, `fog.check` type and import,
-   function-index fixups, loop and function-entry instrumentation, and refusal of anything
-   not understood. First write the Gherkin for a module with and without loops and the
-   property "every admitted image still validates, and every rewritten image still runs";
-   then the failing tests; then the code. Fuzz the rewriter with `fog-wasm` and add a
-   mutation scope only on the gate. No kernel behavior changes yet: the check returns zero.
-2. **P1-08b: check and cleanup.** Bind `fog.check` to the process note check, add the
-   import-free infinite-loop fixture, the host-call loop fixture and the ORCLOSE fixture,
-   and assert the `kill` Waitmsg, descriptor cleanup, ORCLOSE removal, kernel responsiveness
-   and release of the concurrent-guest slot. The check calls `Noted` on the guest thread;
-   `ExitException` follows the existing `Process.RunAsync` path.
-
-If P1-08a cannot be made small and reviewable, fall back to option (c) and record the engine
-choice and license before changing any bridge code. Do not use option (b), and do not use
-option (d) for step 4.
+- **(a) Managed binary rewrite with an injected `fog.check`** — rejected: it needs a
+  security-sensitive MVP decoder/encoder and function-index rewriting, and a module it
+  cannot fully understand must be refused.
+- **(b) Abandoning or forcibly ending the guest's thread** — rejected: .NET has no safe
+  forced stop for running managed code, and an abandoned thread can still call imports
+  after the process has exited.
+- **(c) A fuel or epoch engine** — rejected for P1-08 and kept as a future fallback: it
+  replaces the pinned engine with a native dependency, changes every compatibility test and
+  needs its own license, platform and bundle record.
 
 ## 10. Out of scope
 
@@ -968,6 +991,7 @@ option (d) for step 4.
   any gated feature.
 - A network device, and therefore working `wasi:sockets`; the profile requires the interfaces
   to exist and return `not-supported`.
-- Sockets over Plan 9, GPU/NPU passthrough, fuel instrumentation, and the Linux supervisor
-  of Isolation.md. Containment is the kernel's process kill only.
+- Sockets over Plan 9, GPU/NPU passthrough, and fuel instrumentation. Containment is
+  P1-08's REAP plus one OS helper per guest; the general Linux supervisor of Isolation.md
+  remains out of scope.
 - Pushing any branch.

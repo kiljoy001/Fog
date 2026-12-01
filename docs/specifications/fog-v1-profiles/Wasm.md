@@ -1,7 +1,8 @@
 # fog-wasi-namespace-v1: WASM applications as Fog processes
 
 Status: selected primary workload target. Preview 1 core modules and their WASI bridge are
-implemented and tested; Preview 2 components are pending. The executable Preview 1
+implemented in-process and tested; the one-helper-per-guest containment design is pending,
+and Preview 2 components are pending. The executable Preview 1
 scenarios are in [NinePSharp.Fog.Wasm.Tests](../../../NinePSharp.Fog.Wasm.Tests/Features),
 and the slice order is [WASM-PLAN.md](WASM-PLAN.md). This supersedes the unimplemented
 Wasmtime/stdio-only `fog-wasi-v1` proposal and the earlier one-shot command model of this
@@ -108,20 +109,22 @@ process image unchanged, as for any other invalid executable.
 ## Execution
 
 ```text
-the process's WASM code, on a thread of its own
-    -> synchronous WASI import (the guest waits here)
-    -> the same process's kernel call: pread, pwrite, open, fstat, wstat, renumber, ...
+the guest's WASM code, on the helper's engine thread
+    -> synchronous WASI import (the helper's thread waits here)
+    -> private 9P request on the socketpair
+    -> the virtual process's kernel call: pread, pwrite, open, fstat, wstat, renumber, ...
     -> async namespace and provider IO
-    -> WASI result in guest memory; the guest continues
+    -> WASI result in guest memory; the helper continues
 ```
 
 The inspected `Runtime/FunctionImport.cs` rejects Task and ValueTask results, so an import
-cannot suspend the compiled WASM stack as a managed async method. The guest therefore runs
-on a dedicated thread, and each import blocks that thread, and only that thread, until its
-kernel call completes. Kernel processes otherwise run as tasks; the WASM thread is the one
-place a process holds a thread. Bound how many WASM processes may run at once. For a
-component, the import is the canonical ABI's lowered function; lifting its arguments,
-the kernel call and lowering its results happen on that same thread.
+cannot suspend the compiled WASM stack as a managed async method. The helper therefore runs
+the guest on its engine thread, and each import blocks that thread until the private 9P
+server has made the virtual process's kernel call. REAP can kill the helper even while that
+thread is spinning without imports. The helper is one OS process per guest, not a kernel
+task; bound how many helpers may run at once. For a component, the import is the canonical
+ABI's lowered function; lifting its arguments, the kernel call and lowering its results
+happen on that same thread.
 
 Preview 2 streams do not block: `read` returns what is ready, possibly nothing, and the
 guest waits through a pollable. Fog keeps that promise with read-ahead: a stream holds a
@@ -299,13 +302,15 @@ the byte capacity is every list's and string's length. Counters never reset. Exh
 either ends the process with status host-call-limit or io-limit; exit zero cannot hide
 it. These meters do not count guest instructions.
 
-A WASM application is a process like any other, and containment is the kernel's normal kill
-of that process. The engine checks the process's pending kill or note at loop back-edges and
-at every call, so a guest that loops without calling the host still reaches a check and
-ends; no fuel counter and no supervisor are involved. A note ends the process with its text
-as the status, as it does for any process, and the normal exit path closes descriptors and
-removes ORCLOSE files. Memory, CPU and stack containment of the whole host process still
-follow [Isolation.md](Isolation.md).
+A WASM application is a process like any other, and containment is a Fog **REAP** system
+call plus one OS helper process per guest. The helper executes the image and reaches the
+virtual process's namespace and descriptors only through private 9P; REAP reaps the virtual
+process immediately, fences its imports, clunks its descriptors, releases its slot and
+meter, delivers the `kill` Waitmsg and kills the helper, so a guest that loops without
+calling the host dies with the helper. A note ends the process with its text as the status,
+as it does for any process, and the normal exit path closes descriptors and removes ORCLOSE
+files. Memory, CPU and stack containment of the helper follow [Isolation.md](Isolation.md).
+The helper design is [P1-08](WASM-PLAN.md#p1-08-kill-containment-a-reap-system-call-and-one-os-helper-per-guest).
 
 ## Exit and cleanup
 
@@ -315,10 +320,13 @@ follow [Isolation.md](Isolation.md).
 | `proc_exit(N)` or `exit-with-code(N)`, N not zero | `wasm-exit N` |
 | `run` returns err, `exit(err)` | `wasm-exit 1` |
 | a trap | `wasm-trap: ` and the trap's description |
-| a note, including `kill` | the note's text |
+| a note, including `kill`, or REAP | the note's text, `kill` for a reap |
+| the helper dies by an OS signal not sent by REAP | `wasm-helper: signal N` |
+| the helper exits without a status | `wasm-helper: exited N` |
 
-A note is delivered at a call or at a loop back-edge, as for any process; a guest cannot
-turn a kill into an empty status. In every case the guest stops before its memory is disposed, and then the process exits
+REAP delivers the status immediately; a guest cannot turn a kill into an empty status. A
+WASM trap is the helper's own `wasm-trap: ...` record and is never reported as an OS kill.
+In every case the guest stops before its memory is disposed, and then the process exits
 as any process does: its descriptors are closed, files opened ORCLOSE are removed, and its
 parent's wait returns the Waitmsg.
 
