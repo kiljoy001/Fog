@@ -1,7 +1,11 @@
 # WASM applications: implementation plan
 
-Status: plan for review. No code is proposed here beyond what already exists on the
-`wasm-exec` branch. The profile contracts are [Wasm.md](Wasm.md),
+Status: H1 (helper exec and private 9P), H2 (REAP and import fencing), H3 (spinning
+guest kill) and H4 (ORCLOSE, pipe end-of-file and descriptor close on reap) are
+implemented and tested on the branch. The H5 gate scripts and the `fog-wasm-9p` fuzz
+target are written; their gate runs and the kernel-side meter for helper guests are still
+pending, as are slot-cap integration and a reap-versus-normal-exit single-Waitmsg test.
+The profile contracts are [Wasm.md](Wasm.md),
 [WasiNamespace.feature](WasiNamespace.feature), [WasiPreview2.feature](WasiPreview2.feature),
 [WasmComponents.feature](WasmComponents.feature) and [WasiDifferential.feature](WasiDifferential.feature).
 This plan covers build-order step 4 only: the WASM exec formats and the WASI bridges.
