@@ -55,6 +55,25 @@ public sealed class ReapSteps(WasmDriver driver)
         Assert.True(elapsed.Elapsed < TimeSpan.FromSeconds(5), $"the reap took {elapsed.Elapsed}");
     }
 
+    [When("the parent starts a spinning child and reaps it while its stdout stays open")]
+    public async Task WhenReapKeepingPipe()
+    {
+        var (output, fromOutput) = await driver.Init.PipeAsync();
+        child = driver.Init.Fork(RforkFlags.Fdg, async process =>
+        {
+            await process.DupAsync(output, 1);
+            await process.CloseAsync(fromOutput);
+            await process.CloseAsync(output);
+            await process.ExecAsync("/bin/report", ["report"]);
+        });
+        await driver.Init.CloseAsync(output);
+        await driver.Init.ReadAsync(fromOutput, 5).AsTask().WaitAsync(Bound);
+        await driver.Init.Kernel.Processes[child].ReapAsync("kill");
+        waited = await driver.Init.WaitAsync().WaitAsync(Bound);
+        Assert.True((await driver.Init.ReadAsync(fromOutput, 1)).IsEmpty, "the reaped child's pipe did not see end of file");
+        await driver.Init.CloseAsync(fromOutput);
+    }
+
     [Then(@"^the reap wait message for it is ""(.*)""$")]
     public void ThenReapWait(string message)
         => Assert.Equal(message.Replace("<pid>", child.ToString(System.Globalization.CultureInfo.InvariantCulture), StringComparison.Ordinal), waited!.Message);

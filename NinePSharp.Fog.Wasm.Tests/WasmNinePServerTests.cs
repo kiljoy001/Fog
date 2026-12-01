@@ -50,6 +50,39 @@ public sealed class WasmNinePServerTests
         await next.WaitAsync(TimeSpan.FromSeconds(1));
     }
 
+    [Fact]
+    public async Task ClunkClosesTheProcessDescriptorOnce()
+    {
+        Process init = await FogKernel.InMemory(new Dictionary<string, ProgramMain>()).BootAsync();
+        int fd = await init.CreateAsync("/tmp/f", NinePConstants.ORDWR, 0b110_110_110);
+        await init.CloseAsync(fd);
+        (NinePClient client, Task serving) = await ConnectAsync(init, "one");
+        uint root = client.GetNextFid();
+        await client.AttachAsync(root, NinePConstants.NoFid, "none", "one");
+        uint file = client.GetNextFid();
+        await client.WalkAsync(root, file, ["tmp", "f"]);
+        int before = await OpenDescriptorsAsync(init);
+        await client.OpenAsync(file, NinePConstants.ORDWR);
+        Assert.Equal(before + 1, await OpenDescriptorsAsync(init));
+        await client.ClunkAsync(file);
+        Assert.Equal(before, await OpenDescriptorsAsync(init));
+        client.Dispose();
+        await serving.WaitAsync(TimeSpan.FromSeconds(1));
+    }
+
+    private static async Task<int> OpenDescriptorsAsync(Process init)
+    {
+        int listing = await init.OpenAsync("/fd", NinePConstants.OREAD);
+        try
+        {
+            return (await init.DirReadAsync(listing)).Count(entry => !entry.Name.EndsWith("ctl", StringComparison.Ordinal));
+        }
+        finally
+        {
+            await init.CloseAsync(listing);
+        }
+    }
+
     private static async Task<(NinePClient Client, Task Serving)> ConnectAsync(Process init, string token)
     {
         int[] pair = Pair();
