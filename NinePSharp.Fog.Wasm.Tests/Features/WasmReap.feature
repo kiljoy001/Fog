@@ -39,3 +39,9 @@ Feature: REAP ends the virtual process and its helper immediately
     Given "/bin/report" holds the application "spin-ready"
     When the parent starts a spinning child and leaves it running
     Then the reap wait message for it is "report <pid>: kill"
+
+  @WASM_REAP_006
+  Scenario: A reap racing a normal exit gives one Waitmsg
+    Given "/bin/report" holds the application "hello"
+    When the parent races a reap with a child that exits normally
+    Then the child's one wait status is empty or kill

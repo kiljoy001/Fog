@@ -85,6 +85,38 @@ public sealed class ReapSteps(WasmDriver driver)
         waited = await wait.WaitAsync(Bound);
     }
 
+    [When("the parent races a reap with a child that exits normally")]
+    public async Task WhenReapRacesNormalExit()
+    {
+        var (output, fromOutput) = await driver.Init.PipeAsync();
+        child = driver.Init.Fork(RforkFlags.Fdg, async process =>
+        {
+            await process.DupAsync(output, 1);
+            await process.CloseAsync(fromOutput);
+            await process.CloseAsync(output);
+            await process.ExecAsync("/bin/report", ["report"]);
+        });
+        await driver.Init.CloseAsync(output);
+        Task reap = driver.Init.Kernel.Processes[child].ReapAsync("kill");
+        waited = await driver.Init.WaitAsync().WaitAsync(Bound);
+        await reap;
+        Task<Waitmsg> second = driver.Init.WaitAsync();
+        Task finished = await Task.WhenAny(second, Task.Delay(200));
+        if (finished == second)
+        {
+            Assert.True(second.IsFaulted, "a second Waitmsg was delivered");
+        }
+
+        await driver.Init.CloseAsync(fromOutput);
+    }
+
+    [Then("the child's one wait status is empty or kill")]
+    public void ThenOneStatus()
+    {
+        string expected = child.ToString(System.Globalization.CultureInfo.InvariantCulture);
+        Assert.True(waited!.Message == string.Empty || waited.Message == $"report {expected}: kill", waited.Message);
+    }
+
     [Then(@"^the reap wait message for it is ""(.*)""$")]
     public void ThenReapWait(string message)
         => Assert.Equal(message.Replace("<pid>", child.ToString(System.Globalization.CultureInfo.InvariantCulture), StringComparison.Ordinal), waited!.Message);
