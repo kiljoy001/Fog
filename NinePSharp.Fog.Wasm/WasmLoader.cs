@@ -35,7 +35,21 @@ public sealed class WasmLoader(TimeProvider clock, WasmLimits? limits = null, st
             };
         }
 
-        // A component is a valid exec format, but the component layer has not landed yet.
+        // A component preamble belongs to the component parser, which owns its own refusal text
+        // even before the layer can instantiate and run it.
+        if (form == WasmPreamble.Form.Component)
+        {
+            byte[] component = await process.ReadImageAsync(path, ImageLimit);
+            try
+            {
+                ComponentBinary.Validate(component);
+            }
+            catch (ComponentException)
+            {
+                throw new SyscallException(ComponentBinary.Invalid);
+            }
+        }
+
         throw new SyscallException(Errors.BadExec);
     }
 }

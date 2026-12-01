@@ -17,10 +17,10 @@ Feature: Exec recognises a WASM file by its whole preamble
     And the parent's wait message for it is empty
 
   @WASM_CM_001
-  Scenario: A component preamble is refused until the component layer runs it
+  Scenario: A component preamble is refused by the component parser until the layer runs it
     Given "/bin/app" holds the bytes 00 61 73 6d 0d 00 01 00
     When a child with "/tmp/f" open as descriptor 3 execs "/bin/app"
-    Then exec fails with "exec header invalid"
+    Then exec fails with "component header invalid"
     And the child still has descriptor 3 open and its own name
 
   @WASM_CM_001
