@@ -72,6 +72,44 @@ internal sealed class CanonicalMemory(UnmanagedMemory memory)
         return values;
     }
 
+    // list<tuple<string, string>>: the WASI environment shape, an array of two strings per element.
+    public (int Pointer, int Length) LowerStringPairList(IReadOnlyList<(string Key, string Value)> values, Realloc realloc)
+    {
+        int pointer = Allocate(realloc, values.Count * 16, 4);
+        Span<byte> elements = new byte[values.Count * 16];
+        for (int i = 0; i < values.Count; i++)
+        {
+            int key = LowerString(values[i].Key, realloc);
+            int value = LowerString(values[i].Value, realloc);
+            int at = i * 16;
+            BinaryPrimitives.WriteInt32LittleEndian(elements[at..], key);
+            BinaryPrimitives.WriteInt32LittleEndian(elements[(at + 4)..], Encoding.UTF8.GetByteCount(values[i].Key));
+            BinaryPrimitives.WriteInt32LittleEndian(elements[(at + 8)..], value);
+            BinaryPrimitives.WriteInt32LittleEndian(elements[(at + 12)..], Encoding.UTF8.GetByteCount(values[i].Value));
+        }
+
+        Write(pointer, elements);
+        return (pointer, values.Count);
+    }
+
+    public (string Key, string Value)[] LiftStringPairList(int pointer, int length)
+    {
+        Check(pointer, length * 16);
+        ReadOnlySpan<byte> elements = Read(pointer, length * 16);
+        var values = new (string, string)[length];
+        for (int i = 0; i < length; i++)
+        {
+            int at = i * 16;
+            int key = BinaryPrimitives.ReadInt32LittleEndian(elements[at..]);
+            int keyLength = BinaryPrimitives.ReadInt32LittleEndian(elements[(at + 4)..]);
+            int value = BinaryPrimitives.ReadInt32LittleEndian(elements[(at + 8)..]);
+            int valueLength = BinaryPrimitives.ReadInt32LittleEndian(elements[(at + 12)..]);
+            values[i] = (LiftString(key, keyLength), LiftString(value, valueLength));
+        }
+
+        return values;
+    }
+
     // record { number: i32, text: string, bytes: list<u8> } in the fixture layout.
     public int LowerRecord(CanonicalRecord value, Realloc realloc)
     {
