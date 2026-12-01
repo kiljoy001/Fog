@@ -18,8 +18,10 @@ public sealed class ReapSteps(WasmDriver driver)
     public async Task WhenSpinningChildIsReaped()
     {
         await StartSpinningChildAsync();
+        var elapsed = System.Diagnostics.Stopwatch.StartNew();
         await driver.Init.Kernel.Processes[child].ReapAsync("kill");
         waited = await driver.Init.WaitAsync().WaitAsync(Bound);
+        Assert.True(elapsed.Elapsed < TimeSpan.FromSeconds(5), $"the reap took {elapsed.Elapsed}");
     }
 
     [When("the parent posts kill to the spinning child and waits")]
@@ -47,8 +49,10 @@ public sealed class ReapSteps(WasmDriver driver)
         await driver.Init.CloseAsync(output);
         await driver.Init.ReadAsync(fromOutput, 5).AsTask().WaitAsync(Bound);
         await driver.Init.CloseAsync(fromOutput);
+        var elapsed = System.Diagnostics.Stopwatch.StartNew();
         await driver.Init.Kernel.Processes[child].ReapAsync("kill");
         waited = await driver.Init.WaitAsync().WaitAsync(Bound);
+        Assert.True(elapsed.Elapsed < TimeSpan.FromSeconds(5), $"the reap took {elapsed.Elapsed}");
     }
 
     [Then(@"^the reap wait message for it is ""(.*)""$")]
