@@ -10,10 +10,11 @@ namespace NinePSharp.Fog.Wasm;
 
 // The private 9P server behind one guest helper. The helper never receives a host descriptor: every
 // guest descriptor is a fid here, and every operation is the virtual process's own call.
-internal sealed class WasmNinePServer(Process process, byte[] spec, string token)
+internal sealed class WasmNinePServer(Process process, byte[] spec, string token, WasmLimits? limits = null)
 {
     private const uint DefaultMsize = 8192;
     private readonly Dictionary<uint, Fid> fids = [];
+    private readonly WasmMeter meter = new(limits ?? WasmLimits.Unlimited);
     private uint msize = DefaultMsize;
     private CancellationToken serving;
 
@@ -104,6 +105,7 @@ internal sealed class WasmNinePServer(Process process, byte[] spec, string token
 
         try
         {
+            meter.Call();
             return (MessageTypes)frame[4] switch
             {
                 MessageTypes.Tversion => Version(new Tversion(frame)),
@@ -232,6 +234,7 @@ internal sealed class WasmNinePServer(Process process, byte[] spec, string token
 
         if (fid.Spec)
         {
+            meter.Bytes(request.Count);
             int at = (int)Math.Min(request.Offset, (ulong)spec.Length);
             int count = (int)Math.Min(request.Count, (uint)(spec.Length - at));
             return new Rread(request.Tag, spec.AsMemory(at, count));
@@ -258,6 +261,7 @@ internal sealed class WasmNinePServer(Process process, byte[] spec, string token
             return new Rerror(request.Tag, "read only");
         }
 
+        meter.Bytes((ulong)request.Data.Length);
         int written = fid.Special is { } special
             ? await process.WriteAsync(special, request.Data, serving)
             : await process.PWriteAsync(fid.Fd ?? throw new SyscallException("fd not open"), request.Data, (long)request.Offset, serving);

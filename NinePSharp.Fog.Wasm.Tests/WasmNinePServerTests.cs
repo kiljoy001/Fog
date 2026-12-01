@@ -109,6 +109,18 @@ public sealed class WasmNinePServerTests
         await serving.WaitAsync(TimeSpan.FromSeconds(1));
     }
 
+    [Fact]
+    public async Task TheHelperMeterEndsAProcessThatCallsTooOften()
+    {
+        Process init = await FogKernel.InMemory(new Dictionary<string, ProgramMain>()).BootAsync();
+        (NinePClient client, Task serving) = await ConnectAsync(init, "one", new WasmLimits(HostCalls: 2));
+        uint root = client.GetNextFid();
+        await client.AttachAsync(root, NinePConstants.NoFid, "none", "one");
+        await Assert.ThrowsAsync<NinePException>(async () => await client.WalkAsync(root, 100, ["tmp"]));
+        client.Dispose();
+        await serving.WaitAsync(TimeSpan.FromSeconds(1));
+    }
+
     private static async Task<int> OpenDescriptorsAsync(Process init)
     {
         int listing = await init.OpenAsync("/fd", NinePConstants.OREAD);
@@ -123,12 +135,15 @@ public sealed class WasmNinePServerTests
     }
 
     private static async Task<(NinePClient Client, Task Serving)> ConnectAsync(Process init, string token)
+        => await ConnectAsync(init, token, null);
+
+    private static async Task<(NinePClient Client, Task Serving)> ConnectAsync(Process init, string token, WasmLimits? limits)
     {
         int[] pair = Pair();
         var handle = new SafeSocketHandle((IntPtr)pair[0], ownsHandle: true);
         var parent = new Socket(handle);
         var stream = new NetworkStream(parent, ownsSocket: false);
-        var server = new WasmNinePServer(init, [], token);
+        var server = new WasmNinePServer(init, [], token, limits);
         Task serving = server.ServeAsync(stream, CancellationToken.None);
         var client = new NinePClient(new NetworkStream(new Socket(new SafeSocketHandle((IntPtr)pair[1], ownsHandle: true)), ownsSocket: true));
         await client.VersionAsync(8192, NinePConstants.VersionString9p);

@@ -51,6 +51,11 @@ internal sealed class Helper
         {
             return Task.FromResult(exit.Code);
         }
+        catch (HelperLimitException limit)
+        {
+            Console.Error.WriteLine("wasm-limit: " + limit.Status);
+            return Task.FromResult(125);
+        }
         catch (Exception error)
         {
             Console.Error.WriteLine("wasm-trap: " + error.Message);
@@ -67,6 +72,10 @@ internal sealed class Helper
         catch (HelperFault)
         {
             return 21;
+        }
+        catch (NinePException error) when (error.Message is "host-call-limit" or "io-limit")
+        {
+            throw new HelperLimitException(error.Message);
         }
         catch (NinePException error)
         {
@@ -442,6 +451,11 @@ internal sealed class Helper
 
             return values;
         }
+    }
+
+    private sealed class HelperLimitException(string status) : Exception
+    {
+        public string Status { get; } = status;
     }
 
     private sealed class HelperExit(int code) : Exception

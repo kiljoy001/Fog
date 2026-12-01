@@ -16,7 +16,7 @@ namespace NinePSharp.Fog.Wasm;
 // it. The helper has no host path to the module or the guest's files.
 internal static class WasmHelper
 {
-    public static async Task<string> RunAsync(KernelProcess process, byte[] image, IReadOnlyList<string> argv, string helperPath)
+    public static async Task<string> RunAsync(KernelProcess process, byte[] image, IReadOnlyList<string> argv, string helperPath, WasmLimits? limits = null)
     {
         string token = Convert.ToHexString(RandomNumberGenerator.GetBytes(16));
         var directories = new HeldDirectories(process);
@@ -27,7 +27,7 @@ internal static class WasmHelper
         using var parentHandle = new SafeSocketHandle((IntPtr)pair[0], ownsHandle: true);
         using var parent = new Socket(parentHandle);
         await using var stream = new NetworkStream(parent, ownsSocket: false);
-        var server = new WasmNinePServer(process, spec, token);
+        var server = new WasmNinePServer(process, spec, token, limits);
         using var stop = new CancellationTokenSource();
         Task serving = server.ServeAsync(stream, stop.Token);
 
@@ -60,6 +60,11 @@ internal static class WasmHelper
         parent.Dispose();
         await stream.DisposeAsync();
         await serving.WaitAsync(TimeSpan.FromSeconds(5));
+        if (helper.ExitCode == 125 && error.StartsWith("wasm-limit: ", StringComparison.Ordinal))
+        {
+            return error["wasm-limit: ".Length..].TrimEnd();
+        }
+
         if (helper.ExitCode == 134 && error.StartsWith("wasm-trap: ", StringComparison.Ordinal))
         {
             return error.TrimEnd();

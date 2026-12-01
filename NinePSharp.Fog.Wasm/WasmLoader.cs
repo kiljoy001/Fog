@@ -24,7 +24,7 @@ public sealed class WasmLoader(TimeProvider clock, WasmLimits? limits = null, st
         {
             byte[] image = await process.ReadImageAsync(path, ImageLimit);
             ProgramMain main = helperPath is not null
-                ? async (guest, argv) => guest.Exits(await WasmHelper.RunAsync(guest, image, argv, helperPath))
+                ? async (guest, argv) => guest.Exits(await WasmHelper.RunAsync(guest, image, argv, helperPath, limits))
                 : Preview1Module.Load(image, process, clock, limits).RunAsync;
             return admission is null ? main : async (guest, argv) =>
             {
