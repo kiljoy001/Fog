@@ -44,6 +44,15 @@ public sealed class Preview1Steps(WasmDriver driver)
         driver.Init = await kernel.BootAsync();
     }
 
+    [Given("a kernel that runs WASM applications in a helper with a one-second wall limit")]
+    public async Task GivenAHelperKernelWithWallLimit()
+    {
+        driver.Store = new RamFs("ram", "#R", "none", clock: driver.Clock);
+        var loader = new WasmLoader(driver.Clock, new WasmLimits(WallTime: TimeSpan.FromSeconds(1)), Path.Combine(AppContext.BaseDirectory, "fog-wasm-helper.dll"));
+        var kernel = new FogKernel(new Dictionary<string, ProgramMain>(), driver.Store, driver.Store.Root, "none", loader.LoadAsync);
+        driver.Init = await kernel.BootAsync();
+    }
+
     [Given("a kernel that runs WASM applications in a helper with one concurrent application")]
     public async Task GivenAHelperKernelWithOneSlot()
     {

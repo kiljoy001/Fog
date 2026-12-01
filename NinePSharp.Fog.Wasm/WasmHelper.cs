@@ -54,8 +54,18 @@ internal static class WasmHelper
             }
         });
 
-        string error = await helper.StandardError.ReadToEndAsync();
-        await helper.WaitForExitAsync();
+        Task<string> errorTask = helper.StandardError.ReadToEndAsync();
+        Task exited = helper.WaitForExitAsync();
+        if (limits?.WallTime is { } wall)
+        {
+            if (await Task.WhenAny(exited, Task.Delay(wall)) != exited)
+            {
+                await process.ReapAsync("timeout");
+            }
+        }
+
+        string error = await errorTask;
+        await exited;
         stop.Cancel();
         parent.Dispose();
         await stream.DisposeAsync();

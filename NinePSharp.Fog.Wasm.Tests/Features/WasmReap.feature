@@ -52,3 +52,10 @@ Feature: REAP ends the virtual process and its helper immediately
     And "/bin/report" holds the application "spin-ready"
     When the parent starts two spinning children under a one-guest cap and reaps the first
     Then the reap wait message for it is "report <pid>: kill"
+
+  @WASM_REAP_007
+  Scenario: The kernel watchdog ends a spinning helper at its wall limit
+    Given a kernel that runs WASM applications in a helper with a one-second wall limit
+    And "/bin/report" holds the application "spin-ready"
+    When a child with a pipe as descriptor 1 execs "/bin/report"
+    Then the parent's wait message for it is "report <pid>: timeout"
