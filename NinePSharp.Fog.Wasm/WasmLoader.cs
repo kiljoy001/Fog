@@ -5,7 +5,7 @@ namespace NinePSharp.Fog.Wasm;
 // exec's loader for WASM: the eight-byte preamble tells a core module from a component, and a file
 // that begins with the magic and is neither is refused as an invalid executable. The component form
 // is refused until the component layer lands in a later slice. The clock is the applications' time.
-public sealed class WasmLoader(TimeProvider clock, WasmLimits? limits = null)
+public sealed class WasmLoader(TimeProvider clock, WasmLimits? limits = null, string? helperPath = null)
 {
     // The largest image exec reads.
     public const int ImageLimit = 64 << 20;
@@ -22,7 +22,13 @@ public sealed class WasmLoader(TimeProvider clock, WasmLimits? limits = null)
 
         if (form == WasmPreamble.Form.CoreModule)
         {
-            ProgramMain main = Preview1Module.Load(await process.ReadImageAsync(path, ImageLimit), process, clock, limits).RunAsync;
+            byte[] image = await process.ReadImageAsync(path, ImageLimit);
+            if (helperPath is not null)
+            {
+                return async (guest, argv) => guest.Exits(await WasmHelper.RunAsync(guest, image, argv, helperPath));
+            }
+
+            ProgramMain main = Preview1Module.Load(image, process, clock, limits).RunAsync;
             return admission is null ? main : async (guest, argv) =>
             {
                 using (await admission.EnterAsync())

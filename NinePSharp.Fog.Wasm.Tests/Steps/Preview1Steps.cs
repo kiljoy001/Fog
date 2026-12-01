@@ -35,6 +35,15 @@ public sealed class Preview1Steps(WasmDriver driver)
         driver.Init = await kernel.BootAsync();
     }
 
+    [Given("a kernel that runs WASM applications in a helper")]
+    public async Task GivenAHelperKernel()
+    {
+        driver.Store = new RamFs("ram", "#R", "none", clock: driver.Clock);
+        var loader = new WasmLoader(driver.Clock, helperPath: Path.Combine(AppContext.BaseDirectory, "fog-wasm-helper.dll"));
+        var kernel = new FogKernel(new Dictionary<string, ProgramMain>(), driver.Store, driver.Store.Root, "none", loader.LoadAsync);
+        driver.Init = await kernel.BootAsync();
+    }
+
     [Given(@"^""(.*)"" holds the application ""(.*)""$")]
     public Task GivenApplication(string path, string fixture)
         => WriteAsync(path, File.ReadAllBytes(Path.Combine(AppContext.BaseDirectory, "Fixtures", fixture + ".wasm")));

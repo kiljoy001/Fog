@@ -1,0 +1,114 @@
+using System.Buffers.Binary;
+using System.Diagnostics;
+using System.Net.Sockets;
+using System.Runtime.InteropServices;
+using System.Security.Cryptography;
+using System.Text;
+using Microsoft.Win32.SafeHandles;
+using NinePSharp.Constants;
+using NinePSharp.Fog.Kernel;
+using NinePSharp.Messages;
+using KernelProcess = NinePSharp.Fog.Kernel.Process;
+
+namespace NinePSharp.Fog.Wasm;
+
+// Starts one helper OS process for one virtual process, serves its private 9P channel, and waits for
+// it. The helper has no host path to the module or the guest's files.
+internal static class WasmHelper
+{
+    public static async Task<string> RunAsync(KernelProcess process, byte[] image, IReadOnlyList<string> argv, string helperPath)
+    {
+        string token = Convert.ToHexString(RandomNumberGenerator.GetBytes(16));
+        var directories = new HeldDirectories(process);
+        await directories.FindPreopensAsync();
+        byte[] spec = Spec(image, argv, await EnvironmentAsync(process), directories.Preopens);
+        int[] pair = SocketPair();
+        ClearCloseOnExec(pair[1]);
+        using var parent = new Socket(new SafeSocketHandle((IntPtr)pair[0], ownsHandle: true));
+        await using var stream = new NetworkStream(parent, ownsSocket: false);
+        var server = new WasmNinePServer(process, spec, token);
+        Task serving = server.ServeAsync(stream, CancellationToken.None);
+
+        using var helper = System.Diagnostics.Process.Start(new ProcessStartInfo("dotnet", [helperPath, "--fd", pair[1].ToString(System.Globalization.CultureInfo.InvariantCulture), "--token", token])
+        {
+            UseShellExecute = false,
+            RedirectStandardError = true,
+        }) ?? throw new SyscallException(Errors.BadExec);
+        CloseNative(pair[1]);
+
+        string error = await helper.StandardError.ReadToEndAsync();
+        await helper.WaitForExitAsync();
+        await serving.WaitAsync(TimeSpan.FromSeconds(5));
+        if (helper.ExitCode == 134 && error.StartsWith("wasm-trap: ", StringComparison.Ordinal))
+        {
+            return error.TrimEnd();
+        }
+
+        return helper.ExitCode == 0 ? string.Empty : $"wasm-exit {helper.ExitCode}";
+    }
+
+    private static async Task<IReadOnlyList<string>> EnvironmentAsync(KernelProcess process)
+    {
+        int directory = await process.OpenAsync("/env", NinePConstants.OREAD);
+        var environment = new List<string>();
+        foreach (Stat entry in await process.DirReadAsync(directory))
+        {
+            int fd = await process.OpenAsync($"/env/{entry.Name}", NinePConstants.OREAD);
+            environment.Add($"{entry.Name}={Encoding.UTF8.GetString((await process.ReadAsync(fd, (int)entry.Length)).Span)}");
+            await process.CloseAsync(fd);
+        }
+
+        await process.CloseAsync(directory);
+        return environment;
+    }
+
+    private static byte[] Spec(byte[] image, IReadOnlyList<string> argv, IReadOnlyList<string> environment, IReadOnlyList<(int Fd, string Name)> preopens)
+    {
+        using var spec = new MemoryStream();
+        spec.Write("FOGSPEC1"u8);
+        Span<byte> length = stackalloc byte[4];
+        BinaryPrimitives.WriteUInt32LittleEndian(length, (uint)image.Length);
+        spec.Write(length);
+        spec.Write(image);
+        WriteStrings(spec, argv);
+        WriteStrings(spec, environment);
+        WriteStrings(spec, [.. preopens.Select(preopen => preopen.Name)]);
+        return spec.ToArray();
+    }
+
+    private static void WriteStrings(Stream stream, IReadOnlyList<string> values)
+    {
+        Span<byte> count = stackalloc byte[2];
+        BinaryPrimitives.WriteUInt16LittleEndian(count, (ushort)values.Count);
+        stream.Write(count);
+        foreach (string value in values)
+        {
+            byte[] bytes = Encoding.UTF8.GetBytes(value);
+            BinaryPrimitives.WriteUInt16LittleEndian(count, (ushort)bytes.Length);
+            stream.Write(count);
+            stream.Write(bytes);
+        }
+    }
+
+    private static int[] SocketPair()
+    {
+        int[] pair = new int[2];
+        if (SocketPairNative(1, 1, 0, pair) != 0)
+        {
+            throw new SyscallException("socketpair");
+        }
+
+        return pair;
+    }
+
+    private static void ClearCloseOnExec(int fd) => Fcntl(fd, 2, Fcntl(fd, 1, 0) & ~1);
+
+    [DllImport("libc", EntryPoint = "socketpair", SetLastError = true)]
+    private static extern int SocketPairNative(int domain, int type, int protocol, int[] pair);
+
+    [DllImport("libc", EntryPoint = "fcntl", SetLastError = true)]
+    private static extern int Fcntl(int fd, int command, int argument);
+
+    [DllImport("libc", EntryPoint = "close", SetLastError = true)]
+    private static extern int CloseNative(int fd);
+}
