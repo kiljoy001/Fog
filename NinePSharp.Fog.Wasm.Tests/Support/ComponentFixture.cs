@@ -8,7 +8,20 @@ namespace NinePSharp.Fog.Wasm.Tests.Support;
 public static class ComponentFixture
 {
     public static byte[] WithCore(byte[] core, string run = "wasi:cli/run@0.2.12")
-        => [0x00, 0x61, 0x73, 0x6d, 0x0d, 0x00, 0x01, 0x00, .. Section(1, core), .. Section(11, Strings(run))];
+        => WithCores([core], run);
+
+    public static byte[] WithCores(byte[][] cores, string run = "wasi:cli/run@0.2.12")
+    {
+        var component = new MemoryStream();
+        component.Write([0x00, 0x61, 0x73, 0x6d, 0x0d, 0x00, 0x01, 0x00]);
+        foreach (byte[] core in cores)
+        {
+            component.Write(Section(1, core));
+        }
+
+        component.Write(Section(11, Strings(run)));
+        return component.ToArray();
+    }
 
     private static byte[] Section(byte id, byte[] payload)
     {

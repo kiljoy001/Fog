@@ -12,3 +12,9 @@ Feature: A component's core module is linked and its run entry is lifted
     Given "/bin/app" holds the component "component-run"
     When a child with a pipe as descriptor 1 execs "/bin/app"
     Then the parent's wait message for it is empty
+
+  @WASM_COMPONENT_003
+  Scenario: A component links two core modules with separate memories
+    Given "/bin/app" holds the linked component "component-link-a" and "component-link-b"
+    When a child with a pipe as descriptor 1 execs "/bin/app"
+    Then the parent's wait message for it is empty

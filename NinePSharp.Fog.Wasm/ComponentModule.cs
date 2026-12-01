@@ -1,20 +1,20 @@
-using NinePSharp.Constants;
 using NinePSharp.Fog.Kernel;
 using WebAssembly;
 using WebAssembly.Runtime;
 
 namespace NinePSharp.Fog.Wasm;
 
-// C2: one core module inside a component, instantiated and called through its run export. The
-// canonical ABI and a component's own core-instance graph follow in C3/C4.
+// C2: the component's core modules, instantiated in order, with each module's exports available to
+// the later modules under its component index. Each keeps its own memory. The canonical ABI and
+// the component's own instance/alias graph follow in C3/C4.
 internal sealed class ComponentModule
 {
-    private readonly Instance<object> instance;
+    private readonly IReadOnlyList<Instance<object>> instances;
     private readonly Action run;
 
-    private ComponentModule(Instance<object> instance, Action run)
+    private ComponentModule(IReadOnlyList<Instance<object>> instances, Action run)
     {
-        this.instance = instance;
+        this.instances = instances;
         this.run = run;
     }
 
@@ -27,26 +27,51 @@ internal sealed class ComponentModule
             throw new SyscallException(ComponentBinary.Invalid);
         }
 
-        Instance<object> instance = Compile.FromBinary<object>(new MemoryStream(component.CoreModules[0]))(new ImportDictionary());
-        object exports = instance.Exports;
-        Action run;
-        try
+        var instances = new List<Instance<object>>();
+        var exports = new List<object>();
+        Action? run = null;
+        for (int i = 0; i < component.CoreModules.Count; i++)
         {
-            run = (Action)Delegate.CreateDelegate(typeof(Action), exports, "run");
-        }
-        catch (ArgumentException)
-        {
-            run = (Action)Delegate.CreateDelegate(typeof(Action), exports, "_start");
+            var imports = new ImportDictionary();
+            for (int j = 0; j < exports.Count; j++)
+            {
+                imports.AddFromExports(j.ToString(System.Globalization.CultureInfo.InvariantCulture), exports[j]);
+            }
+
+            Instance<object> instance = Compile.FromBinary<object>(new MemoryStream(component.CoreModules[i]))(imports);
+            instances.Add(instance);
+            exports.Add(instance.Exports);
+            run ??= Entry(instance.Exports);
         }
 
-        return new ComponentModule(instance, run);
+        return new ComponentModule(instances, run ?? throw new SyscallException(ComponentBinary.Invalid));
     }
 
     public async Task RunAsync(Process process, IReadOnlyList<string> argv)
     {
-        using (instance)
+        foreach (Instance<object> instance in instances)
         {
-            process.Exits(await Guest.RunAsync(run));
+            instance.Dispose();
         }
+
+        process.Exits(await Guest.RunAsync(run));
+    }
+
+    // The run export, or a core _start kept for the minimal fixture until the canonical run is
+    // lifted; the component's own export table decides which one in C4.
+    private static Action? Entry(object exports)
+    {
+        foreach (string name in new[] { "run", "_start" })
+        {
+            try
+            {
+                return (Action)Delegate.CreateDelegate(typeof(Action), exports, name);
+            }
+            catch (ArgumentException)
+            {
+            }
+        }
+
+        return null;
     }
 }
