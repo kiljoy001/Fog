@@ -28,7 +28,13 @@ internal sealed class WasmNinePServer(Process process, byte[] spec, string token
                     return;
                 }
 
-                await SendAsync(stream, await DispatchAsync(frame), cancellationToken);
+                IMessage reply = await DispatchAsync(frame);
+                if (process.IsReaped())
+                {
+                    reply = new Rerror((ushort)BinaryPrimitives.ReadUInt16LittleEndian(frame.AsSpan(5)), "kill");
+                }
+
+                await SendAsync(stream, reply, cancellationToken);
             }
         }
         catch (OperationCanceledException) when (cancellationToken.IsCancellationRequested)
