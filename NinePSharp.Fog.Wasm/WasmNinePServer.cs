@@ -15,9 +15,11 @@ internal sealed class WasmNinePServer(Process process, byte[] spec, string token
     private const uint DefaultMsize = 8192;
     private readonly Dictionary<uint, Fid> fids = [];
     private uint msize = DefaultMsize;
+    private CancellationToken serving;
 
     public async Task ServeAsync(Stream stream, CancellationToken cancellationToken)
     {
+        serving = cancellationToken;
         try
         {
             while (!cancellationToken.IsCancellationRequested)
@@ -237,11 +239,11 @@ internal sealed class WasmNinePServer(Process process, byte[] spec, string token
 
         if (fid.Special is { } special)
         {
-            return new Rread(request.Tag, await process.ReadAsync(special, (int)Math.Min(request.Count, msize)));
+            return new Rread(request.Tag, await process.ReadAsync(special, (int)Math.Min(request.Count, msize), serving));
         }
 
         int descriptor = fid.Fd ?? throw new SyscallException("fd not open");
-        return new Rread(request.Tag, await process.PReadAsync(descriptor, (int)Math.Min(request.Count, msize), (long)request.Offset));
+        return new Rread(request.Tag, await process.PReadAsync(descriptor, (int)Math.Min(request.Count, msize), (long)request.Offset, serving));
     }
 
     private async Task<IMessage> WriteAsync(Twrite request)
@@ -257,8 +259,8 @@ internal sealed class WasmNinePServer(Process process, byte[] spec, string token
         }
 
         int written = fid.Special is { } special
-            ? await process.WriteAsync(special, request.Data)
-            : await process.PWriteAsync(fid.Fd ?? throw new SyscallException("fd not open"), request.Data, (long)request.Offset);
+            ? await process.WriteAsync(special, request.Data, serving)
+            : await process.PWriteAsync(fid.Fd ?? throw new SyscallException("fd not open"), request.Data, (long)request.Offset, serving);
         return new Rwrite(request.Tag, (uint)written);
     }
 
