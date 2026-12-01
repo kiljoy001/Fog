@@ -4,6 +4,7 @@ using NinePSharp.Client;
 using NinePSharp.Constants;
 using NinePSharp.Fog.Kernel;
 using NinePSharp.Fog.Wasm;
+using NinePSharp.Messages;
 using Xunit;
 
 namespace NinePSharp.Fog.Wasm.Tests;
@@ -26,6 +27,28 @@ public sealed class WasmNinePServerTests
         await init.ReapAsync("kill");
 
         await Assert.ThrowsAsync<NinePException>(async () => await client.WriteAsync(file, 0, "x"u8.ToArray()));
+        client.Dispose();
+        await serving.WaitAsync(TimeSpan.FromSeconds(1));
+    }
+
+    [Fact]
+    public async Task ADelayedReadFinishingAfterReapDoesNotReachTheGuest()
+    {
+        Process init = await FogKernel.InMemory(new Dictionary<string, ProgramMain>()).BootAsync();
+        var (input, toInput) = await init.PipeAsync();
+        await init.DupAsync(input, 0);
+        (NinePClient client, Task serving) = await ConnectAsync(init, "one");
+        uint root = client.GetNextFid();
+        await client.AttachAsync(root, NinePConstants.NoFid, "none", "one");
+        uint inputFid = client.GetNextFid();
+        await client.WalkAsync(root, inputFid, ["stdin"]);
+        await client.OpenAsync(inputFid, NinePConstants.OREAD);
+        Task<Rread> delayed = client.ReadAsync(inputFid, 0, 1);
+
+        await init.ReapAsync("kill");
+        await init.WriteAsync(toInput, "x"u8.ToArray());
+
+        await Assert.ThrowsAsync<NinePException>(async () => await delayed);
         client.Dispose();
         await serving.WaitAsync(TimeSpan.FromSeconds(1));
     }
