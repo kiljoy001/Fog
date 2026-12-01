@@ -20,4 +20,21 @@ public sealed class ReapTests
         await fired.Task.WaitAsync(TimeSpan.FromSeconds(1));
         Assert.True(init.IsReaped());
     }
+
+    [Fact]
+    public async Task ReapingTwiceRunsTheReaperOnce()
+    {
+        Process init = await FogKernel.InMemory(new Dictionary<string, ProgramMain>()).BootAsync();
+        int fired = 0;
+        init.SetReaper(_ =>
+        {
+            fired++;
+            return Task.CompletedTask;
+        });
+
+        await init.ReapAsync("kill");
+        await init.ReapAsync("kill");
+
+        Assert.Equal(1, fired);
+    }
 }
