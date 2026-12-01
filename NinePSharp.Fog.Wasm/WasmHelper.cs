@@ -24,7 +24,8 @@ internal static class WasmHelper
         byte[] spec = Spec(image, argv, await EnvironmentAsync(process), directories.Preopens);
         int[] pair = SocketPair();
         ClearCloseOnExec(pair[1]);
-        using var parent = new Socket(new SafeSocketHandle((IntPtr)pair[0], ownsHandle: true));
+        using var parentHandle = new SafeSocketHandle((IntPtr)pair[0], ownsHandle: true);
+        using var parent = new Socket(parentHandle);
         await using var stream = new NetworkStream(parent, ownsSocket: false);
         var server = new WasmNinePServer(process, spec, token);
         Task serving = server.ServeAsync(stream, CancellationToken.None);

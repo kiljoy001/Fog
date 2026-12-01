@@ -30,7 +30,8 @@ public static class Program
             return 2;
         }
 
-        using var socket = new Socket(new SafeSocketHandle((IntPtr)fd.Value, ownsHandle: true));
+        using var handle = new SafeSocketHandle((IntPtr)fd.Value, ownsHandle: true);
+        using var socket = new Socket(handle);
         await using var stream = new NetworkStream(socket, ownsSocket: false);
         return await Helper.RunAsync(stream, token);
     }
