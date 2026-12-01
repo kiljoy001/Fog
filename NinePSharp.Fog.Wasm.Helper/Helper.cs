@@ -158,7 +158,17 @@ internal sealed class Helper
     {
         "wasi:cli/stdout" => name switch
         {
-            "write" => new Func<int, int, int>((pointer, length) => Call(() => WriteStdout(pointer, length))),
+            "write" => new Func<int, int, int>((pointer, length) => Call(() => WriteFd(1, pointer, length))),
+            _ => throw new NotSupportedException(name),
+        },
+        "wasi:cli/stderr" => name switch
+        {
+            "write" => new Func<int, int, int>((pointer, length) => Call(() => WriteFd(2, pointer, length))),
+            _ => throw new NotSupportedException(name),
+        },
+        "wasi:filesystem/preopens" => name switch
+        {
+            "get-directories" => new Func<int, int>(pointer => Call(() => WriteNone(pointer))),
             _ => throw new NotSupportedException(name),
         },
         "wasi:cli/environment" => name switch
@@ -220,9 +230,9 @@ internal sealed class Helper
         return 0;
     }
 
-    private int WriteStdout(int pointer, int length)
+    private int WriteFd(int fd, int pointer, int length)
     {
-        if (!descriptors.TryGetValue(1, out Open? open))
+        if (!descriptors.TryGetValue(fd, out Open? open))
         {
             return Badf;
         }
