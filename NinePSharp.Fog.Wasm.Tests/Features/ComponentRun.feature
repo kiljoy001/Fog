@@ -21,6 +21,14 @@ Feature: A component's core module is linked and its run entry is lifted
     Then the pipe holds "hello"
     And the parent's wait message for it is empty
 
+  @WASM_COMPONENT_005
+  Scenario: A component reads its WASI environment and arguments through the helper
+    Given a kernel that runs WASM applications in a helper
+    And "/bin/app" holds the component "component-env"
+    When a child with a pipe as descriptor 1 execs "/bin/app" with the arguments "report daily"
+    Then the pipe holds "AEC"
+    And the parent's wait message for it is empty
+
   @WASM_COMPONENT_003
   Scenario: A component links two core modules with separate memories
     Given "/bin/app" holds the linked component "component-link-a" and "component-link-b"

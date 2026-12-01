@@ -160,6 +160,13 @@ internal sealed class Helper
             "write" => new Func<int, int, int>((pointer, length) => Call(() => WriteStdout(pointer, length))),
             _ => throw new NotSupportedException(name),
         },
+        "wasi:cli/environment" => name switch
+        {
+            "get-arguments" => new Func<int, int>(pointer => Call(() => WriteStringList(pointer, spec.Args))),
+            "get-environment" => new Func<int, int>(pointer => Call(() => WriteStringPairList(pointer, spec.Environment))),
+            "initial-cwd" => new Func<int, int>(pointer => Call(() => WriteNone(pointer))),
+            _ => throw new NotSupportedException(name),
+        },
         "wasi_snapshot_preview1" => Preview1(name),
         _ => throw new NotSupportedException(module),
     };
@@ -207,6 +214,51 @@ internal sealed class Helper
         byte[] data = ReadBytes(pointer, length);
         Rwrite result = client.WriteAsync(open.Fid, (ulong)open.Offset, data).GetAwaiter().GetResult();
         open.Offset += result.Count;
+        return 0;
+    }
+
+    private int WriteStringList(int pointer, IReadOnlyList<string> values)
+    {
+        int text = pointer + (values.Count * 8);
+        for (int i = 0; i < values.Count; i++)
+        {
+            byte[] bytes = Encoding.UTF8.GetBytes(values[i]);
+            WriteU32(pointer + (i * 8), (uint)text);
+            WriteU32(pointer + (i * 8) + 4, (uint)bytes.Length);
+            WriteBytes(text, bytes);
+            text += bytes.Length;
+        }
+
+        return values.Count;
+    }
+
+    private int WriteStringPairList(int pointer, IReadOnlyList<string> values)
+    {
+        int text = pointer + (values.Count * 16);
+        for (int i = 0; i < values.Count; i++)
+        {
+            int equals = values[i].IndexOf('=', StringComparison.Ordinal);
+            string key = equals < 0 ? values[i] : values[i][..equals];
+            string value = equals < 0 ? string.Empty : values[i][(equals + 1)..];
+            byte[] keyBytes = Encoding.UTF8.GetBytes(key);
+            byte[] valueBytes = Encoding.UTF8.GetBytes(value);
+            int at = pointer + (i * 16);
+            WriteU32(at, (uint)text);
+            WriteU32(at + 4, (uint)keyBytes.Length);
+            WriteBytes(text, keyBytes);
+            text += keyBytes.Length;
+            WriteU32(at + 8, (uint)text);
+            WriteU32(at + 12, (uint)valueBytes.Length);
+            WriteBytes(text, valueBytes);
+            text += valueBytes.Length;
+        }
+
+        return values.Count;
+    }
+
+    private int WriteNone(int pointer)
+    {
+        WriteU32(pointer, 0);
         return 0;
     }
 
