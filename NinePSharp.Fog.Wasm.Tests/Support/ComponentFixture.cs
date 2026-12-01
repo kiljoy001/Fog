@@ -10,13 +10,19 @@ public static class ComponentFixture
     public static byte[] WithCore(byte[] core, string run = "wasi:cli/run@0.2.12")
         => WithCores([core], run);
 
-    public static byte[] WithCores(byte[][] cores, string run = "wasi:cli/run@0.2.12")
+    public static byte[] WithCores(byte[][] cores, string run = "wasi:cli/run@0.2.12", bool alias = true)
     {
         var component = new MemoryStream();
         component.Write([0x00, 0x61, 0x73, 0x6d, 0x0d, 0x00, 0x01, 0x00]);
         foreach (byte[] core in cores)
         {
             component.Write(Section(1, core));
+        }
+
+        if (alias && cores.Length > 1)
+        {
+            component.Write(Section(2, [0, 0, 0, 0]));
+            component.Write(Section(6, [0, 0, 0, 0, 3, 0, (byte)'a', (byte)'d', (byte)'d']));
         }
 
         component.Write(Section(11, Strings(run)));

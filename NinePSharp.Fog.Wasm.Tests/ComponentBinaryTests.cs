@@ -1,6 +1,7 @@
 using System.Buffers.Binary;
 using System.Text;
 using NinePSharp.Fog.Wasm;
+using NinePSharp.Fog.Wasm.Tests.Support;
 using Xunit;
 
 namespace NinePSharp.Fog.Wasm.Tests;
@@ -63,6 +64,14 @@ public sealed class ComponentBinaryTests
             Strings("wasi:cli/run@0.2.12"), Strings("wasi:cli/run@0.2.12"), Fixture("hello")));
 
         Assert.Throws<ComponentException>(() => ComponentProfile.Validate(image));
+    }
+
+    [Fact]
+    public void ACrossModuleImportWithoutAnAliasIsNotLinked()
+    {
+        byte[][] cores = [Fixture("component-link-a"), Fixture("component-link-b")];
+
+        Assert.Throws<ComponentException>(() => ComponentModule.Load(ComponentFixture.WithCores(cores, alias: false)));
     }
 
     [Fact]

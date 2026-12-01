@@ -27,6 +27,19 @@ internal sealed class ComponentModule
             throw new SyscallException(ComponentBinary.Invalid);
         }
 
+        for (int i = 1; i < component.CoreModules.Count; i++)
+        {
+            Module core = Module.ReadFromBinary(new MemoryStream(component.CoreModules[i]));
+            foreach (Import.Function function in core.Imports.OfType<Import.Function>())
+            {
+                if (function.Module != "wasi_snapshot_preview1"
+                    && !component.Aliases.Any(alias => alias.Instance.ToString(System.Globalization.CultureInfo.InvariantCulture) == function.Module && alias.Name == function.Field))
+                {
+                    throw new ComponentException();
+                }
+            }
+        }
+
         var instances = new List<Instance<object>>();
         var exports = new List<object>();
         Action? run = null;
