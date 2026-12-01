@@ -25,6 +25,8 @@ public sealed partial class Process
     private Plan9FileSyscalls calls;
     private int children;
     private string? psstate;
+    private Func<string, Task>? reaper;
+    private string? reapNote;
 
     internal Process(FogKernel kernel, VProcess process, Process? parent, RamFs environment, string text, string user, long noteId)
     {
@@ -866,7 +868,30 @@ public sealed partial class Process
     }
 
     [DoesNotReturn]
-    public void Exits(string? status) => throw new ExitException(status ?? string.Empty);
+    public void Exits(string? status) => throw new ExitException(IsReaped() ? reapNote! : status ?? string.Empty);
+
+    public bool IsReaped() => reapNote is not null;
+
+    // The helper registers how to stop its OS process; REAP marks the virtual process and asks it.
+    public void SetReaper(Func<string, Task> helper) => reaper = helper;
+
+    public async Task ReapAsync(string note)
+    {
+        lock (debug)
+        {
+            if (IsReaped())
+            {
+                return;
+            }
+
+            reapNote = note;
+        }
+
+        if (reaper is not null)
+        {
+            await reaper(note);
+        }
+    }
 
     /// <summary>
     /// The fault past the process's stack, met by a program that recurses as deep as its input takes

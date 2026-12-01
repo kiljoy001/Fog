@@ -1,0 +1,57 @@
+using NinePSharp.Constants;
+using NinePSharp.Fog.Kernel;
+using NinePSharp.Fog.Wasm.Tests.Support;
+using NinePSharp.Messages;
+using Reqnroll;
+using Xunit;
+
+namespace NinePSharp.Fog.Wasm.Tests.Steps;
+
+[Binding]
+public sealed class ReapSteps(WasmDriver driver)
+{
+    private static readonly TimeSpan Bound = WasmDriver.Bound;
+    private long child;
+    private Waitmsg? waited;
+
+    [When("the parent starts a spinning child and reaps it")]
+    public async Task WhenSpinningChildIsReaped()
+    {
+        await StartSpinningChildAsync();
+        await driver.Init.Kernel.Processes[child].ReapAsync("kill");
+        waited = await driver.Init.WaitAsync().WaitAsync(Bound);
+    }
+
+    [When("the parent posts kill to the spinning child and waits")]
+    public async Task WhenKillNote()
+    {
+        await StartSpinningChildAsync();
+        int note = await driver.Init.OpenAsync($"/proc/{child}/note", NinePConstants.OWRITE);
+        await driver.Init.WriteAsync(note, "kill"u8.ToArray());
+        await driver.Init.CloseAsync(note);
+        waited = await driver.Init.WaitAsync().WaitAsync(Bound);
+    }
+
+    [Then(@"^the reap wait message for it is ""(.*)""$")]
+    public void ThenReapWait(string message)
+        => Assert.Equal(message.Replace("<pid>", child.ToString(System.Globalization.CultureInfo.InvariantCulture), StringComparison.Ordinal), waited!.Message);
+
+    [Then("the reaped child has no proc entry")]
+    public async Task ThenNoProcEntry()
+        => await Assert.ThrowsAsync<SyscallException>(async () => await driver.Init.StatAsync($"/proc/{child}"));
+
+    private async Task StartSpinningChildAsync()
+    {
+        var (output, fromOutput) = await driver.Init.PipeAsync();
+        child = driver.Init.Fork(RforkFlags.Fdg, async process =>
+        {
+            await process.DupAsync(output, 1);
+            await process.CloseAsync(fromOutput);
+            await process.CloseAsync(output);
+            await process.ExecAsync("/bin/report", ["report"]);
+        });
+        await driver.Init.CloseAsync(output);
+        await driver.Init.ReadAsync(fromOutput, 5).AsTask().WaitAsync(Bound);
+        await driver.Init.CloseAsync(fromOutput);
+    }
+}

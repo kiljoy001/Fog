@@ -36,16 +36,30 @@ internal static class WasmHelper
             RedirectStandardError = true,
         }) ?? throw new SyscallException(Errors.BadExec);
         CloseNative(pair[1]);
+        process.SetReaper(async _ =>
+        {
+            try
+            {
+                helper.Kill(entireProcessTree: true);
+            }
+            catch (InvalidOperationException)
+            {
+            }
+
+            await Task.CompletedTask;
+        });
 
         string error = await helper.StandardError.ReadToEndAsync();
         await helper.WaitForExitAsync();
+        parent.Dispose();
+        await stream.DisposeAsync();
         await serving.WaitAsync(TimeSpan.FromSeconds(5));
         if (helper.ExitCode == 134 && error.StartsWith("wasm-trap: ", StringComparison.Ordinal))
         {
             return error.TrimEnd();
         }
 
-        return helper.ExitCode == 0 ? string.Empty : $"wasm-exit {helper.ExitCode}";
+        return process.IsReaped() ? "kill" : helper.ExitCode == 0 ? string.Empty : $"wasm-exit {helper.ExitCode}";
     }
 
     private static async Task<IReadOnlyList<string>> EnvironmentAsync(KernelProcess process)

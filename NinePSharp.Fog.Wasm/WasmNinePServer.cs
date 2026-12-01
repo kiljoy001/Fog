@@ -86,6 +86,11 @@ internal sealed class WasmNinePServer(Process process, byte[] spec, string token
     private async Task<IMessage> DispatchAsync(byte[] frame)
     {
         var tag = (ushort)BinaryPrimitives.ReadUInt16LittleEndian(frame.AsSpan(5));
+        if (process.IsReaped())
+        {
+            return new Rerror(tag, "kill");
+        }
+
         try
         {
             return (MessageTypes)frame[4] switch
