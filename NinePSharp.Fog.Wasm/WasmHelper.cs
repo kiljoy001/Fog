@@ -16,6 +16,26 @@ namespace NinePSharp.Fog.Wasm;
 // it. The helper has no host path to the module or the guest's files.
 internal static class WasmHelper
 {
+    private static readonly System.Collections.Concurrent.ConcurrentDictionary<int, System.Diagnostics.Process> Running = new();
+
+    // Test teardown: a scenario that fails before its wait must not leave its helper behind.
+    public static void KillAll()
+    {
+        foreach (System.Diagnostics.Process helper in Running.Values)
+        {
+            try
+            {
+                helper.Kill(entireProcessTree: true);
+                helper.WaitForExit(1000);
+            }
+            catch (InvalidOperationException)
+            {
+            }
+        }
+
+        Running.Clear();
+    }
+
     public static async Task<string> RunAsync(KernelProcess process, byte[] image, IReadOnlyList<string> argv, string helperPath, WasmLimits? limits = null)
     {
         string token = Convert.ToHexString(RandomNumberGenerator.GetBytes(16));
@@ -48,6 +68,7 @@ internal static class WasmHelper
         }) ?? throw new SyscallException(Errors.BadExec);
         CloseNative(pair[1]);
         CloseNative(parentPipe[0]);
+        Running[helper.Id] = helper;
         process.SetReaper(async _ =>
         {
             try
@@ -77,6 +98,7 @@ internal static class WasmHelper
 
         string error = await errorTask;
         await exited;
+        Running.TryRemove(helper.Id, out _);
         CloseNative(parentPipe[1]);
         stop.Cancel();
         parent.Dispose();
