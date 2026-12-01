@@ -28,7 +28,8 @@ internal static class WasmHelper
         using var parent = new Socket(parentHandle);
         await using var stream = new NetworkStream(parent, ownsSocket: false);
         var server = new WasmNinePServer(process, spec, token);
-        Task serving = server.ServeAsync(stream, CancellationToken.None);
+        using var stop = new CancellationTokenSource();
+        Task serving = server.ServeAsync(stream, stop.Token);
 
         using var helper = System.Diagnostics.Process.Start(new ProcessStartInfo("dotnet", [helperPath, "--fd", pair[1].ToString(System.Globalization.CultureInfo.InvariantCulture), "--token", token])
         {
@@ -55,6 +56,7 @@ internal static class WasmHelper
 
         string error = await helper.StandardError.ReadToEndAsync();
         await helper.WaitForExitAsync();
+        stop.Cancel();
         parent.Dispose();
         await stream.DisposeAsync();
         await serving.WaitAsync(TimeSpan.FromSeconds(5));
