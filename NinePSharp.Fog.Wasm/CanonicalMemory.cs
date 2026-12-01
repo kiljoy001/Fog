@@ -40,6 +40,38 @@ internal sealed class CanonicalMemory(UnmanagedMemory memory)
         return CanonicalAbi.LiftList(Read(pointer, length));
     }
 
+    // list<string>: an array of (pointer, length) pairs. This is the shape of the WASI
+    // environment and argument lists.
+    public (int Pointer, int Length) LowerStringList(IReadOnlyList<string> values, Realloc realloc)
+    {
+        int pointer = Allocate(realloc, values.Count * 8, 4);
+        Span<byte> elements = new byte[values.Count * 8];
+        for (int i = 0; i < values.Count; i++)
+        {
+            int text = LowerString(values[i], realloc);
+            BinaryPrimitives.WriteInt32LittleEndian(elements[(i * 8)..], text);
+            BinaryPrimitives.WriteInt32LittleEndian(elements[((i * 8) + 4)..], Encoding.UTF8.GetByteCount(values[i]));
+        }
+
+        Write(pointer, elements);
+        return (pointer, values.Count);
+    }
+
+    public string[] LiftStringList(int pointer, int length)
+    {
+        Check(pointer, length * 8);
+        ReadOnlySpan<byte> elements = Read(pointer, length * 8);
+        var values = new string[length];
+        for (int i = 0; i < length; i++)
+        {
+            int text = BinaryPrimitives.ReadInt32LittleEndian(elements[(i * 8)..]);
+            int textLength = BinaryPrimitives.ReadInt32LittleEndian(elements[((i * 8) + 4)..]);
+            values[i] = LiftString(text, textLength);
+        }
+
+        return values;
+    }
+
     // record { number: i32, text: string, bytes: list<u8> } in the fixture layout.
     public int LowerRecord(CanonicalRecord value, Realloc realloc)
     {

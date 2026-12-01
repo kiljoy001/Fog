@@ -42,6 +42,24 @@ public sealed class CanonicalMemoryTests
     }
 
     [Fact]
+    public void AListOfStringsLowersThroughGuestMemory()
+    {
+        using var memory = new UnmanagedMemory(1, 1);
+        var canonical = new CanonicalMemory(memory);
+        int bump = 3072;
+
+        (int Pointer, int Length) list = canonical.LowerStringList(["a", "bc"], (_, _, _, size) =>
+        {
+            int at = bump;
+            bump += size;
+            return at;
+        });
+
+        Assert.Equal(2, list.Length);
+        Assert.Equal(new[] { "a", "bc" }, canonical.LiftStringList(list.Pointer, list.Length));
+    }
+
+    [Fact]
     public void ARecordLowersItsScalarStringAndListAndLiftsBack()
     {
         using var memory = new UnmanagedMemory(1, 1);
