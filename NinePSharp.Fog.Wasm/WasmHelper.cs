@@ -23,7 +23,10 @@ internal static class WasmHelper
         await directories.FindPreopensAsync();
         byte[] spec = Spec(image, argv, await EnvironmentAsync(process), directories.Preopens);
         int[] pair = SocketPair();
+        int[] parentPipe = ParentPipe();
         ClearCloseOnExec(pair[1]);
+        ClearCloseOnExec(parentPipe[0]);
+        Fcntl(parentPipe[1], 2, Fcntl(parentPipe[1], 1, 0) | 1);
         using var parentHandle = new SafeSocketHandle((IntPtr)pair[0], ownsHandle: true);
         using var parent = new Socket(parentHandle);
         await using var stream = new NetworkStream(parent, ownsSocket: false);
@@ -31,12 +34,20 @@ internal static class WasmHelper
         using var stop = new CancellationTokenSource();
         Task serving = server.ServeAsync(stream, stop.Token);
 
-        using var helper = System.Diagnostics.Process.Start(new ProcessStartInfo("dotnet", [helperPath, "--fd", pair[1].ToString(System.Globalization.CultureInfo.InvariantCulture), "--token", token])
+        string[] helperArgs =
+        [
+            helperPath, "--fd", pair[1].ToString(System.Globalization.CultureInfo.InvariantCulture),
+            "--token", token,
+            "--parent-fd", parentPipe[0].ToString(System.Globalization.CultureInfo.InvariantCulture),
+            "--parent", Environment.ProcessId.ToString(System.Globalization.CultureInfo.InvariantCulture),
+        ];
+        using var helper = System.Diagnostics.Process.Start(new ProcessStartInfo("dotnet", helperArgs)
         {
             UseShellExecute = false,
             RedirectStandardError = true,
         }) ?? throw new SyscallException(Errors.BadExec);
         CloseNative(pair[1]);
+        CloseNative(parentPipe[0]);
         process.SetReaper(async _ =>
         {
             try
@@ -66,6 +77,7 @@ internal static class WasmHelper
 
         string error = await errorTask;
         await exited;
+        CloseNative(parentPipe[1]);
         stop.Cancel();
         parent.Dispose();
         await stream.DisposeAsync();
@@ -137,7 +149,21 @@ internal static class WasmHelper
         return pair;
     }
 
+    private static int[] ParentPipe()
+    {
+        int[] pair = new int[2];
+        if (PipeNative(pair) != 0)
+        {
+            throw new SyscallException("pipe");
+        }
+
+        return pair;
+    }
+
     private static void ClearCloseOnExec(int fd) => Fcntl(fd, 2, Fcntl(fd, 1, 0) & ~1);
+
+    [DllImport("libc", EntryPoint = "pipe", SetLastError = true)]
+    private static extern int PipeNative(int[] pair);
 
     [DllImport("libc", EntryPoint = "socketpair", SetLastError = true)]
     private static extern int SocketPairNative(int domain, int type, int protocol, int[] pair);
