@@ -55,6 +55,26 @@ internal static class CanonicalAbi
     public static byte[] LiftList(ReadOnlySpan<byte> bytes)
         => bytes.Length <= MaxListBytes ? bytes.ToArray() : throw new FormatException("list too long");
 
+    // result<_, stream-error>: a one-byte discriminant and a one-byte stream-error enum.
+    public static byte[] LowerStreamResult(bool ok, byte error)
+        => ok ? [0, 0] : error is 0 or 1 ? [1, error] : throw new FormatException("bad stream-error");
+
+    public static (bool Ok, byte Error) LiftStreamResult(ReadOnlySpan<byte> bytes)
+    {
+        if (bytes.Length != 2)
+        {
+            throw new FormatException("stream result needs two bytes");
+        }
+
+        return bytes[0] switch
+        {
+            0 when bytes[1] == 0 => (true, 0),
+            0 => throw new FormatException("ok stream result carries an error"),
+            1 when bytes[1] is 0 or 1 => (false, bytes[1]),
+            _ => throw new FormatException("bad stream result discriminant"),
+        };
+    }
+
     // result<_, u32> as the canonical ABI lays it out: a little-endian discriminant followed by
     // the error payload; an ok result leaves the payload zero.
     public static byte[] LowerResult(bool ok, uint code)

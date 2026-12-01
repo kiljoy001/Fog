@@ -43,6 +43,17 @@ public sealed class CanonicalAbiTests
     }
 
     [Fact]
+    public void AStreamResultUsesItsCanonicalByteDiscriminant()
+    {
+        Assert.Equal(new byte[] { 0, 0 }, CanonicalAbi.LowerStreamResult(true, 0));
+        Assert.Equal(new byte[] { 1, 1 }, CanonicalAbi.LowerStreamResult(false, 1));
+        Assert.Equal((true, (byte)0), CanonicalAbi.LiftStreamResult([0, 0]));
+        Assert.Equal((false, (byte)1), CanonicalAbi.LiftStreamResult([1, 1]));
+        Assert.Throws<FormatException>(() => CanonicalAbi.LiftStreamResult([2, 0]));
+        Assert.Throws<FormatException>(() => CanonicalAbi.LiftStreamResult([1, 2]));
+    }
+
+    [Fact]
     public void AStringAtTheMaximumLengthIsRefusedAboveIt()
     {
         string maximum = new('a', CanonicalAbi.MaxStringBytes);
