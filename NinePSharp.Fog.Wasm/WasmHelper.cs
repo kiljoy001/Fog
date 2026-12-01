@@ -46,7 +46,11 @@ internal static class WasmHelper
             {
             }
 
-            await Task.CompletedTask;
+            Task exited = helper.WaitForExitAsync();
+            if (await Task.WhenAny(exited, Task.Delay(TimeSpan.FromSeconds(2))) != exited)
+            {
+                throw new TimeoutException("the guest helper did not exit within the reap bound");
+            }
         });
 
         string error = await helper.StandardError.ReadToEndAsync();

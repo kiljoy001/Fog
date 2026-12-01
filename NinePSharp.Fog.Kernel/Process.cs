@@ -872,8 +872,21 @@ public sealed partial class Process
 
     public bool IsReaped() => reapNote is not null;
 
-    // The helper registers how to stop its OS process; REAP marks the virtual process and asks it.
-    public void SetReaper(Func<string, Task> helper) => reaper = helper;
+    // The helper registers how to stop its OS process; a REAP that arrived first runs it now.
+    public void SetReaper(Func<string, Task> helper)
+    {
+        string? note;
+        lock (debug)
+        {
+            reaper = helper;
+            note = reapNote;
+        }
+
+        if (note is not null)
+        {
+            _ = helper(note);
+        }
+    }
 
     public async Task ReapAsync(string note)
     {
