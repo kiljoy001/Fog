@@ -1,0 +1,79 @@
+using System.Net.Sockets;
+using System.Runtime.InteropServices;
+using NinePSharp.Client;
+using NinePSharp.Constants;
+using NinePSharp.Fog.Kernel;
+using NinePSharp.Fog.Wasm;
+using Xunit;
+
+namespace NinePSharp.Fog.Wasm.Tests;
+
+public sealed class WasmNinePServerTests
+{
+    [Fact]
+    public async Task ARequestAfterReapIsFenced()
+    {
+        Process init = await FogKernel.InMemory(new Dictionary<string, ProgramMain>()).BootAsync();
+        int fd = await init.CreateAsync("/tmp/f", NinePConstants.ORDWR, 0b110_110_110);
+        await init.CloseAsync(fd);
+        (NinePClient client, Task serving) = await ConnectAsync(init, "one");
+        uint root = client.GetNextFid();
+        await client.AttachAsync(root, NinePConstants.NoFid, "none", "one");
+        uint file = client.GetNextFid();
+        await client.WalkAsync(root, file, ["tmp", "f"]);
+        await client.OpenAsync(file, NinePConstants.ORDWR);
+
+        await init.ReapAsync("kill");
+
+        await Assert.ThrowsAsync<NinePException>(async () => await client.WriteAsync(file, 0, "x"u8.ToArray()));
+        client.Dispose();
+        await serving.WaitAsync(TimeSpan.FromSeconds(1));
+    }
+
+    [Fact]
+    public async Task ANewGenerationDoesNotSeeAnOldFid()
+    {
+        Process init = await FogKernel.InMemory(new Dictionary<string, ProgramMain>()).BootAsync();
+        (NinePClient first, Task serving) = await ConnectAsync(init, "one");
+        uint root = first.GetNextFid();
+        await first.AttachAsync(root, NinePConstants.NoFid, "none", "one");
+        await init.ReapAsync("kill");
+        first.Dispose();
+        await serving.WaitAsync(TimeSpan.FromSeconds(1));
+        Process nextInit = await FogKernel.InMemory(new Dictionary<string, ProgramMain>()).BootAsync();
+        (NinePClient second, Task next) = await ConnectAsync(nextInit, "two");
+        uint secondRoot = second.GetNextFid();
+        await second.AttachAsync(secondRoot, NinePConstants.NoFid, "none", "two");
+
+        await Assert.ThrowsAsync<NinePException>(async () => await second.ClunkAsync(100));
+        second.Dispose();
+        await next.WaitAsync(TimeSpan.FromSeconds(1));
+    }
+
+    private static async Task<(NinePClient Client, Task Serving)> ConnectAsync(Process init, string token)
+    {
+        int[] pair = Pair();
+        var handle = new SafeSocketHandle((IntPtr)pair[0], ownsHandle: true);
+        var parent = new Socket(handle);
+        var stream = new NetworkStream(parent, ownsSocket: false);
+        var server = new WasmNinePServer(init, [], token);
+        Task serving = server.ServeAsync(stream, CancellationToken.None);
+        var client = new NinePClient(new NetworkStream(new Socket(new SafeSocketHandle((IntPtr)pair[1], ownsHandle: true)), ownsSocket: true));
+        await client.VersionAsync(8192, NinePConstants.VersionString9p);
+        return (client, serving);
+    }
+
+    private static int[] Pair()
+    {
+        int[] pair = new int[2];
+        if (SocketPair(1, 1, 0, pair) != 0)
+        {
+            throw new InvalidOperationException("socketpair");
+        }
+
+        return pair;
+    }
+
+    [DllImport("libc", EntryPoint = "socketpair", SetLastError = true)]
+    private static extern int SocketPair(int domain, int type, int protocol, int[] pair);
+}

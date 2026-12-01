@@ -48,6 +48,9 @@ internal sealed class WasmNinePServer(Process process, byte[] spec, string token
         }
     }
 
+    // The fuzz target feeds raw frames through the same parser and dispatch; every failure is a bug.
+    public Task<IMessage> DispatchForFuzz(byte[] frame) => DispatchAsync(frame);
+
     private static T Wait<T>(ValueTask<T> call) => call.AsTask().GetAwaiter().GetResult();
 
     private static async Task<byte[]?> ReadFrameAsync(Stream stream, CancellationToken cancellationToken)
@@ -255,11 +258,12 @@ internal sealed class WasmNinePServer(Process process, byte[] spec, string token
 
     private async Task<IMessage> ClunkAsync(Tclunk request)
     {
-        if (fids.Remove(request.Fid, out Fid? fid))
+        if (!fids.Remove(request.Fid, out Fid? fid))
         {
-            await CloseAsync(fid);
+            return new Rerror(request.Tag, "bad fid");
         }
 
+        await CloseAsync(fid);
         return new Rclunk(request.Tag);
     }
 
