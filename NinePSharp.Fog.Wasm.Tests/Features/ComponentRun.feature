@@ -57,6 +57,30 @@ Feature: A component's core module is linked and its run entry is lifted
     When a child with a pipe as descriptor 1 execs "/bin/app"
     Then the pipe holds "R"
 
+  @WASM_COMPONENT_010
+  Scenario: An oversized random request is refused and the helper survives
+    Given a kernel that runs WASM applications in a helper
+    And "/bin/app" holds the component "component-random-oversize"
+    When a child with a pipe as descriptor 1 execs "/bin/app"
+    Then the pipe holds "x"
+    And the parent's wait message for it is empty
+
+  @WASM_COMPONENT_011
+  Scenario: A component sees an empty preopens list
+    Given a kernel that runs WASM applications in a helper
+    And "/bin/app" holds the component "component-preopens"
+    When a child with a pipe as descriptor 1 execs "/bin/app"
+    Then the pipe holds "P"
+    And the parent's wait message for it is empty
+
+  @WASM_COMPONENT_012
+  Scenario: A component writes to stderr through the helper
+    Given a kernel that runs WASM applications in a helper
+    And "/bin/app" holds the component "component-stderr"
+    When a child with pipes as descriptors 1 and 2 execs "/bin/app"
+    Then the component's wait message is empty
+    And the stderr pipe holds "err"
+
   @WASM_COMPONENT_003
   Scenario: A component links two core modules with separate memories
     Given "/bin/app" holds the linked component "component-link-a" and "component-link-b"
