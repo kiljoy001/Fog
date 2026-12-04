@@ -114,6 +114,29 @@ allocator, tree, superblocks and writer are unchanged. `GefsServer.Create/Open` 
 `FileBlockDevice` and wrap it in that adapter. A browser host supplies the same interface
 over OPFS, IndexedDB or another host store; gefs and the kernel never learn which.
 
+### Preferred application persistence: libtab in a regular file
+
+Applications persist structured state as libtab records in an ordinary file inside the
+kernel store. They create the file, write canonical `.tab` text and sync it with the plain
+Plan 9 file interface through the namespace; the host persists only the file's bytes.
+`IBlockDevice` and its host implementations are the only host-shaped layer. The application
+format stays `.tab` text on every host.
+
+Two shapes are rejected:
+
+- exposing a host storage API (OPFS, IndexedDB or an OS file API) to applications;
+- serving each host storage API as its own 9P server. That is heavier than the problem: a
+  fid/session server per backend exists only to deliver file bytes that libtab already writes
+  through the ordinary namespace.
+
+`IDurableStore` is not an application storage API; it is the descriptor-level durability seam
+that `GefsFs.SyncAsync` uses, and `Process.SyncAsync` reaches it through `IDurableStore`.
+`FileBlockDevice` and `IBlockDevice` are below the store and are not exposed to applications.
+No other storage surface in this tree invites an application to call a host backend directly.
+The kernel-level regression test in `NinePSharp.Fog.Gefs.Tests/LibtabRecordTests.cs` writes a
+libtab-shaped record through `/resume.rec`, syncs the descriptor, reboots over the same
+`FileBlockDevice`/Gefs file, and reads the bytes back identically.
+
 ### What a new host must supply
 
 - Fixed-size blocks numbered `0 .. Blocks - 1`, with `BlockSize` fixed for the store's life.
