@@ -205,7 +205,7 @@ public sealed class FogKernel
         VProcess first = Table.CreateInitial(new NamespaceNavigator(new MountTable(), Files).Attach(RootDevice.Root));
         MountTable mounts = first.ProcessGroup.MountTable;
         mounts.Mount(store, RootDevice.MountPoint("root"));
-        mounts.Mount(store, RootDevice.Root, MountFlags.After);
+        mounts.Mount(store, RootDevice.Root, MountFlags.After | MountFlags.Create);
         RamFs environment = NewEnvironment();
         mounts.Mount(ConsDevice.Root, RootDevice.MountPoint("dev"));
         mounts.Mount(DupDevice.Root, RootDevice.MountPoint("fd"));
