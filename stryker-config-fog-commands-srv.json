@@ -1,0 +1,21 @@
+{
+  "stryker-config": {
+    "project": "NinePSharp.Fog.Commands.csproj",
+    "test-projects": [
+      "NinePSharp.Fog.Rc.Tests.csproj"
+    ],
+    "mutate": [
+      "**/SrvCommand.cs"
+    ],
+    "mutation-level": "Standard",
+    "additional-timeout": 300000,
+    "thresholds": {
+      "high": 100,
+      "low": 100,
+      "break": 100
+    },
+    "concurrency": 4,
+    "coverage-analysis": "perTestInIsolation",
+    "disable-mix-mutants": true
+  }
+}
