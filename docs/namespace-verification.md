@@ -33,8 +33,14 @@ with a loopback test in `NinePSharp.Fog.Rc.Tests/SrvTests.cs`).  The test suite 
 (`tcp!127.0.0.1!15564` in the VM harness), reads and creates through the mounted tree, and runs
 concurrent mounts and creates.  `NinePSharp.Fog.Coyote.Tests/SrvInterleavingTests.cs` explores
 concurrent `srv` mounts under Coyote with data-race checking.  This is 9front's mechanism for
-mounting a raw 9P server.  Walking `/n/{name}` still does not resolve and import a host by itself,
-and namespace import through `rimport` (`rconnect` + remote `exportfs`) is a separate command.
+mounting a raw 9P server.
 
-Not yet done: `/n/{name}` resolution on walk, `rimport`, installation by writing `/bin/{app}`, each
+`rimport(1)` (`NinePSharp.Fog.Commands/Rimport.cs`) follows 9front's `rimport`: it dials rcpu,
+authenticates through factotum, negotiates TLS-PSK, sends `exec exportfs -r <tree>`, and mounts the
+resulting conversation.  Fog has no devtls, so `Process.MountStreamAsync` mounts the C# TLS stream
+through `StreamPeer`/`StreamLease`, and a holder process keeps the conversation's descriptor open
+after `rimport` exits.  The test mounts `dev9p.rentonsoftworks.coin:/lib/ndb` and reads `common`
+when `FOG_RIMPORT_PASS` is set.  Posting the mount in `/srv` with `-s` is not implemented yet.
+
+Not yet done: `/n/{name}` resolution on walk, `rimport -s`, installation by writing `/bin/{app}`, each
 application's own namespace, and resource-side (grain) authorization checks.
