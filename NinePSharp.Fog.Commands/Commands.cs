@@ -46,6 +46,8 @@ public static class Commands
         ["date"] = Date.MainAsync,
         ["seq"] = Seq.MainAsync,
         ["sort"] = Sort.MainAsync,
+        ["srv"] = SrvCommand.MainAsync,
+        ["9fs"] = SrvCommand.MainAsync,
         ["sleep"] = Sleep.MainAsync,
         ["tee"] = Tee.MainAsync,
         ["test"] = Test.MainAsync,
