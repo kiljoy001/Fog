@@ -42,6 +42,7 @@ public static class Commands
         ["pwd"] = Pwd.MainAsync,
         ["read"] = Read.MainAsync,
         ["rm"] = Rm.MainAsync,
+        ["rimport"] = Rimport.MainAsync,
         ["sed"] = Sed.MainAsync,
         ["date"] = Date.MainAsync,
         ["seq"] = Seq.MainAsync,
