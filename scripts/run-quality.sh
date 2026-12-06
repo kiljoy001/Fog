@@ -106,6 +106,7 @@ scope() {
     fog-commands-net) mutate NinePSharp.Fog.Rc.Tests stryker-config-fog-commands-net.json stryker-fog-commands-net ;;
     fog-commands-srv) mutate NinePSharp.Fog.Rc.Tests stryker-config-fog-commands-srv.json stryker-fog-commands-srv ;;
     fog-commands-rimport) mutate NinePSharp.Fog.Rc.Tests stryker-config-fog-commands-rimport.json stryker-fog-commands-rimport ;;
+    fog-commands-aan) mutate NinePSharp.Fog.Rc.Tests stryker-config-fog-commands-aan.json stryker-fog-commands-aan ;;
     fog-kernel) mutate NinePSharp.Fog.Kernel.Tests stryker-config-fog-kernel.json stryker-fog-kernel ;;
     fog-thread) mutate NinePSharp.Fog.Thread.Tests stryker-config-fog-thread.json stryker-fog-thread ;;
     fog-wasm) mutate NinePSharp.Fog.Wasm.Tests stryker-config-fog-wasm.json stryker-fog-wasm ;;
