@@ -36,7 +36,7 @@ public sealed partial class Process
         Text = text;
         User = user;
         Started = kernel.Clock.GetTimestamp();
-        devices = new ProcessDevices(this, kernel.Files, kernel.Pipes, kernel.Slash, kernel.Mounts, kernel.Procs, kernel.Ip, kernel.Srv, kernel.Cap);
+        devices = new ProcessDevices(this, kernel.Files, kernel.Pipes, kernel.Slash, kernel.Mounts, kernel.Streams, kernel.Procs, kernel.Ip, kernel.Srv, kernel.Cap);
         (plane, calls) = Bind();
 
         // pidalloc: a process given no note group has one numbered by its own pid.
@@ -788,6 +788,18 @@ public sealed partial class Process
 
     // kill: the note that ends a process of this group, as kill(2) posts one.
     public void Kill() => PostNote("kill");
+
+    // A stream as a descriptor, for srv to post in /srv and mount to mount, as tlsclient leaves
+    // its TLS conversation on fd 0.  The descriptor closes the stream when its last channel does.
+    public int InstallStream(Stream stream)
+    {
+        ResourceOpenHandle handle = kernel.Streams.Install(stream);
+        ResourceOperationContext context = kernel.Context(Pid, User);
+        return process.Descriptors.Install(
+            handle,
+            () => kernel.Streams.ClunkAsync(handle, context, CancellationToken.None),
+            closeOnExec: false);
+    }
 
     public async Task ExecAsync(string path, IReadOnlyList<string> argv)
     {

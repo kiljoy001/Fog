@@ -2,7 +2,7 @@ using NinePSharp.Namespaces;
 
 namespace NinePSharp.Fog.Kernel;
 
-internal sealed class ProcessDevices(Process caller, IResourceDataOperations files, PipeDevice pipes, RootDevice slash, MountDevice mounts, ProcDevice procs, IpDevice ip, SrvDevice srv, CapDevice cap)
+internal sealed class ProcessDevices(Process caller, IResourceDataOperations files, PipeDevice pipes, RootDevice slash, MountDevice mounts, StreamDevice streams, ProcDevice procs, IpDevice ip, SrvDevice srv, CapDevice cap)
     : IResourceDataOperations, IResourceOpenStatOperations, IResourceWStatOperations
 {
     // Each kernel device by its provider, found the first time one is asked for, when the process's
@@ -14,6 +14,7 @@ internal sealed class ProcessDevices(Process caller, IResourceDataOperations fil
             [PipeDevice.Provider] = pipes,
             [RootDevice.Provider] = slash,
             [MountDevice.Provider] = mounts,
+            [StreamDevice.Provider] = streams,
             [ProcDevice.Provider] = procs,
             [IpDevice.Provider] = ip,
             [SrvDevice.Provider] = srv,

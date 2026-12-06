@@ -44,6 +44,7 @@ public sealed class RimportTests : IAsyncLifetime
         await WriteAsync("/root/rc/lib/rcmain", RcProgram.Rcmain);
         await MkdirAsync($"/root/usr/{User}");
         await MkdirAsync("/tmp/coin");
+        await MkdirAsync("/tmp/coin2");
     }
 
     public Task DisposeAsync()
@@ -73,7 +74,7 @@ public sealed class RimportTests : IAsyncLifetime
             RforkFlags.Proc | RforkFlags.Fdg,
             child => child.ExecAsync(
                 "/bin/rimport",
-                ["rimport", "-u", User, "-k", "dom=rentonsoftworks.coin", Target, Tree, "/tmp/coin"]));
+                ["rimport", "-s", "coin", "-u", User, "-k", "dom=rentonsoftworks.coin", Target, Tree, "/tmp/coin"]));
         Assert.Equal(string.Empty, (await init.WaitAsync().WaitAsync(TimeSpan.FromSeconds(60))).Message);
 
         await init.StatAsync("/tmp/coin");
@@ -81,6 +82,13 @@ public sealed class RimportTests : IAsyncLifetime
         ReadOnlyMemory<byte> read = await init.ReadAsync(fd, 65536);
         await init.CloseAsync(fd);
         Assert.Contains("tcp=9fs", Encoding.UTF8.GetString(read.Span));
+        await init.StatAsync("/srv/coin");
+        int posted = await init.OpenAsync("/srv/coin", NinePConstants.ORDWR);
+        await init.MountAsync(posted, -1, "/tmp/coin2", NinePSharp.Namespaces.MountFlags.Replace, string.Empty);
+        int again = await init.OpenAsync("/tmp/coin2/common", NinePConstants.OREAD);
+        ReadOnlyMemory<byte> reread = await init.ReadAsync(again, 65536);
+        await init.CloseAsync(again);
+        Assert.Contains("tcp=9fs", Encoding.UTF8.GetString(reread.Span));
     }
 
     private async Task MkdirAsync(string path)
