@@ -1,3 +1,5 @@
+using System.Net;
+using System.Net.Sockets;
 using System.Text;
 using NinePSharp.Constants;
 using NinePSharp.Fog.Commands;
@@ -76,11 +78,178 @@ public sealed class AanTests : IAsyncLifetime
         Assert.Equal("back\n", Encoding.UTF8.GetString((await init.ReadAsync(clientOutRead, 64)).Span));
     }
 
+    [Fact(Timeout = 60000)]
+    public async Task AReconnectResendsWithoutDuplicating()
+    {
+        (int ctl, string dir) = await Net.AnnounceAsync(init, "tcp!127.0.0.1!0");
+        string local = await ReadFileAsync(init, $"{dir}/local");
+        int port = int.Parse(local[(local.LastIndexOf('!') + 1)..].Trim(), System.Globalization.CultureInfo.InvariantCulture);
+        await using var proxy = new Proxy(port);
+
+        (int serverInRead, int serverInWrite) = await init.PipeAsync();
+        (int serverOutRead, int serverOutWrite) = await init.PipeAsync();
+        (int clientInRead, int clientInWrite) = await init.PipeAsync();
+        (int clientOutRead, int clientOutWrite) = await init.PipeAsync();
+
+        init.Fork(
+            RforkFlags.Proc | RforkFlags.Fdg,
+            async child =>
+            {
+                await child.DupAsync(serverInRead, 0);
+                await child.DupAsync(serverOutWrite, 1);
+                await child.CloseAsync(serverInRead);
+                await child.CloseAsync(serverOutWrite);
+                await child.ExecAsync("/bin/aan", ["aan", dir]);
+            });
+
+        init.Fork(
+            RforkFlags.Proc | RforkFlags.Fdg,
+            async child =>
+            {
+                await child.DupAsync(clientInRead, 0);
+                await child.DupAsync(clientOutWrite, 1);
+                await child.CloseAsync(clientInRead);
+                await child.CloseAsync(clientOutWrite);
+                await child.ExecAsync("/bin/aan", ["aan", "-c", $"tcp!127.0.0.1!{proxy.Port}"]);
+            });
+
+        await init.CloseAsync(ctl);
+        await init.WriteAsync(clientInWrite, "one\n"u8.ToArray());
+        Assert.Equal("one\n", await ReadExactAsync(init, serverOutRead, 4));
+
+        proxy.Drop();
+        await Task.Delay(300);
+        await init.WriteAsync(clientInWrite, "two\n"u8.ToArray());
+        Assert.Equal("two\n", await ReadExactAsync(init, serverOutRead, 4));
+
+        await init.WriteAsync(serverInWrite, "back\n"u8.ToArray());
+        Assert.Equal("back\n", await ReadExactAsync(init, clientOutRead, 5));
+    }
+
+    private static async Task<string> ReadExactAsync(Process process, int fd, int count)
+    {
+        var data = new List<byte>();
+        while (data.Count < count)
+        {
+            ReadOnlyMemory<byte> read = await process.ReadAsync(fd, count - data.Count);
+            if (read.IsEmpty)
+            {
+                throw new IOException("short read");
+            }
+
+            data.AddRange(read.ToArray());
+        }
+
+        return Encoding.UTF8.GetString([.. data]);
+    }
+
     private static async Task<string> ReadFileAsync(Process process, string path)
     {
         int fd = await process.OpenAsync(path, NinePConstants.OREAD);
         ReadOnlyMemory<byte> read = await process.ReadAsync(fd, 256);
         await process.CloseAsync(fd);
         return Encoding.UTF8.GetString(read.Span);
+    }
+
+    // A loopback proxy whose current call can be dropped while its listener stays, so the
+    // client reconnects to the same address.
+    private sealed class Proxy : IAsyncDisposable
+    {
+        private readonly TcpListener listener = new(IPAddress.Loopback, 0);
+        private readonly TcpClient?[] active = new TcpClient?[2];
+        private readonly CancellationTokenSource stop = new();
+        private readonly Task accepting;
+        private readonly int target;
+
+        public Proxy(int target)
+        {
+            this.target = target;
+            listener.Start();
+            accepting = AcceptAsync();
+        }
+
+        public int Port => ((IPEndPoint)listener.LocalEndpoint).Port;
+
+        public void Drop()
+        {
+            lock (active)
+            {
+                foreach (TcpClient? client in active)
+                {
+                    client?.Dispose();
+                }
+
+                Array.Clear(active);
+            }
+        }
+
+        public async ValueTask DisposeAsync()
+        {
+            await stop.CancelAsync();
+            listener.Stop();
+            Drop();
+            try
+            {
+                await accepting;
+            }
+            catch (OperationCanceledException)
+            {
+            }
+        }
+
+        private async Task AcceptAsync()
+        {
+            while (!stop.IsCancellationRequested)
+            {
+                TcpClient downstream;
+                try
+                {
+                    downstream = await listener.AcceptTcpClientAsync(stop.Token);
+                }
+                catch (OperationCanceledException)
+                {
+                    return;
+                }
+
+                var upstream = new TcpClient();
+                try
+                {
+                    await upstream.ConnectAsync(IPAddress.Loopback, target, stop.Token);
+                }
+                catch (SocketException)
+                {
+                    downstream.Dispose();
+                    upstream.Dispose();
+                    continue;
+                }
+
+                lock (active)
+                {
+                    active[0] = downstream;
+                    active[1] = upstream;
+                }
+
+                _ = PumpAsync(downstream, upstream, stop.Token);
+            }
+        }
+
+        private async Task PumpAsync(TcpClient downstream, TcpClient upstream, CancellationToken cancellationToken)
+        {
+            using (downstream)
+            using (upstream)
+            {
+                NetworkStream a = downstream.GetStream();
+                NetworkStream b = upstream.GetStream();
+                try
+                {
+                    await Task.WhenAny(
+                        a.CopyToAsync(b, cancellationToken),
+                        b.CopyToAsync(a, cancellationToken));
+                }
+                catch (Exception error) when (error is IOException or OperationCanceledException)
+                {
+                }
+            }
+        }
     }
 }

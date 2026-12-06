@@ -119,6 +119,12 @@ public static class Aan
                 }
 
                 Task<bool> reads = unsent.Reader.WaitToReadAsync().AsTask();
+                Task delay = Task.Delay(1000);
+                if (await Task.WhenAny(reads, delay) == delay)
+                {
+                    continue;
+                }
+
                 if (!await reads)
                 {
                     break;
