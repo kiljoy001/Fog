@@ -40,7 +40,9 @@ authenticates through factotum, negotiates TLS-PSK, sends `exec exportfs -r <tre
 resulting conversation.  Fog has no devtls, so `Process.MountStreamAsync` mounts the C# TLS stream
 through `StreamPeer`/`StreamLease`, and a holder process keeps the conversation's descriptor open
 after `rimport` exits.  The test mounts `dev9p.rentonsoftworks.coin:/lib/ndb` and reads `common`
-when `FOG_RIMPORT_PASS` is set.  Posting the mount in `/srv` with `-s` is not implemented yet.
+when `FOG_RIMPORT_PASS` is set, and mounts the posted `/srv` file a second time.  `-s` posts the
+stream descriptor as 9front's rimport posts fd 0.  `-p` (aan) is the one flag not implemented, as
+Fog has no aan.
 
-Not yet done: `/n/{name}` resolution on walk, `rimport -s`, installation by writing `/bin/{app}`, each
+Not yet done: `/n/{name}` resolution on walk, `rimport -p`, installation by writing `/bin/{app}`, each
 application's own namespace, and resource-side (grain) authorization checks.
