@@ -116,6 +116,8 @@ public sealed class FogKernel
 
     internal MountDevice Mounts { get; } = new();
 
+    internal StreamDevice Streams { get; } = new();
+
     // Told of each call a process begins, and the state it then has, as its status would show it.
     internal Action<Process, string?>? Traced { get; set; }
 

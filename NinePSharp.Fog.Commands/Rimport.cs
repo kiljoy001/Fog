@@ -150,14 +150,25 @@ public static class Rimport
             return;
         }
 
+        int sfd = process.InstallStream(conversation);
         if (sname.Length != 0)
         {
-            await FailAsync(process, qflag, "rimport: -s: posting a stream mount is not implemented", "srv");
+            try
+            {
+                await PostAsync(process, $"/srv/{sname}", sfd);
+            }
+            catch (SyscallException error)
+            {
+                holder.Kill();
+                await process.CloseAsync(sfd);
+                await FailAsync(process, qflag, $"rimport: {error.Message}", "srv");
+                return;
+            }
         }
 
         try
         {
-            await process.MountStreamAsync(conversation, mountPoint, flag, string.Empty, holder);
+            await process.MountAsync(sfd, -1, mountPoint, flag, string.Empty);
         }
         catch (SyscallException error)
         {
@@ -165,6 +176,28 @@ public static class Rimport
         }
 
         process.Exits(null);
+    }
+
+    // post: the fd's number written in a new /srv file, as srv's post does.
+    private static async Task PostAsync(Process process, string srv, int fd)
+    {
+        try
+        {
+            await process.RemoveAsync(srv);
+        }
+        catch (SyscallException)
+        {
+        }
+
+        int file = await process.CreateAsync(srv, NinePConstants.OWRITE, 0b110_110_110);
+        try
+        {
+            await process.WriteAsync(file, Encoding.UTF8.GetBytes(fd.ToString(System.Globalization.CultureInfo.InvariantCulture)));
+        }
+        finally
+        {
+            await process.CloseAsync(file);
+        }
     }
 
     // rc's own quoting: a word in single quotes, a quote doubled inside.
