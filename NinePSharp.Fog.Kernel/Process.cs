@@ -39,7 +39,7 @@ public sealed partial class Process
         Text = text;
         User = user;
         Started = kernel.Clock.GetTimestamp();
-        devices = new ProcessDevices(this, kernel.Files, kernel.Pipes, kernel.Slash, kernel.Mounts, kernel.Procs, kernel.Ip, kernel.Srv, kernel.Cap);
+        devices = new ProcessDevices(this, kernel.Files, kernel.Pipes, kernel.Slash, kernel.Mounts, kernel.Streams, kernel.Procs, kernel.Ip, kernel.Srv, kernel.Cap);
         (plane, calls) = Bind();
 
         // pidalloc: a process given no note group has one numbered by its own pid.
@@ -593,6 +593,62 @@ public sealed partial class Process
         }
     }
 
+    // mountstream: a mount over a C# stream, such as Dp9ik.Tls's TLS, as rimport needs where
+    // Fog has no devtls.  The connection holds the stream's lease, so the mount keeps it open
+    // after the caller exits, as a mount of /fd/0 keeps the conversation on 9front.
+    public async ValueTask MountStreamAsync(Stream stream, string old, MountFlags flags, string aname, Process? holder = null)
+    {
+        using Return returning = new(this, "Mount");
+        if (process.ProcessGroup.MountTable.MountsDisabled)
+        {
+            throw new SyscallException(Errors.NoAttach);
+        }
+
+        var peer = new StreamPeer(stream);
+        var connection = new MountConnection(peer, peer.Handle, new StreamLease(stream, holder), () => kernel.Context(Pid, User));
+        MountTree tree;
+        using (Interruption interruptible = Interruptible(CancellationToken.None))
+        {
+            try
+            {
+                await connection.VersionAsync();
+                tree = await kernel.Mounts.AttachAsync(connection, NinePConstants.NoFid, User, aname, kernel.MountFids);
+            }
+            catch (IOException error)
+            {
+                throw new SyscallException(error.Message);
+            }
+            catch (OperationCanceledException)
+            {
+                throw new SyscallException(Errors.Interrupted);
+            }
+        }
+
+        var source = new NamespaceMountSource(NamespaceChannel.Restore([new ChannelFrame("/", tree.Root)]), NinePConstants.ORDWR, aname);
+        bool mounted = false;
+        try
+        {
+            await new NamespaceSyscalls(devices, Attach).MountAsync(process, source, old, flags);
+            mounted = true;
+        }
+        catch (NamespaceException error) when (error.Error == NamespaceError.ResourceNotFound)
+        {
+            throw await NotFoundAsync(old);
+        }
+        catch (NamespaceException error) when (error.Error is NamespaceError.MountTypeMismatch or NamespaceError.MountTargetMustBeDirectory)
+        {
+            throw new SyscallException(Errors.Mount);
+        }
+        finally
+        {
+            tree.Pending = false;
+            if (!mounted)
+            {
+                await kernel.Mounts.ReleaseAsync(tree);
+            }
+        }
+    }
+
     // sysunmount: every mount on old, or only name among them; old is looked up as mount looks it
     // up, and then name, as an open would.
     public async ValueTask UnmountAsync(string? name, string old)
@@ -748,6 +804,28 @@ public sealed partial class Process
 
         _ = Task.Run(() => child.RunAsync(body));
         return child.Pid;
+    }
+
+    // A fork that gives the child process itself, for a caller that must keep using its descriptors.
+    public Process ForkProcess(RforkFlags flags, Func<Process, Task> body)
+    {
+        long pid = Fork(flags, body);
+        return kernel.Processes[pid];
+    }
+
+    // kill: the note that ends a process of this group, as kill(2) posts one.
+    public void Kill() => PostNote("kill");
+
+    // A stream as a descriptor, for srv to post in /srv and mount to mount, as tlsclient leaves
+    // its TLS conversation on fd 0.  The descriptor closes the stream when its last channel does.
+    public int InstallStream(Stream stream)
+    {
+        ResourceOpenHandle handle = kernel.Streams.Install(stream);
+        ResourceOperationContext context = kernel.Context(Pid, User);
+        return process.Descriptors.Install(
+            handle,
+            () => kernel.Streams.ClunkAsync(handle, context, CancellationToken.None),
+            closeOnExec: false);
     }
 
     public async Task ExecAsync(string path, IReadOnlyList<string> argv)
