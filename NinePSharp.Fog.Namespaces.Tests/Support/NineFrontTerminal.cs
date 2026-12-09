@@ -34,7 +34,12 @@ internal sealed class NineFrontTerminal : IAsyncDisposable
     internal static string Iso
         => Environment.GetEnvironmentVariable("FOG_9FRONT_ISO") is { Length: > 0 } iso
             ? iso
-            : Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.UserProfile), "9front", "current.iso");
+            : DefaultIso();
+
+    // Whether this machine has a 9front: FOG_9FRONT_ISO names an ISO, or the default one is there.
+    // A comparison against 9front that is only an extra check leaves itself out when none is.
+    internal static bool Configured
+        => Environment.GetEnvironmentVariable("FOG_9FRONT_ISO") is { Length: > 0 } || File.Exists(DefaultIso());
 
     // Where what is kept of each release is: FOG_9FRONT_ANSWERS, or ~/.cache/fog/9front.
     internal static string Cache
@@ -193,6 +198,10 @@ internal sealed class NineFrontTerminal : IAsyncDisposable
             return all[Math.Max(0, all.Length - length)..];
         }
     }
+
+    // Where the 9front ISO is unless FOG_9FRONT_ISO names one.
+    private static string DefaultIso()
+        => Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.UserProfile), "9front", "current.iso");
 
     // The release's ISO with plan9.ini set for the serial console, made once per release.
     private static async Task<string> SerialIsoAsync()

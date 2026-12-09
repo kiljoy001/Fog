@@ -5,16 +5,22 @@ using NinePSharp.Fog.Namespaces.Tests.Support;
 namespace NinePSharp.Fog.Rc.Tests.Support;
 
 // One 9front terminal for the test run, booted when a scenario first asks it something it has not
-// answered before. A run without a 9front ISO or qemu-system-x86_64 fails rather than leaving the
-// comparison out.
+// answered before. A machine with no 9front configured has the comparison left out; one that is
+// configured but cannot boot it, as FOG_9FRONT_ISO naming a missing file does, fails.
 internal static class NineFrontOracle
 {
     private static readonly SemaphoreSlim Gate = new(1, 1);
     private static NineFrontTerminal? terminal;
 
-    // What 9front prints for the last of the commands, run in order on its terminal.
-    internal static async Task<string> AskAsync(params string[] commands)
+    // What 9front prints for the last of the commands, run in order on its terminal, or null when
+    // this machine has no 9front configured and so the comparison is left out.
+    internal static async Task<string?> AskAsync(params string[] commands)
     {
+        if (!NineFrontTerminal.Configured)
+        {
+            return null;
+        }
+
         if (NineFrontTerminal.Unavailable is string reason)
         {
             throw new InvalidOperationException(reason);

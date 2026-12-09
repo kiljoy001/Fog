@@ -19,10 +19,15 @@ public sealed class RcInteractiveSteps
         reader = await RcReader.ReadAsync(Encoding.UTF8.GetBytes(text + "\n"), "/fd/0", interactive: true);
     }
 
+    // On a machine with no 9front configured the oracle leaves its comparison out.
     [Then("it prints")]
     public async Task ThenPrints(string expected)
     {
         Assert.Equal(expected, reader!.Output);
-        Assert.Equal(expected, await NineFrontOracle.AskAsync("cat >/tmp/s <<'EOF9'\n" + script + "\nEOF9", "@{rfork e; prompt=('%' '+') rc -i </tmp/s >[2=1]}"));
+        string? nineFront = await NineFrontOracle.AskAsync("cat >/tmp/s <<'EOF9'\n" + script + "\nEOF9", "@{rfork e; prompt=('%' '+') rc -i </tmp/s >[2=1]}");
+        if (nineFront is not null)
+        {
+            Assert.Equal(expected, nineFront);
+        }
     }
 }

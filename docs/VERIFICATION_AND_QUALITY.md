@@ -42,6 +42,22 @@ Every scenario is checked in CI and can be executed with standard test runners:
 dotnet test NinePSharp.Fog.Kernel.Tests/NinePSharp.Fog.Kernel.Tests.csproj
 ```
 
+### Opt-in tests that need this machine
+
+Scenarios that boot the 9front amd64 ISO in QEMU are tagged `@needs_9front`: the
+`NinePSharp.Fog.Namespaces.Tests` interoperability scenarios and the `NinePSharp.Fog.Rc.Tests`
+ones that drive a stock 9front terminal (rcpu, secstore). They need `qemu-system-x86_64` on the
+path and an ISO at `FOG_9FRONT_ISO`, or at `~/9front/current.iso` when that is unset.
+
+`scripts/run-quality.sh` passes `--filter "Category!=needs_9front"` to each `dotnet test` only when
+neither is configured. Set `FOG_9FRONT_ISO` or link the ISO and the tag is not filtered, so those
+scenarios run; an explicit `FOG_9FRONT_ISO` naming a file that is not there is a failure, not a
+skip, as is a configured machine without qemu.
+
+The Rc syntax, execution and interactive scenarios themselves do not need 9front: their expected
+text was recorded from it. When an ISO is configured they also compare each scenario against
+9front's own rc; without one that comparison is left out.
+
 ---
 
 ## 3. Concurrency Verification with Microsoft Coyote

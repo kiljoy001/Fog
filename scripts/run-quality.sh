@@ -49,9 +49,21 @@ quality() {
       /p:CoverletOutputFormat="$format" \
       /p:CoverletOutput="$output" \
       "${merge_args[@]}" \
+      "${ninefront_filter[@]}" \
       /p:Include="[NinePSharp.Fog*]*" \
       /p:Exclude="[*.Tests]*%2c[*.Fuzzer]*"
   }
+
+  # A scenario tagged @needs_9front boots 9front's ISO in QEMU. Filter them out only when this
+  # machine has neither FOG_9FRONT_ISO nor ~/9front/current.iso; with either, they run, so an
+  # explicit FOG_9FRONT_ISO naming a missing file fails loudly instead of leaving them out.
+  local ninefront_filter=()
+  if [ -z "${FOG_9FRONT_ISO:-}" ] && [ ! -e "${HOME:-/nonexistent}/9front/current.iso" ]; then
+    ninefront_filter=(--filter "Category!=needs_9front")
+    echo "9front: no ISO configured; filtering out tests tagged @needs_9front"
+  else
+    echo "9front: ISO configured; tests tagged @needs_9front run"
+  fi
 
   step "Fog tests"
   coverage_test NinePSharp.Fog.Tests/NinePSharp.Fog.Tests.csproj json "$ROOT/.artifacts/coverage/merged.json"
