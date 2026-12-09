@@ -61,6 +61,7 @@ quality() {
   coverage_test NinePSharp.Fog.Rc.Tests/NinePSharp.Fog.Rc.Tests.csproj json "$ROOT/.artifacts/coverage/merged.json"
   coverage_test NinePSharp.Fog.Thread.Tests/NinePSharp.Fog.Thread.Tests.csproj json "$ROOT/.artifacts/coverage/merged.json"
   coverage_test NinePSharp.Fog.Wasm.Tests/NinePSharp.Fog.Wasm.Tests.csproj json "$ROOT/.artifacts/coverage/merged.json"
+  coverage_test NinePSharp.Fog.Dis.Tests/NinePSharp.Fog.Dis.Tests.csproj json "$ROOT/.artifacts/coverage/merged.json"
   coverage_test NinePSharp.Fog.Gefs.Tests/NinePSharp.Fog.Gefs.Tests.csproj json "$ROOT/.artifacts/coverage/merged.json"
   coverage_test NinePSharp.Fog.Host.Tests/NinePSharp.Fog.Host.Tests.csproj json "$ROOT/.artifacts/coverage/merged.json"
   coverage_test NinePSharp.Fog.Kernel.Tests/NinePSharp.Fog.Kernel.Tests.csproj cobertura "$ROOT/.artifacts/coverage/dotnet.xml"
@@ -110,6 +111,7 @@ scope() {
     fog-kernel) mutate NinePSharp.Fog.Kernel.Tests stryker-config-fog-kernel.json stryker-fog-kernel ;;
     fog-thread) mutate NinePSharp.Fog.Thread.Tests stryker-config-fog-thread.json stryker-fog-thread ;;
     fog-wasm) mutate NinePSharp.Fog.Wasm.Tests stryker-config-fog-wasm.json stryker-fog-wasm ;;
+    fog-dis) mutate NinePSharp.Fog.Dis.Tests stryker-config-fog-dis.json stryker-fog-dis ;;
     fog-gefs) mutate NinePSharp.Fog.Gefs.Tests stryker-config-fog-gefs.json stryker-fog-gefs ;;
     fog-host) mutate NinePSharp.Fog.Host.Tests stryker-config-fog-host.json stryker-fog-host ;;
     fog-client) mutate NinePSharp.Fog.Rc.Tests stryker-config-fog-client.json stryker-fog-client ;;
@@ -148,6 +150,9 @@ fuzz() {
 
   step "SharpFuzz/AFL WASM module admission campaign"
   FUZZ_SECONDS="${FUZZ_SECONDS:-10}" bash scripts/fuzz.sh fog-wasm
+
+  step "SharpFuzz/AFL Dis module admission campaign"
+  FUZZ_SECONDS="${FUZZ_SECONDS:-10}" bash scripts/fuzz.sh fog-dis
 }
 
 conformance() {
@@ -160,7 +165,7 @@ case "$MODE" in
   full)
     quality
     step "mutation testing"
-    for each in fog fog-server fog-namespaces fog-auth fog-rc fog-commands fog-commands-factotum fog-commands-auth fog-commands-net fog-kernel fog-thread fog-wasm fog-gefs fog-host fog-client; do
+    for each in fog fog-server fog-namespaces fog-auth fog-rc fog-commands fog-commands-factotum fog-commands-auth fog-commands-net fog-kernel fog-thread fog-wasm fog-dis fog-gefs fog-host fog-client; do
       scope "$each"
     done
     coyote

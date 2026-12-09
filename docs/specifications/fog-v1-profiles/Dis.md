@@ -37,6 +37,9 @@ word, as it recognises `#!` scripts, managed programs and WASM:
 | `c0 0c 80 30` | `XMAGIC` (819248) | module |
 | `c0 0e 17 22` | `SMAGIC` (923426) | signed module |
 
+Modules are 64-bit Dis, as purgatorio-64's `limbo` compiles them for amd64 and arm64; the magic
+word does not tell the word size, and a 32-bit image is not run.
+
 A module the loader cannot read fails exec with "exec header invalid" before anything of the
 process changes, as every Fog loader does. A signed module's signature is read and not checked,
 as Inferno does when the kernel holds no signer keys; checking it is out of scope for v1.
@@ -231,7 +234,12 @@ Each slice is spec, then failing tests, then implementation, and passes the repo
 before the next starts.
 
 1. Exec recognises Dis and runs `init` with argv and the process's descriptors; exit status as
-   above. Proof: Inferno's `echo.dis` and `cat.dis` from purgatorio run under rc.
+   above. Proof: Inferno's `echo.dis` and `cat.dis` from purgatorio run under rc. `$Sys` binds
+   what they need: `fildes` (a new descriptor duplicating the one named, as `Sys_fildes` does),
+   `open`, `read`, `write`, `print`, `fprint`, and the functions that need no kernel (`sprint`,
+   `aprint`, `byte2char`, `char2byte`, `utfbytes`, `tokenize`, from disvm-sharp's
+   `SysNative.AddPure`). A module importing any other Sys function fails to load until slice 2
+   binds it.
 2. File, descriptor and namespace Sys functions on the process's own environment.
 3. `spawn` and per-Prog environments: the kernel syscall context, `pctl` with every flag.
 4. `load` through the namespace; `ref FD` finalization.
