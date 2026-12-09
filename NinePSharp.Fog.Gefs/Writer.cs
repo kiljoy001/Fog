@@ -21,7 +21,7 @@ internal sealed class Writer(object gate, Allocator allocator)
             changes.Enqueue(change);
             if (changes.Count == 1)
             {
-                _ = Task.Run(Drain);
+                _ = Task.Factory.StartNew(Drain, CancellationToken.None, TaskCreationOptions.LongRunning, TaskScheduler.Default);
             }
         }
 

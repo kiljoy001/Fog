@@ -29,6 +29,11 @@ public sealed class ConcurrencySteps(StoreContext context)
     [When(@"^the device holds its next (write|flush)$")]
     public void WhenHolds(string operation) => context.Device!.HoldNext(operation);
 
+    // The change's block has reached the device and taken the hold, so a later commit's header
+    // write cannot take it instead.
+    [When("the change's write reaches the device")]
+    public void WhenChangeWriteHeld() => context.Device!.WaitHeld("write");
+
     [When(@"^adm starts writing ""(.*)"" to a new file (\S+), and the change waits for room in the write queue$")]
     public void WhenChangeHeld(string text, string name)
     {

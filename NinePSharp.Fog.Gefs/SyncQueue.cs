@@ -84,7 +84,7 @@ internal sealed class SyncQueue(Device device, int room = SyncQueue.Room)
             if (!running)
             {
                 running = true;
-                _ = Task.Run(Run);
+                _ = Task.Factory.StartNew(Run, CancellationToken.None, TaskCreationOptions.LongRunning, TaskScheduler.Default);
             }
         }
     }
