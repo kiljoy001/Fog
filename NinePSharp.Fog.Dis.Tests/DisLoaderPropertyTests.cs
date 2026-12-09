@@ -1,3 +1,4 @@
+using DisVM;
 using FsCheck;
 using FsCheck.Fluent;
 using FsCheck.Xunit;
@@ -14,6 +15,18 @@ public sealed class DisLoaderPropertyTests
     private static readonly byte[] SMagic = [0xc0, 0x0e, 0x17, 0x22];
 
     private static byte[] Echo => File.ReadAllBytes(Path.Combine(AppContext.BaseDirectory, "Fixtures", "echo.dis"));
+
+    // Every fixture compiled by both limbos, as its name records: DetectWordSize must agree with the
+    // compiler, and Load and the loader must run it as that size.
+    public static IEnumerable<object[]> SizedFixtures()
+        => Directory.GetFiles(Path.Combine(AppContext.BaseDirectory, "Fixtures"), "*.dis")
+            .Where(path => path.EndsWith(".32.dis", StringComparison.Ordinal) || path.EndsWith(".64.dis", StringComparison.Ordinal))
+            .OrderBy(path => path, StringComparer.Ordinal)
+            .Select(path => new object[]
+            {
+                Path.GetFileName(path),
+                path.EndsWith(".32.dis", StringComparison.Ordinal) ? WordSize.Bits32 : WordSize.Bits64,
+            });
 
     [Property(MaxTest = 2000)]
     public void AnyImageAfterAMagicWordIsACommandOrAnInvalidHeader(bool signed, byte[] rest)
@@ -52,6 +65,28 @@ public sealed class DisLoaderPropertyTests
 
     [Fact]
     public void EchoIsACommand() => Assert.Equal("Echo", DisLoader.Parse(Echo, "/bin/echo").Name);
+
+    // A command module may export more than init; only init has to be the entry.
+    [Fact]
+    public void ACommandWithAnotherExportIsACommand()
+    {
+        byte[] image = File.ReadAllBytes(Path.Combine(AppContext.BaseDirectory, "Fixtures", "twoexports.64.dis"));
+        DisModule module = DisLoader.Parse(image, "/bin/twoexports");
+        Assert.Contains(module.ExternalLinks, link => link.Name == "other");
+        Assert.Equal("TwoExports", module.Name);
+    }
+
+    // Every fixture compiled by both limbos, as its name records: DetectWordSize must agree with the
+    // compiler, and Load and the loader must run it as that size.
+    [Theory]
+    [MemberData(nameof(SizedFixtures))]
+    public void DetectWordSizeAgreesWithTheCompiler(string name, WordSize expected)
+    {
+        byte[] image = File.ReadAllBytes(Path.Combine(AppContext.BaseDirectory, "Fixtures", name));
+        Assert.Equal(expected, DisModule.DetectWordSize(image));
+        Assert.Equal(expected, DisModule.Load(image, expected, name).WordSize);
+        Assert.Equal(expected, DisLoader.Parse(image, "/bin/" + name).WordSize);
+    }
 
     private static void AssertParsesOrRefuses(byte[] image)
     {

@@ -921,6 +921,21 @@ public sealed partial class Process
         return kernel.Names.TryGetValue(handle, out string? name) ? name : "#|/" + (await FStatAsync(fd)).Name;
     }
 
+    /// <summary>iounit: the I/O unit the descriptor's open gave it; a descriptor that is not open has none.</summary>
+    public async ValueTask<int> IoUnitAsync(int fd)
+    {
+        using Return returning = new(this, "Iounit");
+        ResourceOpenHandle handle = await HandleAsync(fd) ?? throw new SyscallException(Errors.BadFd);
+        return unchecked((int)handle.IoUnit);
+    }
+
+    /// <summary>millisec: the whole milliseconds elapsed on the kernel's clock since it booted, truncated as sys.m's int is.</summary>
+    public int Millisec()
+    {
+        using Return returning = new(this, "Millisec");
+        return unchecked((int)(long)kernel.Clock.GetElapsedTime(kernel.Booted).TotalMilliseconds);
+    }
+
     /// <summary>sleep(2): at least the time asked for by the kernel's clock, or none; a note ends it, failing it "interrupted".</summary>
     public async ValueTask SleepAsync(long milliseconds)
     {

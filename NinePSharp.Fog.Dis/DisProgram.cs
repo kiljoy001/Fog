@@ -9,7 +9,7 @@ internal static class DisProgram
 {
     public static async Task RunAsync(Process process, DisModule module, IReadOnlyList<string> argv)
     {
-        var vm = new DisVm(WordSize.Bits64) { EndWithLastProg = true };
+        var vm = new DisVm(module.WordSize) { EndWithLastProg = true };
         vm.RegisterNativeModule(DisSys.Create(process));
         vm.RegisterNativeModule(MathNative.Create());
         vm.RegisterNativeModule(IPintsNative.Create());

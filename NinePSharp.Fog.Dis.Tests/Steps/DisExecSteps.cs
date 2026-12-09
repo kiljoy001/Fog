@@ -3,14 +3,17 @@ using System.Text;
 using NinePSharp.Constants;
 using NinePSharp.Fog.Dis;
 using NinePSharp.Fog.Kernel;
+using NinePSharp.Fog.Kernel.Tests.Support;
 using NinePSharp.Fog.Rc;
 using NinePSharp.Namespaces;
+using NinePSharp.Server.FileSystem;
 using Reqnroll;
 using Xunit;
 
 namespace NinePSharp.Fog.Dis.Tests.Steps;
 
-// Dis.feature, slice 1: exec, init and status.
+// Dis.feature, slices 1 and 2: exec, init and status, then the file, descriptor and namespace Sys
+// calls on the process's environment.
 [Binding]
 public sealed class DisExecSteps
 {
@@ -23,6 +26,8 @@ public sealed class DisExecSteps
     private string? childFile;
     private bool childBound;
     private string piped = string.Empty;
+    private string bits = "64";
+    private FileServerHarness? server;
 
     [Given("a kernel that runs Dis modules")]
     public async Task GivenAKernel()
@@ -81,11 +86,67 @@ public sealed class DisExecSteps
         await WriteAsync(path, Fixture("sysedge.dis"));
     }
 
+    [Given(@"^""(\S+)"" holds ""(.*)""$")]
+    public Task GivenHolds(string file, string contents) => WriteAsync(file, Encoding.UTF8.GetBytes(contents));
+
     [Given(@"^spawn\.dis installed at (\S+), whose init returns before the Prog it spawned prints$")]
     public Task GivenSpawn(string path) => WriteAsync(path, Fixture("spawn.dis"));
 
     [Given(@"^natives\.dis installed at (\S+)$")]
     public Task GivenNatives(string path) => WriteAsync(path, Fixture("natives.dis"));
+
+    [Given(@"^the (32|64)-bit fixture ""(\S+\.b)"" installed at (\S+)$")]
+    public Task GivenFixture(string bitness, string name, string path)
+    {
+        bits = bitness;
+        string image = $"{Path.GetFileNameWithoutExtension(name)}.{bitness}.dis";
+        return WriteAsync(path, Fixture(image));
+    }
+
+    [Given(@"^""(\S+)"" holds ""(.*)"" with mode 8r([0-7]+)$")]
+    public async Task GivenFileWithMode(string path, string contents, string mode)
+    {
+        int fd = await init.CreateAsync(path, NinePConstants.OWRITE, Convert.ToUInt32(mode, 8));
+        await init.WriteAsync(fd, Encoding.UTF8.GetBytes(contents));
+        await init.CloseAsync(fd);
+    }
+
+    [Given(@"^a 9P file server whose tree holds ""(\S+)"" with ""(.*)""$")]
+    public void GivenServer(string file, string contents)
+    {
+        server = new FileServerHarness();
+        server.Root.AddChild(new NinePFile(file, Encoding.UTF8.GetBytes(contents)));
+    }
+
+    [Given(@"^the server's tree holds ""(\S+)"" with ""(.*)""$")]
+    public void GivenServerFile(string file, string contents) => server!.Root.AddChild(new NinePFile(file, Encoding.UTF8.GetBytes(contents)));
+
+    [Given(@"^the server reads at most (\d+) bytes and refuses its second read of ""(\S+)""$")]
+    public void GivenShortReads(int limit, string file)
+    {
+        server!.ReadLimit = limit;
+        server.FileReadRefusal = (file, "server read error");
+        server.ReadsBeforeRefusal = 1;
+    }
+
+    [Given(@"^the server gives opens an iounit of (\d+)$")]
+    public void GivenIoUnit(uint iounit) => server!.IoUnit = iounit;
+
+    [Given("^the server authenticates$")]
+    public void GivenAuthenticates() => server!.Authenticates = true;
+
+    [Given(@"^the process has the client end of a 9P connection as descriptor (\d+)$")]
+    public async Task GivenConnection(int fd)
+    {
+        var (client, end) = await init.PipeAsync();
+        if (client != fd)
+        {
+            await init.DupAsync(client, fd);
+            await init.CloseAsync(client);
+        }
+
+        server!.Serve(init, end);
+    }
 
     [When(@"^a process execs (\S+) with argv ""(.*)""$")]
     public Task WhenExec(string path, string argv) => PipedAsync(path, argv.Split(' '));
@@ -120,6 +181,9 @@ public sealed class DisExecSteps
     [When("its parent waits for it")]
     public async Task WhenWaits() => waited = await init.WaitAsync().WaitAsync(Bound);
 
+    [When("^a Dis program opens /does/not/exist$")]
+    public Task WhenOpenMissing() => PipedAsync("/bin/syserror", ["syserror"]);
+
     [Then(@"^exec loads it as Dis and calls its init with argv ""(.*)""$")]
     public void ThenInitRan(string argv)
     {
@@ -141,7 +205,14 @@ public sealed class DisExecSteps
     [Then(@"^rc's standard output is ""(.*)""$")]
     public void ThenRcOutput(string output)
     {
-        Assert.Equal(output.Replace("\\n", "\n", StringComparison.Ordinal), piped);
+        Assert.Equal(Unescape(output), piped);
+        Assert.Equal(string.Empty, waited!.Message);
+    }
+
+    [Then(@"^it prints ""(.*)""$")]
+    public void ThenPrintsExactly(string output)
+    {
+        Assert.Equal(Unescape(output), piped);
         Assert.Equal(string.Empty, waited!.Message);
     }
 
@@ -161,6 +232,38 @@ public sealed class DisExecSteps
         Assert.Equal(string.Empty, waited!.Message);
     }
 
+    [Then(@"^sprint\(""%r""\) gives the kernel's error text for that open$")]
+    public async Task ThenErrorText()
+    {
+        string missing = (await Assert.ThrowsAsync<SyscallException>(async () => await init.OpenAsync("/does/not/exist", NinePConstants.OREAD))).Message;
+        Assert.Equal(missing + "\n", piped);
+        Assert.Equal(string.Empty, waited!.Message);
+    }
+
+    [Then(@"^a Fog command in the same namespace reads ""(.*)"" from (\S+)$")]
+    public async Task ThenCommandReads(string contents, string path)
+    {
+        int fd = await init.OpenAsync(path, NinePConstants.OREAD);
+        var read = await init.ReadAsync(fd, 8192);
+        await init.CloseAsync(fd);
+        Assert.Equal(contents, Encoding.UTF8.GetString(read.Span));
+    }
+
+    [Then(@"^""(\S+)"" holds ""(.*)""$")]
+    public async Task ThenFileHolds(string path, string contents)
+    {
+        int fd = await init.OpenAsync(path, NinePConstants.OREAD);
+        var read = await init.ReadAsync(fd, 8192);
+        await init.CloseAsync(fd);
+        Assert.Equal(contents, Encoding.UTF8.GetString(read.Span));
+    }
+
+    [Then(@"^the server was asked to authenticate ""(.*)"" for ""(.*)""$")]
+    public void ThenAskedToAuthenticate(string user, string aname) => Assert.Equal([(user, aname)], server!.Auths);
+
+    [Then(@"^the server was asked to attach ""(.*)"" for ""(.*)""$")]
+    public void ThenAskedToAttach(string user, string aname) => Assert.Equal([(user, aname)], server!.Attaches);
+
     [Then(@"^the Waitmsg status is ""(.*)""$")]
     public void ThenStatus(string status)
     {
@@ -168,7 +271,18 @@ public sealed class DisExecSteps
         Assert.Equal(status.Length == 0 ? string.Empty : $"status {child}: {status}", waited.Message);
     }
 
+    [AfterScenario]
+    public async Task AfterScenario()
+    {
+        if (server is not null)
+        {
+            await server.DisposeAsync();
+        }
+    }
+
     private static byte[] Fixture(string name) => File.ReadAllBytes(Path.Combine(AppContext.BaseDirectory, "Fixtures", name));
+
+    private static string Unescape(string text) => text.Replace("\\n", "\n", StringComparison.Ordinal);
 
     private async Task PipedAsync(string path, string[] argv)
     {

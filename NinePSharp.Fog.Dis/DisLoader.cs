@@ -4,9 +4,10 @@ using NinePSharp.Fog.Kernel;
 namespace NinePSharp.Fog.Dis;
 
 // exec's loader for Dis (fog-v1-profiles/Dis.md, "A program is a process"): a module, plain or
-// signed, is known by its magic word, read whole and parsed as 64-bit Dis before anything of the
-// process changes, and refused as an invalid executable when it cannot be parsed or has no init of
-// Command's type. The program it returns runs init as one Fog process.
+// signed, is known by its magic word, read whole, read at the word size its image gives and parsed
+// as that Dis before anything of the process changes, and refused as an invalid executable when it
+// cannot be parsed or has no init of Command's type. The program it returns runs init as one Fog
+// process.
 public sealed class DisLoader
 {
     // The largest image exec reads.
@@ -26,13 +27,18 @@ public sealed class DisLoader
         return (running, argv) => DisProgram.RunAsync(running, module, argv);
     }
 
-    // The image as a 64-bit Dis command, or exec's "exec header invalid" whatever is wrong with it.
+    // The word size exec reads an image as: DisModule.DetectWordSize reads it from the image. This
+    // is the one place the choice is made; the VM takes its word size from the module parsed here.
+    internal static WordSize ImageWordSize(byte[] image) => DisModule.DetectWordSize(image);
+
+    // The image as a Dis command of its own word size, or exec's "exec header invalid" whatever is
+    // wrong with it.
     internal static DisModule Parse(byte[] image, string path)
     {
         DisModule module;
         try
         {
-            module = DisModule.Load(image, WordSize.Bits64, path);
+            module = DisModule.Load(image, ImageWordSize(image), path);
         }
         catch (DisFormatException)
         {

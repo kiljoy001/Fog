@@ -37,8 +37,11 @@ word, as it recognises `#!` scripts, managed programs and WASM:
 | `c0 0c 80 30` | `XMAGIC` (819248) | module |
 | `c0 0e 17 22` | `SMAGIC` (923426) | signed module |
 
-Modules are 64-bit Dis, as purgatorio-64's `limbo` compiles them for amd64 and arm64; the magic
-word does not tell the word size, and a 32-bit image is not run.
+Fog runs both Inferno's 32-bit Dis and purgatorio-64's 64-bit Dis. exec reads a module's word size
+from its image, as disvm-sharp's `DisModule.DetectWordSize` gives it, and runs the module in a VM of
+that size: a 32-bit module's words, `Sys->Dir` and arrays are its own, and are not read as 64-bit's.
+The magic word does not tell the word size. The choice is made once, in the loader, and the VM takes
+its word size from the module it is given.
 
 A module the loader cannot read fails exec with "exec header invalid" before anything of the
 process changes, as every Fog loader does. A signed module's signature is read and not checked,
@@ -105,21 +108,43 @@ as Inferno's `release()` and `acquire()` around a kernel call allow.
 
 | Sys | Fog |
 | --- | --- |
-| `open`, `create`, `read`, `readn`, `pread`, `write`, `pwrite`, `seek`, `dup`, `fildes`, `fd2path` | the kernel's descriptor calls on the Prog's descriptor group |
+| `open`, `create`, `read`, `readn`, `pread`, `write`, `pwrite`, `seek`, `dup`, `fildes`, `fd2path`, `iounit` | the kernel's descriptor calls on the Prog's descriptor group |
 | `stat`, `fstat`, `wstat`, `fwstat`, `dirread`, `remove`, `chdir` | the kernel's file calls in the Prog's namespace |
-| `bind`, `mount`, `unmount`, `fauth`, `fversion`, `iounit` | the kernel's namespace and mount driver |
+| `bind`, `mount`, `unmount`, `fauth` | the kernel's namespace and mount driver |
+| `fversion` | a failing stub until a later slice: it sets the kernel's "not supported" error and returns `(-1, nil)`, never succeeding silently |
 | `pipe` | the kernel's pipe device |
 | `dial`, `announce`, `listen` | `/net` in the Prog's namespace, as Plan 9's dial does |
-| `sleep`, `millisec` | the kernel's clock; a sleep parks the Prog |
+| `sleep`, `millisec` | the kernel's clock; a sleep parks the Prog and millisec reads the milliseconds since boot |
 | `print`, `fprint`, `sprint`, `aprint`, `werrstr` | formatting in the VM; output written to descriptor 1 or the given FD |
 | `pctl` | the Prog's environment, as above |
 | `stream` | a copy loop between two descriptors |
 | `byte2char`, `char2byte`, `utfbytes`, `tokenize` | pure functions in the VM |
-| `export`, `file2chan` | later slices; until then they fail with an error, never succeed silently |
+| `export`, `file2chan` | later slices; until then they are unbound, so a module importing one fails to load, never succeeding silently |
 
 A Sys function that fails returns what `sys.m` gives for failure (`-1`, nil or a tuple with
 `-1`) and sets the Prog's error string to the kernel's error text, which `%r` formats, as in
 Inferno. A Fog error string is the kernel's own; Fog does not translate it to Inferno wording.
+
+Fog follows inferno.c's `Sys_*` closely. Where its kernel or the two Dis word sizes make a
+difference, this profile says so:
+
+- `dirread` is one `kdirread`: one kernel read of at most 2048 bytes of directory entries, and not
+  a read to the end of the directory. It returns the entries that one read held, `0` at the end
+  and `-1` on failure. A block that does not hold whole stat records fails with "bad directory
+  format".
+- `stat` and `fstat` zero the returned `Dir` on failure, as `zerodir` is, where inferno.c leaves
+  whatever its return tuple held.
+- `iounit` returns `0` for a descriptor that is not open, as `kiounit`'s comment says, and the
+  error string is the kernel's for that descriptor.
+- `millisec` is the whole milliseconds elapsed on the kernel's clock since it booted, truncated to
+  `sys.m`'s `int`, as `osmillisec`'s `long` is; it never goes back.
+- `sleep` of no time, or less, returns `0` without asking the kernel, as `Sys_sleep` makes no call
+  for a period that is not positive.
+- A call a note interrupts fails with the kernel's "interrupted" error text and the failure result
+  of its `sys.m` signature; `Sys_sleep` instead raises the error out of the call. Fog reports an
+  interrupt the same way as every other Sys failure.
+- `fversion` is bound to a stub that fails as the table says until a later slice implements it on
+  the mount driver.
 
 A `ref FD` is closed when the Dis heap drops its last reference, as Inferno's FD destructor
 closes it; a program that never calls close does not leak the descriptor past the reference.
@@ -217,6 +242,8 @@ the Fog slice that uses it:
 6. **An FD finalizer**: the VM tells the host when a `ref FD` becomes unreachable.
 7. **Public marshaling helpers** for native authors: strings, arrays, lists, tuples, `Sys->Dir`
    and the return slot, so Fog's Sys does not copy disvm-sharp's internals.
+8. **Word-size detection**: `DisModule.DetectWordSize` reads a module's word size from its image,
+   so exec runs 32-bit and 64-bit Dis as they are. Present in 0.1.3.
 
 ## What the Fog kernel must provide
 
@@ -238,9 +265,16 @@ before the next starts.
    what they need: `fildes` (a new descriptor duplicating the one named, as `Sys_fildes` does),
    `open`, `read`, `write`, `print`, `fprint`, and the functions that need no kernel (`sprint`,
    `aprint`, `byte2char`, `char2byte`, `utfbytes`, `tokenize`, from disvm-sharp's
-   `SysNative.AddPure`). A module importing any other Sys function fails to load until slice 2
-   binds it.
-2. File, descriptor and namespace Sys functions on the process's own environment.
+   `SysNative.AddPure`). A module importing any other Sys function fails to load, including one
+   importing `fversion`, `export` or `file2chan`.
+2. File, descriptor and namespace Sys functions on the process's own environment: `create`,
+   `seek`, `readn`, `pread`, `pwrite`, `stat`, `fstat`, `wstat`, `fwstat`, `dirread`, `remove`,
+   `chdir`, `fd2path`, `dup`, `bind`, `mount`, `unmount`, `iounit`, `pipe`, `fauth`, `werrstr`,
+   `sleep`, `millisec`, and `fversion` as the failing stub above. `dial`, `announce`, `listen`,
+   `stream`, `spawn` and `pctl`, `load`, kill, `export` and `file2chan` stay unbound. Proof: the
+   slice 2 scenarios in [Dis.feature](Dis.feature), every fixture compiled by purgatorio's 32-bit
+   `limbo` and purgatorio-64's 64-bit `limbo` and run in a VM of its own word size, with the
+   kernel's own error texts.
 3. `spawn` and per-Prog environments: the kernel syscall context, `pctl` with every flag.
 4. `load` through the namespace; `ref FD` finalization.
 5. `dial`, `announce`, `listen`, `stream`.

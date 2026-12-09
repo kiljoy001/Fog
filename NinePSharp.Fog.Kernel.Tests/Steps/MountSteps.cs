@@ -27,6 +27,7 @@ public sealed class MountSteps(KernelDriver driver) : IAsyncDisposable
     private int walksBefore;
     private string deepest = string.Empty;
     private int afd = -1;
+    private int iounit;
     private FileServerHarness? other;
 
     private Process Init => driver.Init;
@@ -342,6 +343,25 @@ public sealed class MountSteps(KernelDriver driver) : IAsyncDisposable
             failure = error.Message;
         }
     }
+
+    [When(@"^the process asks the iounit of descriptor (\d+)$")]
+    public async Task WhenIoUnit(int fd)
+    {
+        try
+        {
+            iounit = await Init.IoUnitAsync(fd).AsTask().WaitAsync(Bound);
+        }
+        catch (SyscallException error)
+        {
+            failure = error.Message;
+        }
+    }
+
+    [Then(@"^iounit of what it kept open is (\d+)$")]
+    public async Task ThenIoUnit(int expected) => Assert.Equal(expected, await Init.IoUnitAsync(kept).AsTask().WaitAsync(Bound));
+
+    [Then(@"^the iounit returned is (\d+)$")]
+    public void ThenIoUnitReturned(int expected) => Assert.Equal(expected, iounit);
 
     [Then(@"^the server was asked to authenticate ""(.*)"" for ""(.*)""$")]
     public void ThenAskedToAuthenticate(string user, string aname) => Assert.Equal([(user, aname)], server.Auths);
