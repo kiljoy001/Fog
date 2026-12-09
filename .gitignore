@@ -41,4 +41,6 @@ publish_out/
 
 # Reqnroll-generated code-behind
 *.feature.cs
+# A test host writes its per-user id beside the project when HOME has no config directory.
+Reqnroll/
 coverage.json

@@ -7,7 +7,14 @@ from pathlib import Path
 
 sys.path.insert(0, str(Path(__file__).parent))
 
-from crap import coverage_needed, crap_score, default_exclusion_reason, risk_band  # noqa: E402
+from crap import (  # noqa: E402
+    accepted_at,
+    coverage_needed,
+    crap_score,
+    default_exclusion_reason,
+    load_accepted,
+    risk_band,
+)
 
 
 def method(class_name: str, file_name: str, method_name: str = "Run()"):
@@ -101,6 +108,39 @@ class TestDefaultExclusions(unittest.TestCase):
             "Version(NinePSharp.Messages.Tversion)"))
 
         self.assertIsNone(reason)
+
+
+class TestAcceptedMethods(unittest.TestCase):
+    def test_ledger_loads_by_class_and_method(self):
+        import json
+        import tempfile
+
+        with tempfile.TemporaryDirectory() as directory:
+            path = Path(directory) / "accepted.json"
+            path.write_text(json.dumps({
+                "methods": [{
+                    "class": "NinePSharp.Fog.Kernel.Libc",
+                    "method": "Strtod(System.String,System.Int32&)",
+                    "crap": 96.0,
+                    "reason": "port of 9front C",
+                }],
+            }))
+
+            accepted = load_accepted(path)
+
+        self.assertEqual(96.0, accepted[("NinePSharp.Fog.Kernel.Libc", "Strtod(System.String,System.Int32&)")]["crap"])
+
+    def test_a_method_is_accepted_only_at_its_recorded_complexity(self):
+        entry = {"complexity": 96.0}
+
+        self.assertTrue(accepted_at(entry, {"complexity": 96.0, "crap": 96.0}))
+        self.assertFalse(accepted_at(entry, {"complexity": 97.0, "crap": 97.0}))
+
+    def test_a_score_is_accepted_without_complexity(self):
+        entry = {"crap": 40.0}
+
+        self.assertTrue(accepted_at(entry, {"complexity": 40.0, "crap": 40.0}))
+        self.assertFalse(accepted_at(entry, {"complexity": 41.0, "crap": 41.0}))
 
 
 if __name__ == "__main__":

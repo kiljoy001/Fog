@@ -79,6 +79,7 @@ Feature: A first session on a Fog host booted from its gefs store
   # call through the host owner's factotum, whose key -S read from the host's sealed key store, and
   # auth_chuid spends the capability factotum made, so the session is the user's.
   @FOG_LOGIN_008
+  @needs_9front
   Scenario: Stock 9front rcpu logs in through the host owner's factotum
     When 9front runs "rcpu -h tcp!fog!17019 -u glenda -c 'cat /dev/user'"
     Then 9front prints "glenda"
@@ -86,6 +87,7 @@ Feature: A first session on a Fog host booted from its gefs store
   # A ticket the key does not open decrypts to no ticket at all, so dp9ik's server finds it is not
   # one for the server, and factotum logs the failure, as 9front's does without -d.
   @FOG_LOGIN_008
+  @needs_9front
   Scenario: A call whose ticket the host owner's key does not open is refused, and the host owner's factotum logs why
     When the host stops and boots again, its sealed key made from a password the auth server does not know
     And 9front runs "rcpu -h tcp!fog!17019 -u glenda -c 'cat /dev/user'"
@@ -108,6 +110,7 @@ Feature: A first session on a Fog host booted from its gefs store
   # factotum, whose secstore asks on drawterm's console for the password again, and says on it
   # whose store it logged in to.
   @FOG_LOGIN_009
+  @needs_drawterm
   Scenario: A drawterm session's factotum takes the user's keys from secstore
     Given glenda's secstore on the host holds the file "factotum" with "key proto=dp9ik dom=fog user=glenda !password=secretpw\nkey proto=pass server=example user=glenda !password=x"
     And fog has run "-u glenda -c /sys/lib/newuser"

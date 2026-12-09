@@ -1,4 +1,5 @@
 @fog_authfid
+@needs_swtpm
 Feature: A 9P export authenticates attaches with dp9ik as 9front's lib9p and factotum do
   Tauth opens an authentication fid on which the server speaks factotum's p9any server role,
   offering only dp9ik for its auth domain, under the key the keyfs holds for its auth id.

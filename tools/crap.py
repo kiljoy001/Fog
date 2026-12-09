@@ -66,6 +66,22 @@ def default_exclusion_reason(method: dict[str, object]) -> str | None:
     return None
 
 
+def load_accepted(path: Path) -> dict[tuple[str, str], dict[str, object]]:
+    """The methods explicitly accepted at their recorded CRAP score, by class and method."""
+    data = json.loads(path.read_text())
+    accepted: dict[tuple[str, str], dict[str, object]] = {}
+    for entry in data.get("methods", []):
+        accepted[(str(entry["class"]), str(entry["method"]))] = entry
+    return accepted
+
+
+def accepted_at(entry: dict[str, object], method: dict[str, object]) -> bool:
+    """Whether a method is still at the debt accepted for it, by complexity when it is recorded."""
+    if "complexity" in entry:
+        return float(method["complexity"]) <= float(entry["complexity"])
+    return round(float(method["crap"]), 2) <= round(float(entry["crap"]), 2)
+
+
 def parse(report: Path) -> list[dict[str, object]]:
     root = ET.parse(report).getroot()
     methods: list[dict[str, object]] = []
@@ -106,6 +122,7 @@ def main() -> int:
     parser.add_argument("--json", type=Path)
     parser.add_argument("--fail-over", type=float)
     parser.add_argument("--target", type=float, default=15.0)
+    parser.add_argument("--accepted", type=Path, help="methods accepted at their recorded CRAP score")
     parser.add_argument("--raw", action="store_true", help="include compiler/test-support noise")
     args = parser.parse_args()
 
@@ -134,7 +151,19 @@ def main() -> int:
         return 2
 
     methods.sort(key=lambda method: -float(method["crap"]))
-    crappy = [method for method in methods if float(method["crap"]) > args.threshold]
+    accepted_entries = load_accepted(args.accepted) if args.accepted else {}
+    accepted_methods: list[dict[str, object]] = []
+    gate_methods: list[dict[str, object]] = []
+    for method in methods:
+        entry = accepted_entries.get((str(method["class"]), str(method["method"])))
+        if entry is not None and accepted_at(entry, method):
+            accepted_method = dict(method)
+            accepted_method["accepted_reason"] = entry.get("reason", "accepted")
+            accepted_methods.append(accepted_method)
+        else:
+            gate_methods.append(method)
+
+    crappy = [method for method in gate_methods if float(method["crap"]) > args.threshold]
     total_complexity = sum(float(method["complexity"]) for method in methods)
     weighted_coverage = (
         sum(float(method["coverage"]) * float(method["complexity"]) for method in methods)
@@ -142,25 +171,35 @@ def main() -> int:
         if total_complexity else 0.0
     )
     bands = collections.Counter(str(method["risk"]) for method in methods)
+    highest = gate_methods[0] if gate_methods else None
 
     print(f"CRAP report - {report}")
     print(f"  methods analysed      {len(methods)}")
     if not args.raw:
         print(f"  methods excluded      {len(excluded)}  (use --raw for all Cobertura methods)")
+    if accepted_methods:
+        print(f"  methods accepted      {len(accepted_methods)}  ({args.accepted})")
     print(
         f"  risk bands            low {bands['low']}, moderate {bands['moderate']}, "
         f"high {bands['high']}, critical {bands['critical']}"
     )
     print(f"  above threshold ({args.threshold:g}) {len(crappy)}")
     print(f"  mean CRAP             {sum(float(method['crap']) for method in methods) / len(methods):.2f}")
-    print(f"  max CRAP              {float(methods[0]['crap']):.2f}  ({methods[0]['method']})")
+    if highest is not None:
+        print(f"  max CRAP              {float(highest['crap']):.2f}  ({highest['method']})")
+    else:
+        print("  max CRAP              none over the accepted set")
     print(f"  mean complexity       {total_complexity / len(methods):.2f}")
     print(f"  complexity-weighted coverage  {weighted_coverage:.2%}")
     print()
 
     print(f"  {'CRAP':>7}  {'cplx':>4}  {'cov':>7}  method")
+    accepted_keys = {(str(method["class"]), str(method["method"])) for method in accepted_methods}
     for method in methods[:args.top]:
-        flag = "!" if float(method["crap"]) > args.threshold else " "
+        if (str(method["class"]), str(method["method"])) in accepted_keys:
+            flag = "a"
+        else:
+            flag = "!" if float(method["crap"]) > args.threshold else " "
         short = str(method["class"]).split(".")[-1]
         print(
             f" {flag}{float(method['crap']):>7.2f}  {float(method['complexity']):>4.0f}  "
@@ -198,24 +237,26 @@ def main() -> int:
         args.json.parent.mkdir(parents=True, exist_ok=True)
         args.json.write_text(json.dumps({
             "summary": {
-                "methods": len(methods),
+                "methods": len(gate_methods),
+                "accepted_methods": len(accepted_methods),
                 "excluded_methods": len(excluded),
                 "risk_bands": dict(bands),
                 "above_threshold": len(crappy),
                 "threshold": args.threshold,
                 "mean_crap": round(sum(float(method["crap"]) for method in methods) / len(methods), 3),
-                "max_crap": methods[0]["crap"],
+                "max_crap": highest["crap"] if highest is not None else 0.0,
                 "mean_complexity": round(total_complexity / len(methods), 3),
                 "weighted_coverage": round(weighted_coverage, 5),
             },
-            "methods": methods,
+            "methods": gate_methods,
+            "accepted": accepted_methods,
             "excluded": excluded,
         }, indent=2))
         print(f"\n  wrote {args.json}")
 
-    if args.fail_over is not None and float(methods[0]["crap"]) > args.fail_over:
+    if args.fail_over is not None and highest is not None and float(highest["crap"]) > args.fail_over:
         print(
-            f"\nFAIL: max CRAP {float(methods[0]['crap']):.2f} exceeds limit {args.fail_over:g}",
+            f"\nFAIL: max CRAP {float(highest['crap']):.2f} exceeds limit {args.fail_over:g}",
             file=sys.stderr,
         )
         return 1

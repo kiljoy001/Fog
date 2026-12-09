@@ -26,6 +26,11 @@ Fog maintains an exceptionally rigorous software verification process. Every com
 └────────────────────────────────────────────────────────────────────────┘
 ```
 
+Methods already above the CRAP limit when it was first enforced are recorded, with the complexity
+they were accepted at, in [`quality/crap-accepted.json`](../quality/crap-accepted.json). The gate
+still fails if one of them grows more complex or if any other method exceeds the limit; splitting
+an accepted method below the limit needs no change to the file.
+
 ---
 
 ## 2. Executable Specifications (BDD with Reqnroll)
@@ -41,6 +46,34 @@ Every scenario is checked in CI and can be executed with standard test runners:
 ```sh
 dotnet test NinePSharp.Fog.Kernel.Tests/NinePSharp.Fog.Kernel.Tests.csproj
 ```
+
+### Opt-in tests that need this machine
+
+Scenarios that boot the 9front amd64 ISO in QEMU are tagged `@needs_9front`: the
+`NinePSharp.Fog.Namespaces.Tests` interoperability scenarios and the `NinePSharp.Fog.Rc.Tests`
+ones that drive a stock 9front terminal (rcpu, secstore). They need `qemu-system-x86_64` on the
+path and an ISO at `FOG_9FRONT_ISO`, or at `~/9front/current.iso` when that is unset.
+
+Other scenarios launch another program that a bare runner may not have. Each has a tag, an
+environment variable that names the program, and is filtered out only while the program is
+missing:
+
+| Tag | Program | Names it |
+| --- | --- | --- |
+| `@needs_9front` | `qemu-system-x86_64` and the 9front ISO | `FOG_9FRONT_ISO` |
+| `@needs_drawterm` | `drawterm` | `FOG_DRAWTERM` |
+| `@needs_swtpm` | `swtpm` | `FOG_SWTPM` |
+| `@needs_openssl` | `openssl` | `FOG_OPENSSL` |
+
+`scripts/run-quality.sh` passes a `--filter` excluding each missing program's tag to every
+`dotnet test`; when every program is present it passes no filter at all. Setting the environment
+variable or putting the program on the path makes its tag run again. An explicit setting that
+names a file that is not there is a failure, not a skip, as is a configured program that then
+cannot start.
+
+The Rc syntax, execution and interactive scenarios themselves do not need 9front: their expected
+text was recorded from it. When an ISO is configured they also compare each scenario against
+9front's own rc; without one that comparison is left out.
 
 ---
 

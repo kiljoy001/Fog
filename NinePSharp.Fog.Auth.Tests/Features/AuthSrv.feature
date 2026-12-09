@@ -1,4 +1,5 @@
 @fog_authsrv
+@needs_swtpm
 Feature: Fog issues dp9ik tickets as 9front authsrv does
   The host is the auth server for its authdom. It answers ticket requests on TCP with the
   semantics of 9front sys/src/cmd/auth/authsrv.c run as "authsrv -N": AuthPAK establishes a

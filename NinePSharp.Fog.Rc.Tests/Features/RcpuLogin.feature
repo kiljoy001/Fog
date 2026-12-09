@@ -1,4 +1,5 @@
 @fog_login
+@needs_9front
 Feature: Stock 9front rcpu runs rc on Fog through tcp17019
   Fog runs aux/listen with tcp17019, as a 9front CPU server does. A call authenticates with p9any
   and dp9ik through the host owner's factotum, is encrypted with TLS-PSK keyed by the session
@@ -6,7 +7,9 @@ Feature: Stock 9front rcpu runs rc on Fog through tcp17019
   served back over the same conversation and mounted at /mnt/term. 9front runs unchanged in QEMU
   from its release ISO; its ndb names Fog's auth server for the domain "fog". dp9ik.net's client,
   which fog is to be built on, logs in the same way, its tickets got from the same auth server.
-  Scenarios are skipped unless FOG_9FRONT_ISO names a 9front amd64 ISO and qemu-system-x86_64 is on the path.
+  These scenarios need FOG_9FRONT_ISO, or ~/9front/current.iso, and qemu-system-x86_64 on the
+  path: they are tagged @needs_9front, so the quality gate filters them out when no ISO is
+  configured, and asking for them without one fails rather than skipping.
 
   Background:
     Given a Fog host listening on tcp port 17019, and the auth server for the domain "fog" on 567

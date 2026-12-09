@@ -88,9 +88,14 @@ public sealed class RcSyntaxSteps
 
     private async Task ReadAsync(byte[] bytes) => reader = await RcReader.ReadAsync(bytes, File, interactive: false);
 
-    // 9front's rc, given the same script, prints the same text. A null text is made by setup.
+    // 9front's rc, given the same script, prints the same text; on a machine with no 9front
+    // configured the oracle leaves the comparison out. A null text is made by setup.
     private async Task AgreeWithNineFront(string? text, string expected)
     {
-        Assert.Equal(expected + "\n", await NineFrontOracle.AskAsync(text is null ? setup! : "cat >" + File + " <<'EOF9'\n" + text + "\nEOF9", "@{rfork e; rc " + File + " >[2=1] </dev/null}"));
+        string? nineFront = await NineFrontOracle.AskAsync(text is null ? setup! : "cat >" + File + " <<'EOF9'\n" + text + "\nEOF9", "@{rfork e; rc " + File + " >[2=1] </dev/null}");
+        if (nineFront is not null)
+        {
+            Assert.Equal(expected + "\n", nineFront);
+        }
     }
 }

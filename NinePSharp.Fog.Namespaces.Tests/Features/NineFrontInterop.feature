@@ -1,10 +1,13 @@
 @fog_interop
+@needs_9front
 Feature: A stock 9front terminal logs in to Fog and mounts its namespace
   9front runs unchanged in QEMU from its release ISO, with only a serial console set in plan9.ini.
   Its ndb names Fog's auth server for the auth domain, its factotum holds glenda's dp9ik key, and
   srv(4) mounts Fog's plain user listener, authenticating on the afid through factotum and Fog's
-  auth server as a 9front file server would. Scenarios are skipped unless FOG_9FRONT_ISO names a
-  9front amd64 ISO and qemu-system-x86_64 is on the path.
+  auth server as a 9front file server would. These scenarios need FOG_9FRONT_ISO, or
+  ~/9front/current.iso, and qemu-system-x86_64 on the path: they are tagged @needs_9front, so the
+  quality gate filters them out when no ISO is configured, and asking for them without one fails
+  rather than skipping.
 
   Background:
     Given a Fog host for the auth domain "fog.example" as "fog" with keyfs users

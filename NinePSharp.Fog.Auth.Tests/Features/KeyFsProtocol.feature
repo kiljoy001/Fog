@@ -1,4 +1,5 @@
 @fog_keyfs_protocol
+@needs_swtpm
 Feature: The keyfs tree speaks 9P2000 as keyfs.c does
   The admin socket serves the keyfs tree over 9P2000 with keyfs.c's messages and errors:
   version negotiation, per-connection fids, walks, qids, directory reads and stat. Each

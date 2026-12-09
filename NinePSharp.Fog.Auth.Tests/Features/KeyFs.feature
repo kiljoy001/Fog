@@ -1,4 +1,5 @@
 @fog_keyfs
+@needs_swtpm
 Feature: Fog keeps its authentication database as 9front keyfs does
   The host is the auth server for its authdom. Its user database is served as the
   keyfs(4) two-level tree, /mnt/keys/{user}/{key,aeskey,pakhash,secret,log,status,
