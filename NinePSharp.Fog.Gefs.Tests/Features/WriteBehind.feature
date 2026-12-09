@@ -53,6 +53,7 @@ Feature: A change finishes before its blocks are written, and a commit waits onl
     And a commit starts, and stops at its first device flush
     And the device holds its next write
     And adm writes "again" to notes at offset 0 at time 300
+    And the change's write reaches the device
     And the device lets the flush go
     Then the commit finishes
     When the device lets the write go
