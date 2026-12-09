@@ -371,6 +371,7 @@ Feature: Dis programs run as Fog processes with the kernel as Sys
     When a process execs /bin/sysreadn with argv "sysreadn"
     Then it prints, with the kernel's own error texts
       """
+      mount nil old -1: <empty path>
       mount 0
       readn 2: server read error
 
@@ -386,6 +387,26 @@ Feature: Dis programs run as Fog processes with the kernel as Sys
     Given the <bits>-bit fixture "sysreadnpipe.b" installed at /bin/sysreadnpipe
     When a process execs /bin/sysreadnpipe with argv "sysreadnpipe"
     Then it prints "readn 4 abcd\n"
+
+    Examples:
+      | bits |
+      | 64   |
+      | 32   |
+
+  @FOG_DIS_34
+  Scenario Outline: a Sys result goes into the variable it already holds
+    Given the <bits>-bit fixture "sysreuse.b" installed at /bin/sysreuse
+    And "/tmp/f" holds "hello"
+    When a process execs /bin/sysreuse with argv "sysreuse"
+    Then it prints, with the kernel's own error texts
+      """
+      pipe bad -1
+      pipe ok 0
+      stat ok 0 5 0
+      stat bad -1 0 1
+      fversion -1 1: not supported
+
+      """
 
     Examples:
       | bits |

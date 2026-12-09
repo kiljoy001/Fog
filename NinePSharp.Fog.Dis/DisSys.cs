@@ -277,8 +277,8 @@ internal static class DisSys
 
                     int size = DisDir.Size(vm.Layout);
 
-                    // Stryker disable once all : a native Dir array's type id is unused; its size and pointer map are what the heap reads
-                    var type = new DisTypeDescriptor { Id = -1, Size = size, PointerMap = [0xf0], FileOffset = 0 };
+                    // A synthetic Dir array type: id 0, as the heap reads only its size and pointer map.
+                    var type = new DisTypeDescriptor { Id = 0, Size = size, PointerMap = [0xf0], FileOffset = 0 };
                     DisArray entries = vm.Heap.AllocateArray(type, result.Entries.Count);
                     for (int i = 0; i < result.Entries.Count; i++)
                     {
@@ -313,8 +313,6 @@ internal static class DisSys
         {
             int fd = Fd(vm, frame, 0);
             int afd = Fd(vm, frame, 1);
-
-            // Stryker disable once all : ReadArgString gives a nil Limbo string as "" already, as string2c does; this coalesce is the nullable guard
             string old = vm.ReadArgString(frame, 2) ?? string.Empty;
             var flags = (MountFlags)vm.ReadArgWord(frame, 3);
 
@@ -357,8 +355,6 @@ internal static class DisSys
             {
                 vm.Layout.WriteHandle(fds.Data, fds.Offset, NewFd(vm, ends.First));
                 vm.Layout.WriteHandle(fds.Data, fds.Offset + fds.ElementType.Size, NewFd(vm, ends.Second));
-
-                // Stryker disable once Statement : a successful pipe returns 0, which is the return slot's default
                 vm.SetReturnWord(frame, 0);
             });
         }
@@ -396,11 +392,7 @@ internal static class DisSys
         // module loads but the call fails, never succeeding silently.
         public void Fversion(DisVm vm, DisFrame frame)
         {
-            (byte[] buffer, int offset) = vm.ReturnStorage(frame);
-            vm.Layout.WriteWord(buffer, offset, -1);
-
-            // Stryker disable once all : the VM's return tuple starts with nil handles, so this write is the contract made explicit
-            vm.Layout.WriteHandle(buffer, offset + vm.Layout.WordBytes, -1);
+            vm.SetReturnTwoHandles(frame, -1, -1);
             vm.LastError = NotSupported;
         }
 

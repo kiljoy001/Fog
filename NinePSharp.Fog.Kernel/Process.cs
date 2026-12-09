@@ -532,6 +532,11 @@ public sealed partial class Process
             throw new SyscallException(Errors.NoAttach);
         }
 
+        if (NamecProblem(old) is { } problem)
+        {
+            throw new SyscallException(problem);
+        }
+
         DescriptorLease transport = await TransportAsync(fd);
         uint afid = NinePConstants.NoFid;
         if (afd >= 0)

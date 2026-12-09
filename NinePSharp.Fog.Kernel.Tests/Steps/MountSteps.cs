@@ -512,6 +512,16 @@ public sealed class MountSteps(KernelDriver driver) : IAsyncDisposable
     [Then(@"^the call fails with ""(.*)""$")]
     public void ThenFails(string message) => Assert.Equal(message, failure);
 
+    [Then(@"^the call fails as bind does for ""(.*)""$")]
+    public async Task ThenFailsAsBind(string old)
+    {
+        string expected = (await Assert.ThrowsAsync<SyscallException>(() => Init.BindAsync("/tmp", old, MountFlags.Replace).AsTask().WaitAsync(Bound))).Message;
+        Assert.Equal(expected, failure);
+    }
+
+    [Then("^the server saw no request$")]
+    public void ThenServerSawNoRequest() => Assert.Equal(0, server.Versions);
+
     [Then(@"^no message on the connection carried more than (\d+) bytes of data$")]
     public void ThenLargest(int bytes) => Assert.InRange(server.LargestData, 1, bytes);
 

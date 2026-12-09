@@ -392,6 +392,17 @@ Feature: mount speaks 9P to a file server over a descriptor, as 9front's devmnt 
     Then the call fails with "fd out of range or not open"
     And the iounit returned is 0
 
+  @FOG_KERNEL_084
+  Scenario Outline: mount refuses an empty or malformed old name as bind does, before the connection is used
+    When the process tries to mount descriptor 3 on <old>
+    Then the call fails as bind does for <old>
+    And the server saw no request
+
+    Examples:
+      | old |
+      | ""  |
+      | " " |
+
   @FOG_KERNEL_081
   Scenario: fauth gives a channel on the connection to authenticate on, and mount attaches through it
     Given the server authenticates

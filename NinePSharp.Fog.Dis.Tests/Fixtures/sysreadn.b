@@ -16,6 +16,8 @@ init(nil: ref Draw->Context, nil: list of string)
 {
 	sys = load Sys Sys->PATH;
 	c := sys->fildes(3);
+	c2 := sys->fildes(3);
+	sys->print("mount nil old %d: %r\n", sys->mount(c2, nil, nil, Sys->MREPL, nil));
 	sys->print("mount %d\n", sys->mount(c, nil, "/n", Sys->MREPL, nil));
 	f := sys->open("/n/slow", Sys->OREAD);
 	b := array[4] of byte;
