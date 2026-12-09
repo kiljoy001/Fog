@@ -1,4 +1,5 @@
 @fog_authpass
+@needs_swtpm
 Feature: Users change their password and secret as 9front passwd does
   The auth server answers AuthPass as 9front authsrv's changepasswd does, for passwd(1):
   after an AuthPAK exchange for the uid alone, it sends an AuthTp ticket under that PAK key and

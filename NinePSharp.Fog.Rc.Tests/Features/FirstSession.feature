@@ -110,6 +110,7 @@ Feature: A first session on a Fog host booted from its gefs store
   # factotum, whose secstore asks on drawterm's console for the password again, and says on it
   # whose store it logged in to.
   @FOG_LOGIN_009
+  @needs_drawterm
   Scenario: A drawterm session's factotum takes the user's keys from secstore
     Given glenda's secstore on the host holds the file "factotum" with "key proto=dp9ik dom=fog user=glenda !password=secretpw\nkey proto=pass server=example user=glenda !password=x"
     And fog has run "-u glenda -c /sys/lib/newuser"

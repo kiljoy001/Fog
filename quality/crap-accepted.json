@@ -1,0 +1,382 @@
+{
+  "methods": [
+    {
+      "class": "NinePSharp.Fog.Commands.Awk/<ActionAsync>d__229",
+      "method": "MoveNext()",
+      "complexity": 212.0,
+      "crap": 212.0,
+      "reason": "compiler-generated async state machine; the source method is the unit"
+    },
+    {
+      "class": "NinePSharp.Fog.Commands.Sed/<FcompAsync>d__69",
+      "method": "MoveNext()",
+      "complexity": 174.0,
+      "crap": 174.04,
+      "reason": "compiler-generated async state machine; the source method is the unit"
+    },
+    {
+      "class": "NinePSharp.Fog.Commands.Awk/<YylexAsync>d__217",
+      "method": "MoveNext()",
+      "complexity": 136.0,
+      "crap": 136.04,
+      "reason": "compiler-generated async state machine; the source method is the unit"
+    },
+    {
+      "class": "NinePSharp.Fog.Kernel.Libc",
+      "method": "Xdtoa(System.Double,System.Char,System.Int32,System.String)",
+      "complexity": 110.0,
+      "crap": 110.02,
+      "reason": "port of 9front C under test; accepted until split below the limit"
+    },
+    {
+      "class": "NinePSharp.Fog.Commands.Sort/<DoargsAsync>d__62",
+      "method": "MoveNext()",
+      "complexity": 105.0,
+      "crap": 105.01,
+      "reason": "compiler-generated async state machine; the source method is the unit"
+    },
+    {
+      "class": "NinePSharp.Fog.Commands.Tm",
+      "method": "Format(System.String,System.String&)",
+      "complexity": 100.0,
+      "crap": 100.0,
+      "reason": "port of 9front C under test; accepted until split below the limit"
+    },
+    {
+      "class": "NinePSharp.Fog.Kernel.Libc",
+      "method": "Strtod(System.String,System.Int32&)",
+      "complexity": 96.0,
+      "crap": 96.0,
+      "reason": "port of 9front C under test; accepted until split below the limit"
+    },
+    {
+      "class": "NinePSharp.Fog.Commands.Sort",
+      "method": "DokeyGn(NinePSharp.Fog.Commands.Sort/Key,System.Byte[],System.Int32,System.Int32,NinePSharp.Fog.Commands.Sort/Field)",
+      "complexity": 95.0,
+      "crap": 95.0,
+      "reason": "port of 9front C under test; accepted until split below the limit"
+    },
+    {
+      "class": "NinePSharp.Fog.Commands.Awk",
+      "method": "ProcAsync(System.Object[],System.Int32)",
+      "complexity": 91.0,
+      "crap": 91.14,
+      "reason": "port of 9front C under test; accepted until split below the limit"
+    },
+    {
+      "class": "NinePSharp.Fog.Kernel.Libc",
+      "method": "Ifmt(NinePSharp.Fog.Kernel.Libc/Fmt)",
+      "complexity": 88.0,
+      "crap": 88.0,
+      "reason": "port of 9front C under test; accepted until split below the limit"
+    },
+    {
+      "class": "NinePSharp.Fog.Kernel.Libc",
+      "method": "Verb(NinePSharp.Fog.Kernel.Libc/Fmt,System.UInt32)",
+      "complexity": 76.0,
+      "crap": 76.0,
+      "reason": "port of 9front C under test; accepted until split below the limit"
+    },
+    {
+      "class": "NinePSharp.Fog.Commands.Awk/<FormatAsync>d__312",
+      "method": "MoveNext()",
+      "complexity": 74.0,
+      "crap": 74.0,
+      "reason": "compiler-generated async state machine; the source method is the unit"
+    },
+    {
+      "class": "NinePSharp.Fog.Commands.Regexp",
+      "method": "Rregexec(System.UInt32[],NinePSharp.Fog.Commands.Regexp/Resub[],System.Int32)",
+      "complexity": 69.0,
+      "crap": 69.22,
+      "reason": "port of 9front C under test; accepted until split below the limit"
+    },
+    {
+      "class": "NinePSharp.Fog.Commands.Grep/<SearchAsync>d__90",
+      "method": "MoveNext()",
+      "complexity": 68.0,
+      "crap": 68.01,
+      "reason": "compiler-generated async state machine; the source method is the unit"
+    },
+    {
+      "class": "NinePSharp.Fog.Commands.Sed/<CommandAsync>d__89",
+      "method": "MoveNext()",
+      "complexity": 65.0,
+      "crap": 65.05,
+      "reason": "compiler-generated async state machine; the source method is the unit"
+    },
+    {
+      "class": "NinePSharp.Fog.Commands.Awk/<SplitAsync>d__321",
+      "method": "MoveNext()",
+      "complexity": 60.0,
+      "crap": 60.0,
+      "reason": "compiler-generated async state machine; the source method is the unit"
+    },
+    {
+      "class": "NinePSharp.Fog.Commands.Tail/<MainAsync>d__13",
+      "method": "MoveNext()",
+      "complexity": 58.0,
+      "crap": 58.49,
+      "reason": "compiler-generated async state machine; the source method is the unit"
+    },
+    {
+      "class": "NinePSharp.Fog.Commands.Sort",
+      "method": "Skip(System.Byte[],System.Int32,System.Int32,System.Boolean,System.Boolean)",
+      "complexity": 58.0,
+      "crap": 58.04,
+      "reason": "port of 9front C under test; accepted until split below the limit"
+    },
+    {
+      "class": "NinePSharp.Fog.Commands.Sort/<MakemapdAsync>d__66",
+      "method": "MoveNext()",
+      "complexity": 58.0,
+      "crap": 58.0,
+      "reason": "compiler-generated async state machine; the source method is the unit"
+    },
+    {
+      "class": "NinePSharp.Fog.Commands.Xd/<MainAsync>d__16",
+      "method": "MoveNext()",
+      "complexity": 56.0,
+      "crap": 57.21,
+      "reason": "compiler-generated async state machine; the source method is the unit"
+    },
+    {
+      "class": "NinePSharp.Fog.Commands.Grep/<YylexAsync>d__68",
+      "method": "MoveNext()",
+      "complexity": 55.0,
+      "crap": 55.0,
+      "reason": "compiler-generated async state machine; the source method is the unit"
+    },
+    {
+      "class": "NinePSharp.Fog.Commands.Du/<MainAsync>d__16",
+      "method": "MoveNext()",
+      "complexity": 54.0,
+      "crap": 54.03,
+      "reason": "compiler-generated async state machine; the source method is the unit"
+    },
+    {
+      "class": "NinePSharp.Fog.Commands.Awk/<RunMainAsync>d__78",
+      "method": "MoveNext()",
+      "complexity": 54.0,
+      "crap": 54.02,
+      "reason": "compiler-generated async state machine; the source method is the unit"
+    },
+    {
+      "class": "NinePSharp.Fog.Commands.Secstore/<RunAsync>d__12",
+      "method": "MoveNext()",
+      "complexity": 54.0,
+      "crap": 54.02,
+      "reason": "compiler-generated async state machine; the source method is the unit"
+    },
+    {
+      "class": "NinePSharp.Fog.Commands.Awk/<StringAsync>d__220",
+      "method": "MoveNext()",
+      "complexity": 52.0,
+      "crap": 52.0,
+      "reason": "compiler-generated async state machine; the source method is the unit"
+    },
+    {
+      "class": "NinePSharp.Fog.Commands.Secstore/<LoginAsync>d__19",
+      "method": "MoveNext()",
+      "complexity": 52.0,
+      "crap": 52.0,
+      "reason": "compiler-generated async state machine; the source method is the unit"
+    },
+    {
+      "class": "NinePSharp.Fog.Commands.Secstore2/<RunAsync>d__8",
+      "method": "MoveNext()",
+      "complexity": 48.0,
+      "crap": 51.98,
+      "reason": "compiler-generated async state machine; the source method is the unit"
+    },
+    {
+      "class": "NinePSharp.Fog.Commands.Awk/<FldbldAsync>d__412",
+      "method": "MoveNext()",
+      "complexity": 48.0,
+      "crap": 48.04,
+      "reason": "compiler-generated async state machine; the source method is the unit"
+    },
+    {
+      "class": "NinePSharp.Fog.Commands.Awk/<YyparseAsync>d__225",
+      "method": "MoveNext()",
+      "complexity": 48.0,
+      "crap": 48.02,
+      "reason": "compiler-generated async state machine; the source method is the unit"
+    },
+    {
+      "class": "NinePSharp.Fog.Commands.Diff/<ChangeAsync>d__53",
+      "method": "MoveNext()",
+      "complexity": 48.0,
+      "crap": 48.0,
+      "reason": "compiler-generated async state machine; the source method is the unit"
+    },
+    {
+      "class": "NinePSharp.Fog.Commands.Diff/<DiffdirAsync>d__42",
+      "method": "MoveNext()",
+      "complexity": 40.0,
+      "crap": 45.21,
+      "reason": "compiler-generated async state machine; the source method is the unit"
+    },
+    {
+      "class": "NinePSharp.Fog.Commands.Argon2",
+      "method": "Argon2id(System.Span`1<System.Byte>,System.ReadOnlySpan`1<System.Byte>,System.ReadOnlySpan`1<System.Byte>,System.UInt32,System.UInt32,System.UInt32,System.ReadOnlySpan`1<System.Byte>,System.ReadOnlySpan`1<System.Byte>)",
+      "complexity": 44.0,
+      "crap": 44.0,
+      "reason": "port of 9front C under test; accepted until split below the limit"
+    },
+    {
+      "class": "NinePSharp.Fog.Commands.Awk/<EprintAsync>d__84",
+      "method": "MoveNext()",
+      "complexity": 44.0,
+      "crap": 44.0,
+      "reason": "compiler-generated async state machine; the source method is the unit"
+    },
+    {
+      "class": "NinePSharp.Fog.Commands.Awk/<QuotedAsync>d__343",
+      "method": "MoveNext()",
+      "complexity": 36.0,
+      "crap": 43.13,
+      "reason": "compiler-generated async state machine; the source method is the unit"
+    },
+    {
+      "class": "NinePSharp.Fog.Commands.Cmp/<CompareAsync>d__12",
+      "method": "MoveNext()",
+      "complexity": 42.0,
+      "crap": 42.03,
+      "reason": "compiler-generated async state machine; the source method is the unit"
+    },
+    {
+      "class": "NinePSharp.Fog.Commands.Awk/<BltinAsync>d__328",
+      "method": "MoveNext()",
+      "complexity": 41.0,
+      "crap": 41.84,
+      "reason": "compiler-generated async state machine; the source method is the unit"
+    },
+    {
+      "class": "NinePSharp.Fog.Commands.Tlssrv/<MainAsync>d__2",
+      "method": "MoveNext()",
+      "complexity": 40.0,
+      "crap": 40.47,
+      "reason": "compiler-generated async state machine; the source method is the unit"
+    },
+    {
+      "class": "NinePSharp.Fog.Commands.Awk/<CompreAsync>d__342",
+      "method": "MoveNext()",
+      "complexity": 40.0,
+      "crap": 40.0,
+      "reason": "compiler-generated async state machine; the source method is the unit"
+    },
+    {
+      "class": "NinePSharp.Fog.Commands.Chmod",
+      "method": "Parsemode(System.String)",
+      "complexity": 40.0,
+      "crap": 40.0,
+      "reason": "port of 9front C under test; accepted until split below the limit"
+    },
+    {
+      "class": "NinePSharp.Fog.Commands.Secstore/<GetfileAsync>d__13",
+      "method": "MoveNext()",
+      "complexity": 40.0,
+      "crap": 40.0,
+      "reason": "compiler-generated async state machine; the source method is the unit"
+    },
+    {
+      "class": "NinePSharp.Fog.Commands.Secstored/<OperateAsync>d__20",
+      "method": "MoveNext()",
+      "complexity": 40.0,
+      "crap": 40.0,
+      "reason": "compiler-generated async state machine; the source method is the unit"
+    },
+    {
+      "class": "NinePSharp.Fog.Commands.Diff/<MainAsync>d__13",
+      "method": "MoveNext()",
+      "complexity": 39.0,
+      "crap": 39.06,
+      "reason": "compiler-generated async state machine; the source method is the unit"
+    },
+    {
+      "class": "NinePSharp.Fog.Kernel.Libc",
+      "method": "Quotestrfmt(NinePSharp.Fog.Kernel.Libc/Fmt,System.Byte[])",
+      "complexity": 38.0,
+      "crap": 38.0,
+      "reason": "port of 9front C under test; accepted until split below the limit"
+    },
+    {
+      "class": "NinePSharp.Fog.Commands.Awk/<OpenfileAsync>d__332",
+      "method": "MoveNext()",
+      "complexity": 38.0,
+      "crap": 38.0,
+      "reason": "compiler-generated async state machine; the source method is the unit"
+    },
+    {
+      "class": "NinePSharp.Fog.Commands.Awk/<CallAsync>d__295",
+      "method": "MoveNext()",
+      "complexity": 36.0,
+      "crap": 36.01,
+      "reason": "compiler-generated async state machine; the source method is the unit"
+    },
+    {
+      "class": "NinePSharp.Fog.Commands.Awk/<GettokAsync>d__214",
+      "method": "MoveNext()",
+      "complexity": 36.0,
+      "crap": 36.0,
+      "reason": "compiler-generated async state machine; the source method is the unit"
+    },
+    {
+      "class": "NinePSharp.Fog.Commands.Tail/<KeepAsync>d__19",
+      "method": "MoveNext()",
+      "complexity": 34.0,
+      "crap": 34.05,
+      "reason": "compiler-generated async state machine; the source method is the unit"
+    },
+    {
+      "class": "NinePSharp.Fog.Commands.Awk/<AssignAsync>d__317",
+      "method": "MoveNext()",
+      "complexity": 34.0,
+      "crap": 34.02,
+      "reason": "compiler-generated async state machine; the source method is the unit"
+    },
+    {
+      "class": "NinePSharp.Fog.Commands.Password/<GetAsync>d__3",
+      "method": "MoveNext()",
+      "complexity": 34.0,
+      "crap": 34.0,
+      "reason": "compiler-generated async state machine; the source method is the unit"
+    },
+    {
+      "class": "NinePSharp.Fog.Commands.Seq/<MainAsync>d__7",
+      "method": "MoveNext()",
+      "complexity": 32.0,
+      "crap": 32.06,
+      "reason": "compiler-generated async state machine; the source method is the unit"
+    },
+    {
+      "class": "NinePSharp.Fog.Commands.Tr/<GetruneAsync>d__31",
+      "method": "MoveNext()",
+      "complexity": 32.0,
+      "crap": 32.06,
+      "reason": "compiler-generated async state machine; the source method is the unit"
+    },
+    {
+      "class": "NinePSharp.Fog.Commands.Sed/<MainAsync>d__53",
+      "method": "MoveNext()",
+      "complexity": 32.0,
+      "crap": 32.02,
+      "reason": "compiler-generated async state machine; the source method is the unit"
+    },
+    {
+      "class": "NinePSharp.Fog.Commands.Grep",
+      "method": "Re2class(System.String)",
+      "complexity": 32.0,
+      "crap": 32.0,
+      "reason": "port of 9front C under test; accepted until split below the limit"
+    },
+    {
+      "class": "NinePSharp.Fog.Commands.Regexp/Parselex",
+      "method": "Getclass()",
+      "complexity": 32.0,
+      "crap": 32.0,
+      "reason": "port of 9front C under test; accepted until split below the limit"
+    }
+  ]
+}

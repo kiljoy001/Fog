@@ -246,6 +246,7 @@ public sealed class ListenerBoundaryTests
     }
 
     [Fact]
+    [Trait("Category", "needs_openssl")]
     public async Task AReconnectingNodeCannotResumeItsTlsSession()
     {
         using var fixture = new ControlFixture();
@@ -281,13 +282,7 @@ public sealed class ListenerBoundaryTests
 
     private static async Task<string> OpenSslAsync(string[] arguments)
     {
-        var start = new ProcessStartInfo("openssl") { RedirectStandardInput = true, RedirectStandardOutput = true, RedirectStandardError = true };
-        foreach (string argument in arguments)
-        {
-            start.ArgumentList.Add(argument);
-        }
-
-        using Process process = Process.Start(start)!;
+        using Process process = OpenSsl.Start(arguments);
         process.StandardInput.Close();
         using var timeout = new CancellationTokenSource(TimeSpan.FromSeconds(10));
         try

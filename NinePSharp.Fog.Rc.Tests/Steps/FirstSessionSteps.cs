@@ -184,7 +184,6 @@ public sealed class FirstSessionSteps
     [When(@"^drawterm runs ""([^""]*)"" and is given glenda's secstore password twice$")]
     public async Task WhenDrawtermRunsAsync(string args)
     {
-        var start = new System.Diagnostics.ProcessStartInfo("drawterm") { RedirectStandardInput = true, RedirectStandardOutput = true, RedirectStandardError = true, UseShellExecute = false };
         string[] words =
         [
             "-G",
@@ -193,15 +192,10 @@ public sealed class FirstSessionSteps
             "-s", $"tcp!127.0.0.1!{network.HostPort(5356)}",
             .. Words(args),
         ];
-        foreach (string word in words)
-        {
-            start.ArgumentList.Add(word);
-        }
 
         // An empty namespace directory, so that drawterm finds no plan9port factotum of the machine's.
         fogDirectory ??= Directory.CreateTempSubdirectory("fog-local-").FullName;
-        start.Environment["NAMESPACE"] = fogDirectory;
-        using System.Diagnostics.Process drawterm = System.Diagnostics.Process.Start(start)!;
+        using System.Diagnostics.Process drawterm = Drawterm.Start(fogDirectory, words);
         await drawterm.StandardInput.WriteAsync($"{SecstorePassword}\n{SecstorePassword}\n");
         await drawterm.StandardInput.FlushAsync();
         Task output = drawterm.StandardOutput.BaseStream.CopyToAsync(fogOutput);

@@ -22,6 +22,18 @@ internal sealed class SoftwareTpm : IDisposable
         StateDirectory = stateDirectory;
     }
 
+    internal static string Binary
+        => Environment.GetEnvironmentVariable("FOG_SWTPM") is { Length: > 0 } binary ? binary : "swtpm";
+
+    internal static bool Configured
+        => Environment.GetEnvironmentVariable("FOG_SWTPM") is { Length: > 0 }
+            || (Environment.GetEnvironmentVariable("PATH") is { } path
+                && path.Split(':').Any(directory => File.Exists(Path.Combine(directory, "swtpm"))));
+
+    // Why no software TPM can be started, or null when one can.
+    internal static string? Unavailable
+        => Configured ? null : "no swtpm on the path: set FOG_SWTPM or put swtpm on the path";
+
     internal string StateDirectory { get; }
 
     public void Dispose()
@@ -39,10 +51,15 @@ internal sealed class SoftwareTpm : IDisposable
 
     internal static SoftwareTpm Start()
     {
+        if (Unavailable is string reason)
+        {
+            throw new InvalidOperationException(reason);
+        }
+
         string state = Directory.CreateTempSubdirectory("swtpm-").FullName;
         int port = FreePort();
         int control = FreePort();
-        string swtpm = $"swtpm socket --tpm2 --tpmstate dir={state} --server type=tcp,port={port},bindaddr=127.0.0.1 " +
+        string swtpm = $"'{Binary}' socket --tpm2 --tpmstate dir={state} --server type=tcp,port={port},bindaddr=127.0.0.1 " +
             $"--ctrl type=tcp,port={control},bindaddr=127.0.0.1 --flags not-need-init,startup-clear";
         var start = new ProcessStartInfo("sh")
         {

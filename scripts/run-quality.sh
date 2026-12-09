@@ -49,20 +49,52 @@ quality() {
       /p:CoverletOutputFormat="$format" \
       /p:CoverletOutput="$output" \
       "${merge_args[@]}" \
-      "${ninefront_filter[@]}" \
+      "${resource_filter[@]}" \
       /p:Include="[NinePSharp.Fog*]*" \
       /p:Exclude="[*.Tests]*%2c[*.Fuzzer]*"
   }
 
-  # A scenario tagged @needs_9front boots 9front's ISO in QEMU. Filter them out only when this
-  # machine has neither FOG_9FRONT_ISO nor ~/9front/current.iso; with either, they run, so an
-  # explicit FOG_9FRONT_ISO naming a missing file fails loudly instead of leaving them out.
-  local ninefront_filter=()
+  # A scenario tagged for a resource boots or launches it on this machine. Each tag is filtered
+  # out only when the resource is not configured; with it configured the scenario runs, so an
+  # explicit setting that names a missing file or binary fails loudly instead of leaving it out.
+  local resource_filter=()
+  local filter_parts=()
+
   if [ -z "${FOG_9FRONT_ISO:-}" ] && [ ! -e "${HOME:-/nonexistent}/9front/current.iso" ]; then
-    ninefront_filter=(--filter "Category!=needs_9front")
+    filter_parts+=("Category!=needs_9front")
     echo "9front: no ISO configured; filtering out tests tagged @needs_9front"
   else
     echo "9front: ISO configured; tests tagged @needs_9front run"
+  fi
+
+  if [ -z "${FOG_DRAWTERM:-}" ] && ! command -v drawterm >/dev/null 2>&1; then
+    filter_parts+=("Category!=needs_drawterm")
+    echo "drawterm: no binary on the path and no FOG_DRAWTERM; filtering out tests tagged @needs_drawterm"
+  else
+    echo "drawterm: configured; tests tagged @needs_drawterm run"
+  fi
+
+  if [ -z "${FOG_SWTPM:-}" ] && ! command -v swtpm >/dev/null 2>&1; then
+    filter_parts+=("Category!=needs_swtpm")
+    echo "swtpm: no binary on the path and no FOG_SWTPM; filtering out tests tagged @needs_swtpm"
+  else
+    echo "swtpm: configured; tests tagged @needs_swtpm run"
+  fi
+
+  if [ -z "${FOG_OPENSSL:-}" ] && ! command -v openssl >/dev/null 2>&1; then
+    filter_parts+=("Category!=needs_openssl")
+    echo "openssl: no binary on the path and no FOG_OPENSSL; filtering out tests tagged @needs_openssl"
+  else
+    echo "openssl: configured; tests tagged @needs_openssl run"
+  fi
+
+  if [ ${#filter_parts[@]} -gt 0 ]; then
+    local expression="${filter_parts[0]}"
+    for part in "${filter_parts[@]:1}"; do
+      expression+="&$part"
+    done
+
+    resource_filter=(--filter "$expression")
   fi
 
   step "Fog tests"
@@ -88,6 +120,7 @@ quality() {
   step "CRAP score"
   python3 tools/crap.py \
     --threshold "$CRAP_LIMIT" --fail-over "$CRAP_LIMIT" \
+    --accepted quality/crap-accepted.json \
     --json .artifacts/crap-dotnet.json
 }
 
