@@ -1,9 +1,10 @@
 name: CI
 
 on:
+  # Every branch, so work on a branch meets the gate when it is pushed rather than at its merge.
   push:
     branches:
-      - main
+      - '**'
   pull_request:
     branches:
       - main
