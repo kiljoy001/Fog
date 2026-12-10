@@ -3,18 +3,21 @@ using System.Collections.Concurrent;
 using System.Diagnostics;
 using System.Globalization;
 using System.Text;
-using Microsoft.Extensions.Logging.Abstractions;
 using Microsoft.JSInterop;
 using NinePSharp.Constants;
+using NinePSharp.Fog.Kernel;
 using NinePSharp.Fog.Server;
 using NinePSharp.Interfaces;
+using NinePSharp.Messages;
+using NinePSharp.Namespaces;
 using NinePSharp.Parser;
+using Process = NinePSharp.Fog.Kernel.Process;
 
 namespace FogV64Host;
 
 /// <summary>
-/// The page's 9P server: nine P messages come from v86's handle9p callback,
-/// cross into Fog's dispatcher, and go back as one serialized reply.
+/// The page's 9P server: libv86 hands 9P2000 frames to a Fog Kernel process
+/// namespace through <see cref="FogKernelDispatcher"/>.
 /// </summary>
 public static class FogHostService
 {
@@ -27,7 +30,7 @@ public static class FogHostService
     private static readonly string[] RootDirs =
     [
         "amd64", "amd64/bin", "bin", "boot", "dev", "env", "fd",
-        "net", "n", "n/host", "proc", "srv", "mnt",
+        "net", "n", "n/host", "proc", "srv", "mnt", "rc", "rc/lib",
     ];
 
     private static readonly string[] VpsDirs =
@@ -50,8 +53,9 @@ public static class FogHostService
     private static readonly ConcurrentDictionary<long, Pending> Active = new();
     private static HttpClient? http;
     private static Task? initializing;
-    private static BrowserFogTree? tree;
-    private static FogNinePDispatcher? dispatcher;
+    private static Process? process;
+    private static FogKernelDispatcher? dispatcher;
+    private static string rootPath = "/";
     private static long next;
     private static long requests;
     private static long replies;
@@ -88,14 +92,10 @@ public static class FogHostService
         {
             Interlocked.Increment(ref reads);
         }
+
         try
         {
-            var reply = await server.DispatchAsync("page", parsed.ResultValue, NinePDialect.NineP2000, null);
-            if (ReferenceEquals(reply, FogNinePDispatcher.NoReply))
-            {
-                return string.Empty;
-            }
-
+            object reply = await server.DispatchAsync("page", parsed.ResultValue, NinePDialect.NineP2000, null);
             if (reply is not ISerializable message)
             {
                 throw new InvalidOperationException("Fog returned a non-serializable reply");
@@ -134,10 +134,10 @@ public static class FogHostService
             item.Type,
             item.Tag,
             TicksToMs(now - item.Begin))));
-        var openedJson = string.Join(',', (tree?.Opened ?? []).Select(path => $"\"{path}\""));
+        var openedJson = string.Join(',', (dispatcher?.Opened ?? []).Select(path => $"\"{path}\""));
         return string.Format(
             CultureInfo.InvariantCulture,
-            "{{\"implementation\":\"FogNinePDispatcher/FogSession/FogFileTree\"," +
+            "{{\"implementation\":\"FogKernelDispatcher/FogKernel.Process\"," +
             "\"requests\":{0},\"replies\":{1},\"pending\":{2},\"bytes\":{3}," +
             "\"maxPendingAgeMs\":{4:0.0},\"maxRequestMs\":{5:0.0},\"uptimeMs\":{6:0.0}," +
             "\"pendingRequests\":[{7}],\"opened\":[{8}],\"reads\":{9}}}",
@@ -153,78 +153,156 @@ public static class FogHostService
             reads);
     }
 
+    [JSInvokable]
+    public static async Task<string> ReadFile(string path)
+    {
+        var host = process ?? throw new InvalidOperationException("Fog host is not initialized");
+        string full = Combine(rootPath, path);
+        int fd = await host.OpenAsync(full, NinePConstants.OREAD);
+        var data = new List<byte>();
+        try
+        {
+            for (ReadOnlyMemory<byte> chunk; !(chunk = await host.ReadAsync(fd, 8192)).IsEmpty;)
+            {
+                data.AddRange(chunk.ToArray());
+            }
+        }
+        finally
+        {
+            await host.CloseAsync(fd);
+        }
+
+        return Encoding.UTF8.GetString(data.ToArray());
+    }
+
     private static async Task InitAsync()
     {
         var client = http ?? throw new InvalidOperationException("HttpClient is not configured");
-        tree = new BrowserFogTree();
+        process = await BootKernelAsync();
+        await EnsureDirectory(process, "/bin/base");
+        await EnsureDirectory(process, "/bin/base/host");
+        rootPath = "/bin/base/rootfs";
+        await EnsureDirectory(process, rootPath);
         foreach (var directory in RootDirs)
         {
-            tree.EnsureDirectory(directory);
+            await EnsureDirectory(process, Combine(rootPath, directory));
         }
 
         foreach (var file in RootFiles)
         {
-            tree.AddFile(file, await client.GetByteArrayAsync($"assets/rootfs/{file}"));
+            byte[] content = await client.GetByteArrayAsync($"assets/rootfs/{file}");
+            await WriteFile(process, Combine(rootPath, file), content, 0x1EDU);
         }
 
-        tree.AddFile("n/host/proof", "fog-9p-ok\n"u8.ToArray());
-        tree.AddFile("n/host/fromguest", []);
-        UseTree();
+        await WriteFile(process, "/bin/base/host/proof", "fog-9p-ok\n"u8.ToArray());
+        await WriteFile(process, "/bin/base/host/fromguest", []);
+        await process.BindAsync(
+            "/bin/base/host",
+            Combine(rootPath, "n/host"),
+            MountFlags.Replace | MountFlags.Create);
+        UseProcess();
     }
 
     private static async Task InitVpsAsync()
     {
-        tree = new BrowserFogTree();
+        process = await BootKernelAsync();
+        await EnsureDirectory(process, "/bin/base");
+        rootPath = "/bin/base/vps";
+        await EnsureDirectory(process, rootPath);
         foreach (var directory in VpsDirs)
         {
-            tree.EnsureDirectory(directory);
+            await EnsureDirectory(process, Combine(rootPath, directory));
         }
 
         foreach (var file in VpsFiles)
         {
-            tree.AddFile(file, file switch
+            byte[] content = file switch
             {
                 "host/net/status" => "online\n"u8.ToArray(),
                 "host/notice" => "fog-vps-ok\n"u8.ToArray(),
                 _ => [],
-            });
+            };
+            await WriteFile(process, Combine(rootPath, file), content);
         }
 
-        var proof = "fog-vps-ok\n"u8.ToArray();
-        tree.AddFile("proof", proof);
-        tree.AddFile("host/proof", proof);
-        tree.AddFile("n/host/proof", proof);
-        UseTree();
+        byte[] proof = "fog-vps-ok\n"u8.ToArray();
+        await WriteFile(process, Combine(rootPath, "host/proof"), proof);
+        await WriteFile(process, Combine(rootPath, "proof"), proof);
+        await process.BindAsync(
+            Combine(rootPath, "host"),
+            Combine(rootPath, "n/host"),
+            MountFlags.Replace | MountFlags.Create);
+        UseProcess();
     }
 
-    private static void UseTree()
+    private static void UseProcess()
     {
-        var limits = new FogNinePLimits(
-            Sessions: 4,
-            FidsPerSession: 64,
-            RequestsPerSession: 64,
-            MessageSize: 65560,
-            SnapshotBytesPerSession: 64L * 1024 * 1024,
-            SnapshotLifetime: TimeSpan.FromMinutes(10),
-            SessionLifetime: TimeSpan.FromHours(1))
-        {
-            Drain = TimeSpan.FromSeconds(1),
-        };
-
-        dispatcher = new FogNinePDispatcher(
-            tree!,
-            new BrowserFogAttachPolicy(),
-            limits,
-            TimeProvider.System,
-            NullLogger.Instance);
+        dispatcher = new FogKernelDispatcher(
+            process ?? throw new InvalidOperationException("Fog kernel is not booted"),
+            rootPath,
+            new BrowserFogAttachPolicy());
         started = Stopwatch.GetTimestamp();
     }
 
-    [JSInvokable]
-    public static string ReadFile(string path)
+    private static async Task<Process> BootKernelAsync()
     {
-        var hostTree = tree ?? throw new InvalidOperationException("Fog host is not initialized");
-        return Encoding.UTF8.GetString(hostTree.ReadFile(path));
+        var kernel = FogKernel.InMemory(
+            new Dictionary<string, ProgramMain>(),
+            user: "glenda",
+            host: new BrowserHostNetwork(),
+            console: new BrowserHostConsole(),
+            nvram: HostNvram.None);
+        return await kernel.BootAsync();
+    }
+
+    private static async Task EnsureDirectory(Process host, string path)
+    {
+        try
+        {
+            Stat stat = await host.StatAsync(path);
+            if ((stat.Mode & 0x80000000U) != 0)
+            {
+                return;
+            }
+        }
+        catch (SyscallException)
+        {
+        }
+
+        await host.CreateAsync(path, NinePConstants.OREAD, 0x800001FFU);
+    }
+
+    private static async Task WriteFile(Process host, string path, byte[] content, uint permissions = 0x1A4U)
+    {
+        int fd;
+        try
+        {
+            fd = await host.OpenAsync(path, NinePConstants.OWRITE | NinePConstants.OTRUNC);
+        }
+        catch (SyscallException)
+        {
+            fd = await host.CreateAsync(path, NinePConstants.OWRITE, permissions);
+        }
+
+        try
+        {
+            await host.WriteAsync(fd, content);
+        }
+        finally
+        {
+            await host.CloseAsync(fd);
+        }
+    }
+
+    private static string Combine(string root, string path)
+    {
+        string name = path.Trim('/');
+        if (name.Length == 0)
+        {
+            return root;
+        }
+
+        return root == "/" ? "/" + name : root + "/" + name;
     }
 
     private static void UpdateMax(ref long slot, long value)
