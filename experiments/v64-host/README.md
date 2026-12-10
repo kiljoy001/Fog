@@ -16,8 +16,9 @@ npm test                          # virtio-9P then 9ring
 `dev/stage-assets.sh` copies the read-only halatha kernel, rootfs, v86 and
 BIOS files into the gitignored `FogV64Host/wwwroot/assets/` and verifies
 their SHA-256 values. `npm test` publishes `FogV64Host` into the ignored
-`out/`, serves it on an ephemeral loopback port, boots both transports, and
-asserts the guest reads `fog-9p-ok` from `/n/host/proof`.
+`out/`, serves it on an ephemeral loopback port, boots both transports, asserts the guest reads `fog-9p-ok` from
+`/n/host/proof`, and asserts the guest's
+`echo guest-wrote-this > /n/host/fromguest` is visible on the Fog side.
 
 ## Files
 
@@ -30,6 +31,6 @@ asserts the guest reads `fog-9p-ok` from `/n/host/proof`.
   `filesystem.handle9p` wired to Fog.
 - `dev/red-first.txt` — the recorded red before the host existed.
 
-The design, the allowed policy surface, the assets and the measured
-virtio/9ring results are in
+The design, the allowed policy surface, the assets, the measured
+virtio/9ring results and what the experiment does not prove are in
 [`docs/v64-host-experiment.md`](../../docs/v64-host-experiment.md).
