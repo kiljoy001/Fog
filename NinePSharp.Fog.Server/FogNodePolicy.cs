@@ -5,7 +5,7 @@ using System.Security.Cryptography.X509Certificates;
 namespace NinePSharp.Fog.Server;
 
 /// <summary>Immutable policy replacement fences old roots; credentials still require a verified TLS transport.</summary>
-public sealed class FogNodePolicy
+public sealed class FogNodePolicy : IFogAttachPolicy
 {
     private readonly object gate = new();
     private readonly TimeProvider time;
@@ -66,6 +66,9 @@ public sealed class FogNodePolicy
             return new FogPrincipal(node, enrolled.Boot, epoch, enrolled.SpkiSha256);
         }
     }
+
+    FogPrincipal IFogAttachPolicy.Attach(string uname, string aname, X509Certificate2? certificate) =>
+        aname == "runtime" ? Attach(uname, certificate) : throw new FogException("denied");
 
     public void Check(FogPrincipal principal, X509Certificate2? certificate)
     {
