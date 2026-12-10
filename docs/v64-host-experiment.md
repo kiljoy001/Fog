@@ -1,7 +1,7 @@
 # v64 browser host: can Fog replace wanix's 9P server?
 
-Status: phase 1 and phase 2 milestone 1 run and green. The pages use
-Fog's own `FogNinePDispatcher` / `FogSession` / `FogFileTree` path with a
+Status: phase 1 and phase 2 milestone 1 run and green. The pages serve a
+Fog Kernel `Process` namespace through `FogKernelDispatcher`, with a
 browser-only attach policy. Everything below was read from the read-only
 checkouts, measured against the baseline, or measured by the committed
 end-to-end tests.
@@ -118,7 +118,7 @@ equivalents, but they are separate from the 9P question:
 
 | wanix service | Where it is used | What a Fog replacement needs |
 | --- | --- | --- |
-| Task namespace + `p9p.Serve` | the entire host tree at `/vps` and `/n/host` | a 9P2000 server; the experiment uses Fog's `FogNinePDispatcher` |
+| Task namespace + `p9p.Serve` | the entire host tree at `/vps` and `/n/host` | a 9P2000 server; the experiment uses Fog's `FogKernelDispatcher` over a Kernel `Process` |
 | `ramfs/new` bound at `ram/` and `host/` | writable `/home`, `/tmp`, `/var`, `/n` | writable Fog nodes in the tree; the experiment writes only one pre-created file, so the rest remains follow-up work |
 | `#pipe` bound at `host/usbpipe-in/out` | WebUSB bulk streams | a 9P pipe implementation, or omit it for a serial-only experiment |
 | `wanix-vm` task/worker | starts `#vm/v86/v86-vm.wasm` as a gojs worker | a normal Web Worker (or the page thread) running `libv86.mjs`; no wanix task model is required |
@@ -140,10 +140,9 @@ The experiment uses Fog's own server path, not NinePSharp's
 ```text
 JSInvokable Handle(base64)
   -> NinePSharp.Parser.NinePParser.parse(NineP2000, bytes)
-  -> FogNinePDispatcher.DispatchAsync("page", message, NineP2000, null)
-     -> FogSession (Fog's session/process loop)
-        -> FogFileTree (Fog's namespace surface)
-           -> BrowserFogTree (the experiment's current in-memory tree)
+  -> FogKernelDispatcher.DispatchAsync("page", message, NineP2000, null)
+     -> Fog Kernel Process namespace (bind/mount table)
+        -> Process.StatAsync/OpenAsync/ReadAsync/DirReadAsync/PWriteAsync
      -> BrowserFogAttachPolicy (the experiment's local-connection policy)
   -> reply is an ISerializable Fog message; serialize it and return base64
 ```
@@ -167,12 +166,11 @@ after the `Rerror`, exactly as it does under `basic-v64-harvey.html`.
 `Twrite` is supported for an open fid whose `FogOpenFile` carries a write
 delegate. The guest's `echo ... > existing` does not need `Tcreate`: the
 baseline trace shows it opens the existing file and writes it. The
-experiment therefore pre-creates `n/host/fromguest` in
-`BrowserFogTree` and returns a `FogOpenFile` with both an empty snapshot
-and a write delegate; `OTRUNC` clears the content on open. This is the
-smallest change that lets the guest write one file without adding a
-create path to Fog's session. Creating a new file still needs `Tcreate` and is not
-part of this experiment.
+experiment therefore pre-creates `n/host/fromguest` through the Fog
+Kernel process's `CreateAsync`; the guest's `Topen` maps to
+`Process.OpenAsync` with `OTRUNC`, and `Twrite` to
+`Process.PWriteAsync`. The file is real in the Kernel namespace, not a
+parallel in-memory map.
 
 Two hard-coded pieces of the current session need a browser seam:
 
@@ -231,22 +229,29 @@ repository:
   `FogKernel.BootAsync` builds the namespace with binds and mounts, and
   the process's namespace is what the guest should be served from.
 
-Next (not yet implemented): replace `BrowserFogTree` with a thin
-`FogFileTree` adapter over a `FogKernel` `Process`, so the page runs
-Fog's real namespace. The adapter would use the process's path syscalls:
+The browser tree is now a Fog Kernel `Process` namespace, served by
+`FogKernelDispatcher` in `NinePSharp.Fog.Server`. The dispatcher maps
+9P fids to process paths and open descriptors and calls:
 
-- `Walk`/`Check` call `Process.StatAsync` on the process namespace.
-- `List` opens the directory with `Process.OpenAsync` and reads it with
-  `Process.DirReadAsync`.
-- `Open` opens the path with `Process.OpenAsync`; reads snapshot through
-  `Process.PReadAsync`; writes call `Process.PWriteAsync`; clunk closes
-  the descriptor.
+- `Process.StatAsync` for walk/stat, `Process.OpenAsync` for open,
+  `Process.PReadAsync`/`DirReadAsync` for read, `Process.PWriteAsync`
+  for write, `Process.CreateAsync`/`RemoveAsync`/`WStatAsync` for
+  create/remove/wstat and `Process.CloseAsync` for clunk.
 - The staged rootfs and host files are created through the process's
-  own `CreateAsync`/`WriteAsync`, and the namespace's bind/mount table
-  is Fog Kernel's, not a parallel map.
+  own `CreateAsync`/`WriteAsync`; `n/host` is a `BindAsync` of the host
+  directory. The bind/mount table is Fog Kernel's, not a parallel map.
+- `FogKernel.BootAsync` builds the process namespace, and
+  `BrowserHostConsole`/`BrowserHostNetwork` replace the host console and
+  socket-backed network defaults the browser cannot use.
 
-`NinePSharp.Fog.Server` remains the 9P dispatcher/session layer over
-that `FogFileTree`.
+`FogNinePDispatcher`/`FogSession` remain the synchronous
+`FogFileTree` path and are still used by Fog's other transports. They
+cannot be used for the Kernel namespace here: `FogFileTree` is
+synchronous, while the Kernel syscalls are async, and browser wasm
+cannot block on a task (`PlatformNotSupportedException: Cannot wait on
+monitors on this runtime`). `FogKernelDispatcher` is the async adapter
+over the same Kernel namespace. `BrowserFogTree.cs` remains in the
+experiment but is no longer referenced by the page.
 
 ### 2.2 Build/runtime de-risking
 
@@ -255,9 +260,19 @@ that `FogFileTree`.
   `net10.0` browser wasm with zero warnings.
 - `NinePSharp.Fog.Kernel` is the process-namespace layer. Its only
   project dependencies are `NinePSharp.Namespaces` and `Plan9.Utf`; no
-  Orleans, sockets or TLS in the namespace itself. The browser probe
-  below exercises `FogKernel.InMemory`/`BootAsync` and a process
-  namespace in Blazor wasm.
+  Orleans, sockets or TLS in the namespace itself.
+- A throwaway Blazor app ran `FogKernel.InMemory`/`BootAsync`, created
+  and wrote files through the process, read them back, created and read
+  a directory, and `BindAsync`-ed the host tree over `n/host`. All of
+  that works in browser wasm. The Kernel's `HostNetwork.System` and
+  `HostConsole.System` defaults were not used: the browser host
+  supplies `BrowserHostNetwork` (no interfaces, empty resolver) and
+  `BrowserHostConsole` (no stdin), because those defaults go to
+  `NetworkInterface`/`Dns` and `Console.In`/`Task.Run`.
+- Blocking on a Kernel task with `GetAwaiter().GetResult()` fails in
+  browser wasm: `PlatformNotSupportedException: Cannot wait on monitors
+  on this runtime`. That is why the browser uses the async
+  `FogKernelDispatcher`, not the synchronous `FogFileTree` path.
 - `NinePSharp.Fog.Namespaces` (the Orleans shared-root layer) also
   builds/restores; it is not the process namespace and is not used by
   the browser page.
@@ -364,8 +379,10 @@ experiments/v64-host/
                           PackageReference -> NinePSharp.Parser 0.2.5
     Program.cs            Blazor host (no root component; static JSInvokable)
     BrowserFogAttachPolicy.cs   the one local page connection
-    BrowserFogTree.cs           the current in-memory FogFileTree
-    FogHostService.cs     [JSInvokable] Init/Handle/Stats
+    BrowserHostConsole.cs       no terminal stdin for the Kernel
+    BrowserHostNetwork.cs       no host sockets/interfaces for the Kernel
+    BrowserFogTree.cs           previous in-memory tree, now unused
+    FogHostService.cs     [JSInvokable] Init/InitVps/Handle/Stats
     wwwroot/index.html    loads blazor, then libv86.mjs, then starts V86
     wwwroot/v64-host.js   fetches kernel/BIOS, wires handle9p to Fog
     wwwroot/assets/       gitignored: staged copies of the table above
@@ -377,22 +394,22 @@ the files. `dotnet publish` then includes them in the published site.
 
 ### 4.2 Fog side
 
-- `BrowserFogTree` builds the root tree from the staged rootfs: the
-  directories `amd64`, `amd64/bin`, `bin`, `boot`, `dev`, `env`, `fd`,
-  `net`, `n`, `n/host`, `proc`, `srv`, `mnt`, plus the eight rootfs
-  files. It adds `n/host/proof` = `"fog-9p-ok\n"` from C#, not from a
-  file, so the proof file is demonstrably Fog's namespace.
-- It adds `n/host/fromguest` pre-created empty. `Open` returns a
-  `FogOpenFile` with an empty snapshot and a write delegate; `OTRUNC`
-  clears the file. Fog's session supplies `Twrite` for an open fid, so
-  the guest can write this one existing file without a `Tcreate`.
-  `ReadFile(path)` reads the current bytes back on the Fog side.
-- Next (not yet implemented): `FogProcessTree` boots a `FogKernel` and
-  serves its init process's namespace, creating the staged rootfs and
-  host files through the process's `CreateAsync`/`WriteAsync` and using
-  `PReadAsync`/`PWriteAsync` for the file adapter.
+- `FogHostService.Init` boots `FogKernel.InMemory` with
+  `BrowserHostNetwork`, `BrowserHostConsole` and `HostNvram.None`, then
+  uses `FogKernel.BootAsync` to build the process namespace. It creates
+  `/bin/base/rootfs` through `Process.CreateAsync`, stages the rootfs
+  files with `Process.WriteAsync`, and creates `n/host` as a
+  `Process.BindAsync` of `/bin/base/host`.
+- It adds `n/host/proof` = `"fog-9p-ok\n"` from C#, not from a file, so
+  the proof file is demonstrably Fog's namespace.
+- It pre-creates `n/host/fromguest`; the guest's `Topen` maps to
+  `Process.OpenAsync` with `OTRUNC`, and `Twrite` to
+  `Process.PWriteAsync`. `ReadFile(path)` reads the current bytes back
+  through the process namespace.
 - `BrowserFogAttachPolicy` is passed to
-  `new FogNinePDispatcher(tree, policy, limits)`.
+  `new FogKernelDispatcher(process, "/bin/base/rootfs", policy)`.
+- `FogHostService.InitVps` does the same for `/bin/base/vps`, with
+  `host`, `n/host` (a bind of `host`), `ram` and the host service files.
 - Limits: `Sessions=4`, `FidsPerSession=64`, `RequestsPerSession=64`,
   `MessageSize=65560`, `SnapshotBytesPerSession=64 MiB`,
   `SnapshotLifetime=10 min`, `SessionLifetime=1 h`, `Drain=1 s`.
@@ -470,69 +487,65 @@ Red-first procedure:
 - Then add `FogV64Host`, the browser policy and the tree, and run the
   same test until both phases pass.
 
-Pass means the guest booted entirely from Fog's 9P tree over virtio-9P
-and over the 9ring, read a file that Fog's `FogFileTree` authored, and
-wrote a file whose bytes Fog could read back. Fail means either transport
-did not boot, did not reach `/n/host`, did not write, left a request
-pending, or the request/response bridge stalled.
+Pass means the guest booted entirely from Fog Kernel's process namespace
+over virtio-9P and over the 9ring, read a file that namespace authored,
+and wrote a file whose bytes Fog could read back. Fail means either
+transport did not boot, did not reach `/n/host`, did not write, left a
+request pending, or the request/response bridge stalled.
 
 ### 4.4 Measured result
 
 The red was committed in `dev/red-first.txt`: the test failed because
-`FogV64Host` did not exist. After the host and write path, three
-consecutive runs passed both transports. The middle run:
+`FogV64Host` did not exist. After the Kernel namespace adapter, both
+transports pass:
 
 ```text
-PHASE virtio PASS requests=207 bootMs=2659 maxPendingAgeMs=12.5 maxRequestMs=12.5 pending=0 mount="init: mounting #9/0 to /..." write="guest-wrote-this"
-PHASE ring   PASS requests=206 bootMs=1664 maxPendingAgeMs=12.4 maxRequestMs=12.4 pending=0 mount="init: mounting #~/host to /..." write="guest-wrote-this"
+PHASE virtio PASS requests=263 bootMs=3486 maxPendingAgeMs=3.2 maxRequestMs=3.2 pending=0 mount="init: mounting #9/0 to /..." write="guest-wrote-this"
+PHASE ring   PASS requests=263 bootMs=1965 maxPendingAgeMs=6.7 maxRequestMs=6.7 pending=0 mount="init: mounting #~/host to /..." write="guest-wrote-this"
 V64-FOG-HOST PASS
 ```
 
-The other two runs were 207/206 requests, 2618/1640 ms and 2628/2010 ms,
-with max pending 12.5/12.5 ms and 13.9/23.0 ms. `pending` was 0 in every
-phase after the quiet wait, and `pendingRequests` was empty. In both
-transports the guest printed `fog-9p-ok` after `cat /n/host/proof` and
-the Fog-side read of `/n/host/fromguest` returned
-`guest-wrote-this`, so the root tree and `/n/host` came from Fog's
-`FogFileTree` through `FogNinePDispatcher`/`FogSession`, and the guest's
-`Twrite` reached the same tree.
+`pending` was 0 in both phases after the quiet wait, and
+`pendingRequests` was empty. In both transports the guest printed
+`fog-9p-ok` after `cat /n/host/proof` and the Fog-side read of
+`/n/host/fromguest` returned `guest-wrote-this`, so the root tree and
+`/n/host` came from the Fog Kernel process namespace through
+`FogKernelDispatcher`, and the guest's `Twrite` reached the same
+namespace. The `opened` list includes `boot/boot`, `bin/rc`,
+`rc/lib/rcmain`, `n/host/proof`, `n/host/fromguest`, and the guest's
+`mnt/o9` files; the Kernel dispatcher supports create/remove/wstat, so
+the `#@` path no longer has to be denied.
 
-The baseline trace without the write had 179-181 requests; the write
-test adds roughly 26 requests, matching the echo's walk/open/write/clunk
-and prompt work. The ring phase's `/n/host` read is through the root
-mount: `initcode` mounts `#~/host` at `/`, and the Fog tree itself
-contains `n/host/proof`. The second `#9/0` mount is not present on a
-ring-only v86, as expected. The virtio phase mounts `#9/0` at `/` and at
-`/n/host` and reads the same file.
-
-`FogNinePDispatcher`'s session is shared under the fixed `"page"` id; a
-second `Tversion`/`Tattach` resets it for the second mount. The guest's
-one `Tcreate` (`/mnt/o9`) returns `denied` and the boot continues, as it
-does under the JavaScript baseline.
+The ring phase's `/n/host` read is through the root mount: `initcode`
+mounts `#~/host` at `/`, and the Kernel tree contains `n/host/proof`.
+The second `#9/0` mount is not present on a ring-only v86, as expected.
+The virtio phase mounts `#9/0` at `/` and at `/n/host` and reads the same
+file.
 
 ### 4.5 What this proves and does not prove
 
 Proved:
 
 - `libv86.mjs` unchanged can hand 9P2000 frames to a Blazor wasm host.
-- `FogNinePDispatcher` + `FogSession` + a Fog `FogFileTree` can serve the
-  root tree and `/n/host` for the diagnostic Harvey image.
+- `FogKernelDispatcher` over a `FogKernel` `Process` can serve the root
+  tree and `/n/host` for the diagnostic Harvey image.
 - Both transports work: virtio-9P `#9/0` and the shared 9ring `#~/host`.
 - The guest can read a Fog-authored file and write an existing
-  Fog-backed file; the Fog side sees the bytes.
+  Fog-backed file; the Fog side sees the bytes through the same Kernel
+  namespace.
 - Fog's browser-wasm server fits in this boot time and latency envelope:
-  about 207 requests, ~2.6 s virtio / ~1.7 s ring from navigation to the
-  first prompt, and 12-23 ms maximum request age.
+  about 263 requests, ~3.5 s virtio / ~2.0 s ring from navigation to the
+  first prompt, and 3-7 ms maximum request age.
 
 Not proved:
 
-- `Tcreate`, `Tremove` or `Twstat`; Fog's session does not implement them.
-  The write is to a pre-created file, not a new one.
-- Writable ramfs, pipes, the screen MessagePort, the WISP relay, WebUSB,
-  or the GEFS/vps desktop. The serial diagnostic image does not use them.
-- Fog's local process namespace. The current tree is
-  `BrowserFogTree`; the next step replaces it with a Fog Kernel
-  `Process` namespace. Fog's Orleans shared-root layer is not used.
+- `Tcreate`, `Tremove` or `Twstat` from the phase-1 test;
+  `FogKernelDispatcher` has the calls, but the read/write test only
+  writes a pre-created file. Milestone 2 exercises them.
+- A fully writable host tree (create, remove, wstat) beyond the
+  pre-created files; the vps guest does write its `ram/tmp` files.
+- Pipes (`usbpipe`), the WISP relay, vps-services, WebUSB, or the
+  Orleans shared-root layer.
 - Concurrency or throughput beyond this boot. The run is single-page and
   mostly sequential; the ring can issue a few requests at once, but the
   test only records the maximum pending age.
@@ -583,19 +596,24 @@ follow-up if the owner wants to run it on smaller clients.
 `npm run test:vps` publishes the page, boots it, and reports:
 
 ```text
-VPS PHASE PASS requests=390 reads=12 bootMs=3124 desktopMs=39157
-maxPendingAgeMs=11.6 canvas=1024x768 nonblack=192798
-opened=["host/clip/inbox.new","host/clock","host/notice","host/ready","host/time"]
+VPS PHASE PASS requests=474 reads=25 bootMs=3706 desktopMs=30755
+maxPendingAgeMs=4.4 canvas=1024x768 nonblack=193040
+opened=["host/clip/inbox.new","host/clock","host/notice","host/ready","host/time",
+"host/usb/devices","ram/n/usb","ram/tmp/usbd.log","ram/tmp/vp98",
+"ram/tmp/vp98/w0","ram/tmp/vp98/w0/id","ram/tmp/vp98/w1",
+"ram/tmp/vp98/w1/id","ram/tmp/vp98/work","ram/tmp/ygg-start.log","ram/transport"]
 V64-FOG-VPS PASS
 ```
 
-A second run: 456 requests, 12 reads, `bootMs=3120`,
-`desktopMs=39171`, `maxPendingAgeMs=11.1`, same canvas and opened list.
+A second run: 512 requests, 27 reads, `bootMs=3136`,
+`desktopMs=30169`, `maxPendingAgeMs=5.5`, same canvas and opened set.
 `bootMs` is the page time when `vps: browser services at /n/host`
 appears; `desktopMs` is the test wall time from navigation to the
 first non-blank desktop canvas. The VGA canvas is 1024x768 and the test
 requires more than 10,000 sampled non-black pixels; the measured
-192,798 is the Rio desktop. `pending` was 0 after the quiet wait.
+~193,000 is the Rio desktop. `pending` was 0 after the quiet wait.
+The Kernel namespace is writable for the guest's `ram/tmp` files
+(`vp98` and the USB log), which the opened list shows.
 
 The page is served by the same Blazor app and the same
 `BrowserFogAttachPolicy`; `FogNodePolicy` and Fog's server suite are
@@ -609,7 +627,7 @@ Proved:
   serving `#~/host`.
 - The GEFS/vps init mounts the Fog tree at `/vps` and reaches `/n/host`.
 - A guest program (`bar`) reads a Fog-authored host file
-  (`host/notice`); Fog sees 12 `Tread` requests and the open.
+  (`host/notice`); Fog sees 25-27 `Tread` requests and the open.
 - libv86's own page screen adapter draws a non-blank 1024x768 Rio
   desktop; no wanix screen port is involved.
 - The 470 MiB image can be served as a preloaded blob in this
@@ -619,7 +637,8 @@ Not proved:
 
 - Keyboard or mouse input (milestone 3).
 - Creating, removing or wstatting host files from the guest
-  (milestone 2; the current tree pre-creates the files it exposes).
+  (milestone 2; `FogKernelDispatcher` has the calls, but this test only
+  reads and writes a pre-created file).
 - Pipes (`usbpipe`), the WISP relay, vps-services, WebUSB, FIDO, IPFS,
   or any of the wanix task namespace machinery.
 - That the desktop is fully functional after Rio starts; the test proves
@@ -633,33 +652,28 @@ Not proved:
   only problem, replace base64 with a lower-overhead `[JSExport]` /
   direct wasm call, or move v86 to a worker. The experiment reports the
   request count and boot time either way.
-- `FogSession` is a process-like loop over `NinePSharp.Fog.Thread.Channel`
-  and uses `Task.Delay`, cancellation, `SemaphoreSlim`-free locks and
-  `X509Certificate2` types. It builds for browser wasm; a runtime path
-  that needs a real thread, timer or certificate would show as a stalled
-  request or a `PlatformNotSupportedException`. The stats and the serial
-  tail distinguish these.
+- `FogKernelDispatcher` uses the Kernel's async `Process` syscalls.
+  Browser wasm cannot block on a task; any path that needs a real
+  thread, socket or console shows as `PlatformNotSupportedException`
+  or a stalled request. The browser supplies `BrowserHostNetwork` and
+  `BrowserHostConsole`; the statistics and serial tail distinguish
+  these.
 - The ring path requires the kernel to find the `0x9009` multiboot
   region and the guest's `#~` driver to work under v64. The virtio phase
   does not prove the ring; the ring phase is the test.
-- Fog's session has no `Tcreate`, so the guest's `/mnt/o9` create is
-  denied and new-file creation is untested. The baseline does the same
-  and the boot continues; the write test targets the pre-created
-  `/n/host/fromguest`. A workload that creates a new file would need a
-  `Tcreate` path in Fog first.
-- `FogSession` limits and snapshot accounting could reject the boot's
-  largest file reads. The limits above are deliberately generous; if a
-  `snapshot-limit` appears, the tree/session needs a streaming read path
-  rather than a whole-file snapshot.
-- A `Tversion`/`Tattach` per mount is handled by `FogSession.Reset`;
-  two mounts on the fixed `"page"` session are expected to work. If not,
-  the session id must include the v86 tag/transport.
+- Create/remove/wstat are implemented in `FogKernelDispatcher` but are
+  not exercised by the phase-1 read/write test; milestone 2 does that.
+- Large reads are served through `Process.PReadAsync`; there is no
+  FogSession snapshot limit in this path. A Kernel read that fails or
+  yields would surface as an `Rerror` or a pending request.
+- A `Tversion`/`Tattach` per mount creates and resets a dispatcher
+  session; two mounts on the fixed `"page"` session are expected to
+  work. If not, the session id must include the v86 tag/transport.
 - If the shell prompt is reached but `/n/host` is empty, the fault is in
-  how the root tree or the mount is built, not in the transport; the
-  serial log distinguishes the `#9/0` and `#~/host` mount lines.
-- The full vps page is not proved by this experiment. It additionally
-  needs writable ramfs, pipes, the screen port, the relay and the GEFS
-  image. A green serial test says nothing about those.
+  how the Kernel root/bind is built, not in the transport; the serial
+  log distinguishes the `#9/0` and `#~/host` mount lines.
+- The vps desktop frame and host notice read pass, but pipes, the relay,
+  vps-services and the rest of the desktop are still unproved.
 
 ## 7. Stop point
 
