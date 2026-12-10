@@ -1,0 +1,7 @@
+<Project>
+  <PropertyGroup>
+    <!-- This is a standalone browser experiment, not part of the Fog server gate. -->
+    <IsStyleChecked>false</IsStyleChecked>
+    <BuildInParallel>false</BuildInParallel>
+  </PropertyGroup>
+</Project>
