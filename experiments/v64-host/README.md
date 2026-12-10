@@ -12,6 +12,8 @@ npm install
 bash dev/stage-assets.sh          # reads /home/scott/Repo/halatha; set HALATHA=...
 npm test                          # serial Harvey: virtio-9P then 9ring
 npm run test:vps                  # GEFS desktop over the 9ring
+npm run test:input                # mouse click + keyboard via libv86
+npm run test:write                # mkdir/write/wstat/remove through the guest
 ```
 
 `dev/stage-assets.sh` copies the read-only halatha kernel, rootfs, GEFS
@@ -24,7 +26,10 @@ from `/n/host/proof`, and asserts the guest's
 `echo guest-wrote-this > /n/host/fromguest` is visible on the Fog side.
 `npm run test:vps` boots the GEFS desktop over the 9ring and asserts a
 non-blank Rio canvas plus the guest's read of the Fog-authored
-`host/notice`.
+`host/notice`. `npm run test:write` drives the guest shell through
+mkdir, create/write, chmod/wstat, remove and directory remove, checking
+the Fog side after each. `npm run test:input` injects a mouse click and
+keyboard text and checks that the guest creates `host/input`.
 
 ## Files
 
