@@ -1,7 +1,8 @@
 import { V86 } from './assets/v64/libv86.mjs';
 
 const statusEl = document.querySelector('#status');
-const serialEl = document.querySelector('#serial');
+const serialPanel = document.querySelector('#serial');
+const serialEl = document.querySelector('#serialtext');
 const form = document.querySelector('#cmdform');
 const cmd = document.querySelector('#cmd');
 const enc = new TextEncoder();
@@ -132,7 +133,7 @@ try {
     cmdline: 'bootargs=local!#9/0 nobootprompt=local gefsroot=1',
     filesystem,
     net_device: { type: 'virtio' },
-    screen_container: document.querySelector('#screen'),
+    screen_container: document.querySelector('#stage'),
     autostart: true,
     disable_speaker: true,
   });
@@ -165,6 +166,7 @@ try {
     async key(text) {
       const keys = {
         ' ': 0x39, '/': 0x35, '.': 0x34, '-': 0x0c, '\n': 0x1c,
+        '`': 0x29, "'": 0x28,
         0: 0x0b, 1: 0x02, 2: 0x03, 3: 0x04, 4: 0x05, 5: 0x06,
         6: 0x07, 7: 0x08, 8: 0x09, 9: 0x0a,
         a: 0x1e, b: 0x30, c: 0x2e, d: 0x20, e: 0x12, f: 0x21, g: 0x22,
@@ -184,6 +186,18 @@ try {
   };
   window.fogVps = fogVps;
   setStatus('Harvey GEFS over Fog');
+  statusEl.style.display = 'none';
+
+  const toggleSerial = () => serialPanel.classList.toggle('open');
+  document.querySelector('#serialtoggle').addEventListener('click', toggleSerial);
+  document.querySelector('#serialclose').addEventListener('click', toggleSerial);
+  document.addEventListener('keydown', (event) => {
+    if (event.ctrlKey && event.altKey && event.key.toLowerCase() === 'l') {
+      event.preventDefault();
+      toggleSerial();
+    }
+  });
+  fogVps.toggleSerial = toggleSerial;
 
   for (const event of ['emulator-ready', 'emulator-loaded', 'emulator-started', 'emulator-stopped', 'emulator-error']) {
     vm.add_listener(event, (payload) => log(`\n[${event}]${payload?.message ? ` ${payload.message}` : ''}\n`));

@@ -29,7 +29,7 @@ if (!existsSync(join(root, 'FogV64Host', 'wwwroot', 'assets', 'aspera-vps.gefs')
 run('dotnet', ['publish', project, '-c', 'Release', '-o', out, '--nologo']);
 const server = await startServer(site);
 const browser = await chromium.launch({ args: ['--no-sandbox'] });
-const page = await browser.newPage({ viewport: { width: 1100, height: 900 } });
+const page = await browser.newPage({ viewport: { width: 1600, height: 1000 } });
 const errors = [];
 page.on('pageerror', (error) => errors.push(`pageerror: ${error.message}`));
 
@@ -49,11 +49,47 @@ try {
   }
   if (canvas.nonblack <= 10000) fail(`desktop did not appear: ${JSON.stringify(canvas)}`);
 
+  const display = await page.evaluate(() => {
+    const stage = document.querySelector('#stage');
+    const canvas = document.querySelector('#stage canvas') ?? document.querySelector('#screen canvas');
+    if (!stage || !canvas) return null;
+    const stageRect = stage.getBoundingClientRect();
+    const canvasRect = canvas.getBoundingClientRect();
+    const style = getComputedStyle(canvas);
+    return {
+      imageRendering: style.imageRendering,
+      stageRatio: stageRect.width / stageRect.height,
+      canvasRatio: canvasRect.width / canvasRect.height,
+      canvas: { x: canvasRect.x, y: canvasRect.y, width: canvasRect.width, height: canvasRect.height },
+      status: getComputedStyle(document.querySelector('#status')).display,
+      serial: getComputedStyle(document.querySelector('#serial')).display,
+    };
+  });
+  if (!display) fail('display elements missing');
+  if (display.imageRendering === 'pixelated') {
+    fail(`canvas is still pixelated: ${JSON.stringify(display)}`);
+  }
+  if (Math.abs(display.canvasRatio - 4 / 3) > (4 / 3) * 0.01) {
+    fail(`canvas aspect ratio is not 4:3 within 1%: ${JSON.stringify(display)}`);
+  }
+  if (display.status !== 'none') fail(`label still covers the guest: ${JSON.stringify(display)}`);
+  if (display.serial !== 'none') fail(`serial panel is not hidden by default: ${JSON.stringify(display)}`);
+  await page.locator('#serialtoggle').click();
+  await page.waitForTimeout(300);
+  const serialOpen = await page.evaluate(() => getComputedStyle(document.querySelector('#serial')).display);
+  await page.locator('#serialtoggle').click();
+  await page.waitForTimeout(300);
+  const serialClosed = await page.evaluate(() => getComputedStyle(document.querySelector('#serial')).display);
+  if (serialOpen === 'none' || serialClosed !== 'none') {
+    fail(`serial toggle failed: open=${serialOpen} closed=${serialClosed}`);
+  }
+
+  const box = display.canvas;
   const before = await page.evaluate(() => window.fogVps.canvasHash());
-  await page.mouse.click(500, 25);
+  await page.mouse.click(box.x + box.width * 0.5, box.y + box.height * 0.03);
   await page.waitForTimeout(1200);
   const afterBar = await page.evaluate(() => window.fogVps.canvasHash());
-  await page.mouse.click(500, 300);
+  await page.mouse.click(box.x + box.width * 0.5, box.y + box.height * 0.35);
   await page.waitForTimeout(2000);
   const afterShell = await page.evaluate(() => window.fogVps.canvasHash());
   if (before === afterBar && afterBar === afterShell) {
@@ -77,6 +113,27 @@ try {
     fail(`key injection did not create host/input: ${JSON.stringify(stat)}\n${serial.slice(-2000)}`);
   }
 
+  await page.evaluate(() => document.body.dispatchEvent(new KeyboardEvent('keydown', { key: '`', bubbles: true })));
+  await page.waitForTimeout(300);
+  const serialAfterBacktick = await page.evaluate(() =>
+    getComputedStyle(document.querySelector('#serial')).display);
+  if (serialAfterBacktick !== 'none') fail('a backtick opened the serial panel');
+
+  await page.evaluate(() => window.fogVps.key(' '.repeat(8)));
+  await page.waitForTimeout(500);
+  await page.evaluate(() => window.fogVps.key(" touch '/n/host/bt`'\n"));
+  let backtick = { missing: true };
+  const backtickStart = Date.now();
+  while (Date.now() - backtickStart < 30000) {
+    backtick = await page.evaluate(() => window.fogHost.stat('host/bt`'));
+    if (!backtick.missing) break;
+    await page.waitForTimeout(250);
+  }
+  if (backtick.missing) fail('a backtick typed in the guest did not reach the guest shell');
+  const serialAfterTypedBacktick = await page.evaluate(() =>
+    getComputedStyle(document.querySelector('#serial')).display);
+  if (serialAfterTypedBacktick !== 'none') fail('a typed backtick opened the serial panel');
+
   const stats = await page.evaluate(async () => {
     for (let i = 0; i < 40; i++) {
       const value = await window.fogHost.stats();
@@ -90,7 +147,9 @@ try {
   if (stats.pending !== 0) fail(`requests left pending: ${JSON.stringify(stats)}`);
   if (errors.length) fail(errors.join('\n'));
 
-  console.log(`INPUT PHASE PASS mouseHashes=${before}/${afterBar}/${afterShell} ` +
+  console.log(`INPUT PHASE PASS imageRendering=${display.imageRendering} ` +
+    `canvasRatio=${display.canvasRatio.toFixed(4)} stageRatio=${display.stageRatio.toFixed(4)} ` +
+    `status=${display.status} serial=${display.serial} mouseHashes=${before}/${afterBar}/${afterShell} ` +
     `requests=${stats.requests} pending=${stats.pending} file=${JSON.stringify(stat)}`);
   console.log('V64-FOG-INPUT PASS');
 } catch (error) {

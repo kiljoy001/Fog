@@ -55,9 +55,10 @@ try {
   ].filter((pattern) => pattern.test(boot));
   if (bootErrors.length) fail(`ram boot errors remain: ${bootErrors.map(String).join(', ')}\n${boot.slice(-2500)}`);
 
-  await page.mouse.click(500, 25);
+  const box = await page.locator('#stage canvas').boundingBox();
+  await page.mouse.click(box.x + box.width * 0.5, box.y + box.height * 0.03);
   await page.waitForTimeout(1000);
-  await page.mouse.click(500, 50);
+  await page.mouse.click(box.x + box.width * 0.5, box.y + box.height * 0.35);
   await page.waitForTimeout(2000);
   await page.evaluate(() => window.fogVps.key(' '.repeat(16)));
   await page.waitForTimeout(800);

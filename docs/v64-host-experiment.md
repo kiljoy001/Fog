@@ -688,7 +688,7 @@ The test reads `host/m2` with `FogHostService.StatFile` after each step.
 Final run:
 
 ```text
-WRITE PHASE PASS requests=5416 pending=0 mkdir=dir
+WRITE PHASE PASS requests=5518 pending=0 mkdir=dir
 write="fog-vps-ok" chmod=600 removeFile=true removeDir=true
 V64-FOG-WRITE PASS
 ```
@@ -707,15 +707,39 @@ click and the guest's `touch` creates `host/input`, which the Fog side
 sees:
 
 ```text
-INPUT PHASE PASS mouseHashes=813757399/540529434/866206462
-requests=1636 pending=0 file={"path":"host/input","mode":438,"dir":false,"length":0}
+INPUT PHASE PASS imageRendering=auto canvasRatio=1.3333 stageRatio=1.3333
+status=none serial=none mouseHashes=351132201/2284935255/2300555681
+requests=2501 pending=0 file={"path":"host/input","mode":438,"dir":false,"length":0}
 V64-FOG-INPUT PASS
 ```
 
 The keyboard helper sends scancodes one make/break pair at a time and
 uses a 16-space warm-up to absorb the first keystrokes the window focus
 loses. Milestone 3 is a test of the already-working path, not a new
-input transport.
+input transport. The input test also types a literal backtick inside a
+single-quoted guest path (`touch '/n/host/bt`'`) and verifies the file
+exists and the serial panel stayed closed; the page no longer takes a
+printable key.
+
+### 6.5 Display quality
+
+`vps.html` now has a full-viewport black `#screen` with a centred
+`#stage` constrained by `width: min(100vw, 133.333333vh)` and
+`height: min(100vh, 75vw)` plus `aspect-ratio: 4 / 3`. The canvas fills
+the stage and forces `image-rendering: auto !important` over libv86's
+inline pixelated style. The serial log is a hidden bottom overlay with a
+small `serial` button and a `Ctrl+Alt+L` chord; the label is hidden after
+load. The input test at 1600x1000 asserts:
+
+```text
+imageRendering=auto canvasRatio=1.3333 stageRatio=1.3333
+status=none serial=none
+```
+
+It also checks that the serial button opens and closes the panel and
+that mouse clicks are computed from the canvas rectangle (the bar click
+and shell click hashes differ, and the shell command succeeds). A
+backtick is not a page shortcut.
 
 ### 6.3 Error strings
 
