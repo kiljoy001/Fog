@@ -28,6 +28,8 @@ cp "$halatha/local/harvey/rootfs/bin/test" "$dest/rootfs/bin/test"
 cp "$halatha/local/harvey/rootfs/bin/ls" "$dest/rootfs/bin/ls"
 cp "$halatha/local/harvey/rootfs/bin/cat" "$dest/rootfs/bin/cat"
 cp "$halatha/local/harvey/rootfs/rc/lib/rcmain" "$dest/rootfs/rc/lib/rcmain"
+cp "$halatha/local/aspera/harvey-vps.32bit" "$dest/harvey-vps.32bit"
+cp --sparse=always "$halatha/local/aspera/aspera-vps.gefs" "$dest/aspera-vps.gefs"
 
 (
   cd "$dest"
@@ -46,6 +48,8 @@ d43acbcb29d295c63c44db419bd479d021528f3af0b8ac084dc4fe7ee86028eb  rootfs/bin/tes
 5b2c8391d637dbd1e16db484bb82d44d1d238b7098e45b38efbc8c767f3349a9  rootfs/bin/ls
 7c0004731c354d1c9ccda41f27fb185ba9b8def81a5f93dd1a96713b5c7ec3cc  rootfs/bin/cat
 c9f01d2f79ab0f9d8590cc438c32e0ae285c4fc252e1f1cde76956c9f2726854  rootfs/rc/lib/rcmain
+f946a0a818157a4c40cd40f97d7b9f81548d8285e8d9c192c3f327b4d90dde81  harvey-vps.32bit
+d918e38359b3951e3240d26714feeb52f666f52f3ad2b3a5bb6a20c6df485f6b  aspera-vps.gefs
 EOF
 )
 

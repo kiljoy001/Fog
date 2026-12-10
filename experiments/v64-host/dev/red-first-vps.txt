@@ -1,0 +1,32 @@
+
+> test:vps
+> node dev/test-v64-fog-vps.mjs
+
+  Determining projects to restore...
+  All projects are up-to-date for restore.
+  NinePSharp.Fog -> /home/scott/Repo/Fog-wt/v64-host/NinePSharp.Fog/bin/Release/net10.0/NinePSharp.Fog.dll
+  NinePSharp.Fog.Thread -> /home/scott/Repo/Fog-wt/v64-host/NinePSharp.Fog.Thread/bin/Release/net10.0/NinePSharp.Fog.Thread.dll
+  NinePSharp.Fog.Server -> /home/scott/Repo/Fog-wt/v64-host/NinePSharp.Fog.Server/bin/Release/net10.0/NinePSharp.Fog.Server.dll
+  FogV64Host -> /home/scott/Repo/Fog-wt/v64-host/experiments/v64-host/FogV64Host/bin/Release/net10.0/FogV64Host.dll
+  FogV64Host (Blazor output) -> /home/scott/Repo/Fog-wt/v64-host/experiments/v64-host/FogV64Host/bin/Release/net10.0/wwwroot
+  Optimizing assemblies for size may change the behavior of the app. Be sure to test after publishing. See: https://aka.ms/dotnet-illink
+  Optimizing assemblies for size. This process might take a while.
+resource ILLink.Substitutions.xml in FSharp.Core, Version=10.1.0.0, Culture=neutral, PublicKeyToken=b03f5f7f11d50a3a(9,6): warning IL2040: FSharp.Core: Could not find embedded resource 'FSharpOptimizationDataB.FSharp.Core' to remove in assembly 'FSharp.Core'. [/home/scott/Repo/Fog-wt/v64-host/experiments/v64-host/FogV64Host/FogV64Host.csproj]
+resource ILLink.Substitutions.xml in FSharp.Core, Version=10.1.0.0, Culture=neutral, PublicKeyToken=b03f5f7f11d50a3a(4,6): warning IL2040: FSharp.Core: Could not find embedded resource 'FSharpOptimizationInfo.FSharp.Core' to remove in assembly 'FSharp.Core'. [/home/scott/Repo/Fog-wt/v64-host/experiments/v64-host/FogV64Host/FogV64Host.csproj]
+resource ILLink.Substitutions.xml in FSharp.Core, Version=10.1.0.0, Culture=neutral, PublicKeyToken=b03f5f7f11d50a3a(6,6): warning IL2040: FSharp.Core: Could not find embedded resource 'FSharpSignatureInfo.FSharp.Core' to remove in assembly 'FSharp.Core'. [/home/scott/Repo/Fog-wt/v64-host/experiments/v64-host/FogV64Host/FogV64Host.csproj]
+resource ILLink.Substitutions.xml in FSharp.Core, Version=10.1.0.0, Culture=neutral, PublicKeyToken=b03f5f7f11d50a3a(11,6): warning IL2040: FSharp.Core: Could not find embedded resource 'FSharpSignatureDataB.FSharp.Core' to remove in assembly 'FSharp.Core'. [/home/scott/Repo/Fog-wt/v64-host/experiments/v64-host/FogV64Host/FogV64Host.csproj]
+  Publishing without optimizations. Although it's optional for Blazor, we strongly recommend using `wasm-tools` workload! You can install it by running `dotnet workload install wasm-tools` from the command line.
+  FogV64Host -> /home/scott/Repo/Fog-wt/v64-host/experiments/v64-host/out/
+file:///home/scott/Repo/Fog-wt/v64-host/experiments/v64-host/dev/test-v64-fog-vps.mjs:26
+  throw new Error(message);
+        ^
+
+Error: published site has no vps.html: /home/scott/Repo/Fog-wt/v64-host/experiments/v64-host/out/wwwroot
+    at fail (file:///home/scott/Repo/Fog-wt/v64-host/experiments/v64-host/dev/test-v64-fog-vps.mjs:26:9)
+    at file:///home/scott/Repo/Fog-wt/v64-host/experiments/v64-host/dev/test-v64-fog-vps.mjs:35:42
+    at ModuleJob.run (node:internal/modules/esm/module_job:430:25)
+    at async onImport.tracePromise.__proto__ (node:internal/modules/esm/loader:655:26)
+    at async asyncRunEntryPointWithESMLoader (node:internal/modules/run_main:101:5)
+
+Node.js v25.6.1
+exit=1
