@@ -1,3 +1,4 @@
+using NinePSharp.Constants;
 using NinePSharp.Fog;
 using NinePSharp.Fog.Server;
 
@@ -5,8 +6,8 @@ namespace FogV64Host;
 
 /// <summary>
 /// Fog's <see cref="FogFileTree"/> over the files staged for the browser host.
-/// The tree is read-only: FogSession has no create/remove/wstat path, and the
-/// diagnostic Harvey boot only walks, opens, reads, stats and clunks.
+/// FogSession has no create/remove/wstat path, so the tree pre-creates the one
+/// writable file and opens it with a write delegate; everything else is read-only.
 /// </summary>
 public sealed class BrowserFogTree : FogFileTree
 {
@@ -18,7 +19,7 @@ public sealed class BrowserFogTree : FogFileTree
 
         public Dictionary<string, ulong> Children { get; } = new(StringComparer.Ordinal);
 
-        public byte[]? Content { get; init; }
+        public byte[] Content { get; set; } = [];
     }
 
     private readonly object gate = new();
@@ -126,18 +127,63 @@ public sealed class BrowserFogTree : FogFileTree
                 throw new FogException("denied");
             }
 
-            var content = entries[node.QidPath].Content ?? [];
+            var entry = entries[node.QidPath];
+            if ((mode & NinePConstants.OTRUNC) != 0)
+            {
+                entry.Content = [];
+            }
+
+            var content = entry.Content;
             if (content.LongLength > snapshotBudget)
             {
                 throw new FogException("snapshot-limit");
             }
 
-            return new FogOpenFile(snapshot: content);
+            return new FogOpenFile(
+                snapshot: content.ToArray(),
+                write: (offset, data, _) => Task.FromResult(Write(entry, offset, data)));
+        }
+    }
+
+    public byte[] ReadFile(string path)
+    {
+        lock (gate)
+        {
+            var parts = Parts(path).ToArray();
+            if (parts.Length == 0 || !paths.TryGetValue(string.Join('/', parts), out var qid) ||
+                entries[qid].Node.Directory)
+            {
+                throw new FogException("no-such-file");
+            }
+
+            return entries[qid].Content.ToArray();
         }
     }
 
     public override void CloseSession(string session)
     {
+    }
+
+    private uint Write(Entry entry, ulong offset, ReadOnlyMemory<byte> data)
+    {
+        lock (gate)
+        {
+            if (offset > int.MaxValue || data.Length > int.MaxValue - (int)offset)
+            {
+                throw new FogException("file-too-large");
+            }
+
+            var content = entry.Content;
+            var end = (int)offset + data.Length;
+            if (end > content.Length)
+            {
+                Array.Resize(ref content, end);
+                entry.Content = content;
+            }
+
+            data.Span.CopyTo(content.AsSpan((int)offset));
+            return (uint)data.Length;
+        }
     }
 
     private Entry AddDirectory(string path)

@@ -78,11 +78,28 @@ async function phase(transport) {
       null,
       { timeout: 30000 },
     );
+    await page.waitForFunction(
+      () => /fog-9p-ok\s*% /.test(document.querySelector('#serial')?.textContent ?? ''),
+      null,
+      { timeout: 30000 },
+    );
     serial = await page.evaluate(() => document.querySelector('#serial')?.textContent ?? '');
     if (/read fault|panic:|suicide/.test(serial)) fail(`guest fault:\n${serial}`);
 
+    await page.fill('#cmd', 'echo guest-wrote-this > /n/host/fromguest');
+    await page.press('#cmd', 'Enter');
+    let written = '';
+    for (let attempt = 0; attempt < 30; attempt++) {
+      written = await page.evaluate(() => window.fogHost.read('/n/host/fromguest'));
+      if (written.includes('guest-wrote-this')) break;
+      await page.waitForTimeout(100);
+    }
+    if (!written.includes('guest-wrote-this')) {
+      fail(`guest write did not reach Fog: ${JSON.stringify(written)}`);
+    }
+
     let stats;
-    for (let attempt = 0; attempt < 20; attempt++) {
+    for (let attempt = 0; attempt < 40; attempt++) {
       stats = await page.evaluate(() => window.fogHost.stats());
       if (stats.pending === 0) break;
       await page.waitForTimeout(50);
@@ -91,7 +108,7 @@ async function phase(transport) {
       fail(`unexpected implementation: ${JSON.stringify(stats)}`);
     }
     if (!(stats.requests > 0)) fail(`no 9P requests: ${JSON.stringify(stats)}`);
-    if (stats.pending > 2) fail(`requests left pending: ${JSON.stringify(stats)}`);
+    if (stats.pending !== 0) fail(`requests left pending: ${JSON.stringify(stats)}`);
     if (stats.maxPendingAgeMs < 0) fail(`invalid maxPendingAgeMs: ${JSON.stringify(stats)}`);
 
     const js9p = await page.evaluate(() =>
@@ -104,7 +121,8 @@ async function phase(transport) {
       (transport === 'virtio' ? line.includes('#9/0') : line.includes('#~')))?.trim();
     console.log(`PHASE ${transport} PASS requests=${stats.requests} bootMs=${bootMs ?? elapsed} ` +
       `maxPendingAgeMs=${stats.maxPendingAgeMs.toFixed(1)} maxRequestMs=${stats.maxRequestMs.toFixed(1)} ` +
-      `mount=${JSON.stringify(mount)}`);
+      `pending=${stats.pending} mount=${JSON.stringify(mount)} ` +
+      `write=${JSON.stringify(written.trim())}`);
   } catch (error) {
     const serial = await page.evaluate(() => document.querySelector('#serial')?.textContent ?? '').catch(() => '');
     const stats = await page.evaluate(() => window.fogHost?.stats?.() ?? null).catch(() => null);

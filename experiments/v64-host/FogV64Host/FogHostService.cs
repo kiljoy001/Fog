@@ -1,6 +1,8 @@
+using System.Buffers.Binary;
 using System.Collections.Concurrent;
 using System.Diagnostics;
 using System.Globalization;
+using System.Text;
 using Microsoft.Extensions.Logging.Abstractions;
 using Microsoft.JSInterop;
 using NinePSharp.Constants;
@@ -28,9 +30,10 @@ public static class FogHostService
         "net", "n", "n/host", "proc", "srv", "mnt",
     ];
 
-    private static readonly ConcurrentDictionary<long, long> Active = new();
+    private static readonly ConcurrentDictionary<long, Pending> Active = new();
     private static HttpClient? http;
     private static Task? initializing;
+    private static BrowserFogTree? tree;
     private static FogNinePDispatcher? dispatcher;
     private static long next;
     private static long requests;
@@ -58,7 +61,7 @@ public static class FogHostService
 
         var id = Interlocked.Increment(ref next);
         var begin = Stopwatch.GetTimestamp();
-        Active[id] = begin;
+        Active[id] = new Pending(begin, request[4], BinaryPrimitives.ReadUInt16LittleEndian(request.AsSpan(5, 2)));
         Interlocked.Increment(ref requests);
         try
         {
@@ -93,30 +96,39 @@ public static class FogHostService
     {
         var now = Stopwatch.GetTimestamp();
         var pendingTicks = maxPendingTicks;
-        foreach (var begin in Active.Values)
+        var pending = Active.Values.ToArray();
+        foreach (var item in pending)
         {
-            pendingTicks = Math.Max(pendingTicks, now - begin);
+            pendingTicks = Math.Max(pendingTicks, now - item.Begin);
         }
 
         UpdateMax(ref maxPendingTicks, pendingTicks);
+        var pendingJson = string.Join(',', pending.Select(item => string.Format(
+            CultureInfo.InvariantCulture,
+            "{{\"type\":{0},\"tag\":{1},\"ageMs\":{2:0.0}}}",
+            item.Type,
+            item.Tag,
+            TicksToMs(now - item.Begin))));
         return string.Format(
             CultureInfo.InvariantCulture,
             "{{\"implementation\":\"FogNinePDispatcher/FogSession/FogFileTree\"," +
             "\"requests\":{0},\"replies\":{1},\"pending\":{2},\"bytes\":{3}," +
-            "\"maxPendingAgeMs\":{4:0.0},\"maxRequestMs\":{5:0.0},\"uptimeMs\":{6:0.0}}}",
+            "\"maxPendingAgeMs\":{4:0.0},\"maxRequestMs\":{5:0.0},\"uptimeMs\":{6:0.0}," +
+            "\"pendingRequests\":[{7}]}}",
             requests,
             replies,
-            Active.Count,
+            pending.Length,
             bytes,
             TicksToMs(pendingTicks),
             TicksToMs(maxRequestTicks),
-            TicksToMs(now - started));
+            TicksToMs(now - started),
+            pendingJson);
     }
 
     private static async Task InitAsync()
     {
         var client = http ?? throw new InvalidOperationException("HttpClient is not configured");
-        var tree = new BrowserFogTree();
+        tree = new BrowserFogTree();
         foreach (var directory in RootDirs)
         {
             tree.EnsureDirectory(directory);
@@ -128,6 +140,7 @@ public static class FogHostService
         }
 
         tree.AddFile("n/host/proof", "fog-9p-ok\n"u8.ToArray());
+        tree.AddFile("n/host/fromguest", []);
         var limits = new FogNinePLimits(
             Sessions: 4,
             FidsPerSession: 64,
@@ -149,6 +162,13 @@ public static class FogHostService
         started = Stopwatch.GetTimestamp();
     }
 
+    [JSInvokable]
+    public static string ReadFile(string path)
+    {
+        var hostTree = tree ?? throw new InvalidOperationException("Fog host is not initialized");
+        return Encoding.UTF8.GetString(hostTree.ReadFile(path));
+    }
+
     private static void UpdateMax(ref long slot, long value)
     {
         while (true)
@@ -167,4 +187,6 @@ public static class FogHostService
     }
 
     private static double TicksToMs(long ticks) => ticks * 1000.0 / Stopwatch.Frequency;
+
+    private sealed record Pending(long Begin, byte Type, ushort Tag);
 }
