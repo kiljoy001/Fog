@@ -119,7 +119,7 @@ equivalents, but they are separate from the 9P question:
 | wanix service | Where it is used | What a Fog replacement needs |
 | --- | --- | --- |
 | Task namespace + `p9p.Serve` | the entire host tree at `/vps` and `/n/host` | a 9P2000 server; the experiment uses Fog's `FogNinePDispatcher` |
-| `ramfs/new` bound at `ram/` and `host/` | writable `/home`, `/tmp`, `/var`, `/n` | writable Fog nodes in the tree; the experiment's tree is read-only, so this remains follow-up work |
+| `ramfs/new` bound at `ram/` and `host/` | writable `/home`, `/tmp`, `/var`, `/n` | writable Fog nodes in the tree; the experiment writes only one pre-created file, so the rest remains follow-up work |
 | `#pipe` bound at `host/usbpipe-in/out` | WebUSB bulk streams | a 9P pipe implementation, or omit it for a serial-only experiment |
 | `wanix-vm` task/worker | starts `#vm/v86/v86-vm.wasm` as a gojs worker | a normal Web Worker (or the page thread) running `libv86.mjs`; no wanix task model is required |
 | screen MessagePort + `OffscreenScreenAdapter` | VGA canvas transfer and rendering | libv86's own screen adapter on the page/worker; no wanix screen |
@@ -159,11 +159,20 @@ Tversion Tattach Twalk Topen Tread Tclunk Tstat Twrite Tflush
 ```
 
 It deliberately does not handle `Tcreate`, `Tremove` or `Twstat`.
-That is acceptable for this boot: the diagnostic Harvey root is
-read-only, and the guest's one `Tcreate` is for `/mnt/o9` (the
-optional `#@` bind), which the baseline JavaScript server also denies.
-The guest continues after the `Rerror`, exactly as it does under
-`basic-v64-harvey.html`.
+That is acceptable for this boot: the staged root files are read-only,
+and the guest's one `Tcreate` is for `/mnt/o9` (the optional `#@` bind),
+which the baseline JavaScript server also denies. The guest continues
+after the `Rerror`, exactly as it does under `basic-v64-harvey.html`.
+
+`Twrite` is supported for an open fid whose `FogOpenFile` carries a write
+delegate. The guest's `echo ... > existing` does not need `Tcreate`: the
+baseline trace shows it opens the existing file and writes it. The
+experiment therefore pre-creates `n/host/fromguest` in `BrowserFogTree`
+and returns a `FogOpenFile` with both an empty snapshot and a write
+delegate; `OTRUNC` clears the content on open. This is the smallest
+change that lets the guest write one file without adding a create path
+to Fog's session. Creating a new file still needs `Tcreate` and is not
+part of this experiment.
 
 Two hard-coded pieces of the current session need a browser seam:
 
@@ -352,6 +361,11 @@ the files. `dotnet publish` then includes them in the published site.
   `net`, `n`, `n/host`, `proc`, `srv`, `mnt`, plus the eight rootfs
   files. It adds `n/host/proof` = `"fog-9p-ok\n"` from C#, not from a
   file, so the proof file is demonstrably Fog's namespace.
+- It adds `n/host/fromguest` pre-created empty. `Open` returns a
+  `FogOpenFile` with an empty snapshot and a write delegate; `OTRUNC`
+  clears the file. Fog's session supplies `Twrite` for an open fid, so
+  the guest can write this one existing file without a `Tcreate`.
+  `ReadFile(path)` reads the current bytes back on the Fog side.
 - `BrowserFogAttachPolicy` is passed to
   `new FogNinePDispatcher(tree, policy, limits)`.
 - Limits: `Sessions=4`, `FidsPerSession=64`, `RequestsPerSession=64`,
@@ -363,9 +377,10 @@ the files. `dotnet publish` then includes them in the published site.
   and returns base64. It counts requests, replies, bytes, and records
   the age of every request from entry to reply.
 - `Stats()` returns JSON with the assembly/version, request count,
-  reply count, pending count, `maxPendingAgeMs`, and `maxRequestMs`.
-  The page also records `bootMs` from `performance.now()` at page start
-  to the first `% ` prompt.
+  reply count, pending count, `maxPendingAgeMs`, `maxRequestMs`, and a
+  `pendingRequests` array naming any request still in flight by 9P type,
+  tag and age. The page also records `bootMs` from `performance.now()`
+  at page start to the first `% ` prompt.
 
 The page starts V86 only after `Blazor.start()` and `FogHostService.Init()`
 have completed. It fetches the kernel, BIOS and v86 wasm directly
@@ -397,18 +412,26 @@ headless Chromium) runs two phases:
    budget, wait for `Halatha / Harvey on v64` and `% `. Assert the
    serial log contains the `#9/0` mount. Type `cat /n/host/proof`;
    assert `fog-9p-ok`.
-5. Phase `ring` (`/index.html?transport=ring`): same boot, but assert
-   the serial log contains `#~/host` and read the same file.
-6. For each phase assert `window.fogHost.stats.requests > 0`,
-   `pending == 0`, no `js9p2000.js` resource, no page errors, and no
-   guest fault lines (`read fault`, `panic:`, `suicide`). Report the
-   request count, boot time and `maxPendingAge` for both phases.
-7. On failure, print the last 60 serial lines and the Fog stats.
+5. Still in `virtio`, wait for the prompt, type
+   `echo guest-wrote-this > /n/host/fromguest`, and wait for
+   `window.fogHost.read("/n/host/fromguest")` to contain
+   `guest-wrote-this`. This is the Fog-side read of the guest's write.
+6. Phase `ring` (`/index.html?transport=ring`): same boot, mount and
+   read assertions, including the same guest write and Fog-side read.
+7. For each phase assert `window.fogHost.stats.requests > 0`,
+   `pending == 0` after waiting for quiet, no `js9p2000.js` resource,
+   no page errors, and no guest fault lines (`read fault`, `panic:`,
+   `suicide`). Report request count, boot time and `maxPendingAge`.
+   If an assertion ever sees a non-zero `pending`, `pendingRequests`
+   names its type, tag and age; the test fails rather than allowing a
+   parked request to pass silently.
+8. On failure, print the last 60 serial lines and the Fog stats.
 
-The test does not ask the guest to write into Fog: `FogSession` has no
-`Tcreate`/`Tremove`/`Twstat`, and the boot only needs read, walk, open,
-stat and clunk. A write test would be a separate Fog feature, not part
-of this experiment.
+The write test uses an existing file because `FogSession` has no
+`Tcreate`/`Tremove`/`Twstat`. The baseline guest command is
+`echo ... > existing`, which opens the file and writes it rather than
+creating it. The experiment does not add a create path to Fog; it only
+pre-creates the one file and gives it a `FogOpenFile` write delegate.
 
 Run: `cd experiments/v64-host && npm install && npm test`.
 
@@ -423,41 +446,74 @@ Red-first procedure:
   same test until both phases pass.
 
 Pass means the guest booted entirely from Fog's 9P tree over virtio-9P
-and over the 9ring, and read a file that Fog's `FogFileTree` authored.
-Fail means either transport did not boot, did not reach `/n/host`, or
-the request/response bridge stalled.
+and over the 9ring, read a file that Fog's `FogFileTree` authored, and
+wrote a file whose bytes Fog could read back. Fail means either transport
+did not boot, did not reach `/n/host`, did not write, left a request
+pending, or the request/response bridge stalled.
 
 ### 4.4 Measured result
 
 The red was committed in `dev/red-first.txt`: the test failed because
-`FogV64Host` did not exist. The same test then ran green twice:
+`FogV64Host` did not exist. After the host and write path, three
+consecutive runs passed both transports. The middle run:
 
 ```text
-PHASE virtio PASS requests=178 bootMs=2687 maxPendingAgeMs=12.3 maxRequestMs=12.3 mount="init: mounting #9/0 to /..."
-PHASE ring   PASS requests=180 bootMs=1730 maxPendingAgeMs=13.0 maxRequestMs=13.0 mount="init: mounting #~/host to /..."
+PHASE virtio PASS requests=207 bootMs=2659 maxPendingAgeMs=12.5 maxRequestMs=12.5 pending=0 mount="init: mounting #9/0 to /..." write="guest-wrote-this"
+PHASE ring   PASS requests=206 bootMs=1664 maxPendingAgeMs=12.4 maxRequestMs=12.4 pending=0 mount="init: mounting #~/host to /..." write="guest-wrote-this"
 V64-FOG-HOST PASS
 ```
 
-and again with 181/180 requests, 2747/1627 ms and 12.9/15.9 ms. In both
-phases the guest printed `fog-9p-ok` after `cat /n/host/proof`, so the
-root tree and `/n/host` came from Fog's `FogFileTree` through
-`FogNinePDispatcher`/`FogSession`. The baseline trace had 179-181 9P
-requests, matching the guest's boot work; no request remained pending
-after the read settled.
+The other two runs were 207/206 requests, 2618/1640 ms and 2628/2010 ms,
+with max pending 12.5/12.5 ms and 13.9/23.0 ms. `pending` was 0 in every
+phase after the quiet wait, and `pendingRequests` was empty. In both
+transports the guest printed `fog-9p-ok` after `cat /n/host/proof` and
+the Fog-side read of `/n/host/fromguest` returned
+`guest-wrote-this`, so the root tree and `/n/host` came from Fog's
+`FogFileTree` through `FogNinePDispatcher`/`FogSession`, and the guest's
+`Twrite` reached the same tree.
 
-The ring phase's `/n/host` read is through the root mount: `initcode`
-mounts `#~/host` at `/`, and the Fog tree itself contains `n/host/proof`.
-The second `#9/0` mount is not present on a ring-only v86, as expected.
-The virtio phase mounts `#9/0` at `/` and at `/n/host` and reads the same
-file.
+The baseline trace without the write had 179-181 requests; the write
+test adds roughly 26 requests, matching the echo's walk/open/write/clunk
+and prompt work. The ring phase's `/n/host` read is through the root
+mount: `initcode` mounts `#~/host` at `/`, and the Fog tree itself
+contains `n/host/proof`. The second `#9/0` mount is not present on a
+ring-only v86, as expected. The virtio phase mounts `#9/0` at `/` and at
+`/n/host` and reads the same file.
 
 `FogNinePDispatcher`'s session is shared under the fixed `"page"` id; a
 second `Tversion`/`Tattach` resets it for the second mount. The guest's
 one `Tcreate` (`/mnt/o9`) returns `denied` and the boot continues, as it
 does under the JavaScript baseline.
 
+### 4.5 What this proves and does not prove
+
+Proved:
+
+- `libv86.mjs` unchanged can hand 9P2000 frames to a Blazor wasm host.
+- `FogNinePDispatcher` + `FogSession` + a Fog `FogFileTree` can serve the
+  root tree and `/n/host` for the diagnostic Harvey image.
+- Both transports work: virtio-9P `#9/0` and the shared 9ring `#~/host`.
+- The guest can read a Fog-authored file and write an existing
+  Fog-backed file; the Fog side sees the bytes.
+- Fog's browser-wasm server fits in this boot time and latency envelope:
+  about 207 requests, ~2.6 s virtio / ~1.7 s ring from navigation to the
+  first prompt, and 12-23 ms maximum request age.
+
+Not proved:
+
+- `Tcreate`, `Tremove` or `Twstat`; Fog's session does not implement them.
+  The write is to a pre-created file, not a new one.
+- Writable ramfs, pipes, the screen MessagePort, the WISP relay, WebUSB,
+  or the GEFS/vps desktop. The serial diagnostic image does not use them.
+- General Fog namespace or Orleans backing. The tree is the experiment's
+  in-memory `FogFileTree`; `NinePSharp.Fog.Namespaces` is Orleans-bound
+  and unused.
+- Concurrency or throughput beyond this boot. The run is single-page and
+  mostly sequential; the ring can issue a few requests at once, but the
+  test only records the maximum pending age.
+
 The red-first test and the staging script are the commits before the
-host; the host is the commit after this document.
+host; the host and write path are the commit after this document.
 
 ## 5. Risks and what would prove this wrong
 
@@ -476,9 +532,10 @@ host; the host is the commit after this document.
   region and the guest's `#~` driver to work under v64. The virtio phase
   does not prove the ring; the ring phase is the test.
 - Fog's session has no `Tcreate`, so the guest's `/mnt/o9` create is
-  denied. The baseline does the same and the boot continues; if this
-  guest aborts on that error, the experiment fails and Fog's read-only
-  session needs a create path first.
+  denied and new-file creation is untested. The baseline does the same
+  and the boot continues; the write test targets the pre-created
+  `/n/host/fromguest`. A workload that creates a new file would need a
+  `Tcreate` path in Fog first.
 - `FogSession` limits and snapshot accounting could reject the boot's
   largest file reads. The limits above are deliberately generous; if a
   `snapshot-limit` appears, the tree/session needs a streaming read path
