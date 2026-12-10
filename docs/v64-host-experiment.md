@@ -619,7 +619,30 @@ The page is served by the same Blazor app and the same
 `BrowserFogAttachPolicy`; `FogNodePolicy` and Fog's server suite are
 unchanged.
 
-### 5.3 What milestone 1 proves and does not prove
+### 5.3 The unmodified wanix page on the same machine
+
+To separate Fog's cost from the guest's own boot, I measured
+`examples/basic-vm-harvey-vps.html` unmodified from
+`/home/scott/Repo/halatha`, in the same Chromium, viewport and static
+server setup. The page's status overlay was hidden before sampling so
+the measurement is the VGA canvas only. The canvas is 0 non-black until
+Rio paints, then jumps to 243,254 sampled non-black pixels. Two runs:
+
+```text
+wanix boot (browser services) 4,416 ms / 4,440 ms
+wanix Rio start             20,476 ms / 20,584 ms
+wanix first non-blank      30,132 ms / 30,201 ms (243,254 px)
+```
+
+The Fog page's corresponding runs were `bootMs` 3,706/3,136 ms and
+first non-blank `desktopMs` 30,755/30,169 ms. The guest's own Rio boot
+is therefore about 30 s on this machine; the Fog 9P path is not adding
+the desktop time. If anything, the Kernel/Fog namespace-ready point is
+earlier than wanix's `browser services` point in these runs. The
+reported 39 s in another run is the guest's boot under that run's load,
+not a measured Fog 9P cost.
+
+### 5.4 What milestone 1 proves and does not prove
 
 Proved:
 
