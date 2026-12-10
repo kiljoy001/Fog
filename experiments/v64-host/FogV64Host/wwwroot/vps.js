@@ -1,4 +1,5 @@
 import { V86 } from './assets/v64/libv86.mjs';
+import { bootConfig } from './vps-boot.js';
 
 const statusEl = document.querySelector('#status');
 const serialPanel = document.querySelector('#serial');
@@ -120,6 +121,8 @@ try {
     ring: true,
   };
 
+  const boot = bootConfig(new URLSearchParams(location.search).get('relay'));
+
   vm = new V86({
     wasm_path: new URL('assets/v64/v86.wasm', location.href).href,
     graphics_adapter: 'bochs_vga',
@@ -130,9 +133,9 @@ try {
     vga_bios: { url: vgabios },
     multiboot: { url: kernel },
     initrd: { url: image },
-    cmdline: 'bootargs=local!#9/0 nobootprompt=local gefsroot=1',
+    cmdline: boot.cmdline,
     filesystem,
-    net_device: { type: 'virtio' },
+    net_device: boot.netDevice,
     screen_container: document.querySelector('#stage'),
     autostart: true,
     disable_speaker: true,
