@@ -756,6 +756,21 @@ backtick is not a page shortcut.
 
 The guest's `rc` now reports the Kernel's error text where one exists.
 
+#### Before VPS (not implemented now)
+
+The raw `error.Message` is acceptable for the local browser page, but a
+public Fog server must not leak host paths or internals to a guest.
+Before any VPS deployment:
+
+- map Kernel `SyscallException`s to their Plan 9 error strings
+  (`Eperm`, `Enonexist`, `Eexist`, `Ebadarg`, ...), not the .NET message
+  that names the host path;
+- map every other exception to a generic 9P error (`unavailable` or
+  `permission denied`);
+- keep every error string within `ERRMAX` (128 bytes).
+
+This is deliberately not changed in the browser experiment.
+
 ### 6.4 Guest bug: denied Tattach panics Harvey
 
 If the host answers `Tattach` with `Rerror`, Harvey does not report a
