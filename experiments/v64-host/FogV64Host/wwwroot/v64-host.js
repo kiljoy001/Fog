@@ -43,6 +43,9 @@ const fog = {
   async stats() {
     return JSON.parse(await DotNet.invokeMethodAsync('FogV64Host', 'Stats'));
   },
+  async read(path) {
+    return await DotNet.invokeMethodAsync('FogV64Host', 'ReadFile', path);
+  },
 };
 window.fogHost = fog;
 
