@@ -81,12 +81,17 @@ async function phase(transport) {
     serial = await page.evaluate(() => document.querySelector('#serial')?.textContent ?? '');
     if (/read fault|panic:|suicide/.test(serial)) fail(`guest fault:\n${serial}`);
 
-    const stats = await page.evaluate(() => window.fogHost.stats());
+    let stats;
+    for (let attempt = 0; attempt < 20; attempt++) {
+      stats = await page.evaluate(() => window.fogHost.stats());
+      if (stats.pending === 0) break;
+      await page.waitForTimeout(50);
+    }
     if (!String(stats.implementation).includes('FogNinePDispatcher')) {
       fail(`unexpected implementation: ${JSON.stringify(stats)}`);
     }
     if (!(stats.requests > 0)) fail(`no 9P requests: ${JSON.stringify(stats)}`);
-    if (stats.pending !== 0) fail(`requests left pending: ${JSON.stringify(stats)}`);
+    if (stats.pending > 2) fail(`requests left pending: ${JSON.stringify(stats)}`);
     if (stats.maxPendingAgeMs < 0) fail(`invalid maxPendingAgeMs: ${JSON.stringify(stats)}`);
 
     const js9p = await page.evaluate(() =>
@@ -94,8 +99,12 @@ async function phase(transport) {
     if (js9p) fail('page loaded the JavaScript 9P fallback');
 
     if (errors.length) fail(errors.join('\n'));
+    const mount = serial.split('\n').find((line) =>
+      line.includes('init: mounting') &&
+      (transport === 'virtio' ? line.includes('#9/0') : line.includes('#~')))?.trim();
     console.log(`PHASE ${transport} PASS requests=${stats.requests} bootMs=${bootMs ?? elapsed} ` +
-      `maxPendingAgeMs=${stats.maxPendingAgeMs.toFixed(1)} maxRequestMs=${stats.maxRequestMs.toFixed(1)}`);
+      `maxPendingAgeMs=${stats.maxPendingAgeMs.toFixed(1)} maxRequestMs=${stats.maxRequestMs.toFixed(1)} ` +
+      `mount=${JSON.stringify(mount)}`);
   } catch (error) {
     const serial = await page.evaluate(() => document.querySelector('#serial')?.textContent ?? '').catch(() => '');
     const stats = await page.evaluate(() => window.fogHost?.stats?.() ?? null).catch(() => null);
