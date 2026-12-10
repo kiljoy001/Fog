@@ -1,8 +1,10 @@
 # v64 browser host: can Fog replace wanix's 9P server?
 
-Status: investigation and experiment proposal. No v64-host code has been
-written yet. Everything below was read from the read-only checkouts or
-measured with throwaway probes under `/tmp/opencode`.
+Status: investigation and experiment design. The design now uses Fog's
+own `FogNinePDispatcher` / `FogSession` / `FogFileTree` path, with a
+browser-only attach policy. Implementation follows in the next commits.
+Everything below was read from the read-only checkouts or measured with
+throwaway probes under `/tmp/opencode`.
 
 Branch: `v64-host`, from Fog `network`. Worktree:
 `/home/scott/Repo/Fog-wt/v64-host`.
@@ -116,8 +118,8 @@ equivalents, but they are separate from the 9P question:
 
 | wanix service | Where it is used | What a Fog replacement needs |
 | --- | --- | --- |
-| Task namespace + `p9p.Serve` | the entire host tree at `/vps` and `/n/host` | a 9P2000 server; the experiment uses NinePSharp's server |
-| `ramfs/new` bound at `ram/` and `host/` | writable `/home`, `/tmp`, `/var`, `/n` | writable in-memory 9P nodes (`NinePDir`/`NinePFile` can create and write; measured) |
+| Task namespace + `p9p.Serve` | the entire host tree at `/vps` and `/n/host` | a 9P2000 server; the experiment uses Fog's `FogNinePDispatcher` |
+| `ramfs/new` bound at `ram/` and `host/` | writable `/home`, `/tmp`, `/var`, `/n` | writable Fog nodes in the tree; the experiment's tree is read-only, so this remains follow-up work |
 | `#pipe` bound at `host/usbpipe-in/out` | WebUSB bulk streams | a 9P pipe implementation, or omit it for a serial-only experiment |
 | `wanix-vm` task/worker | starts `#vm/v86/v86-vm.wasm` as a gojs worker | a normal Web Worker (or the page thread) running `libv86.mjs`; no wanix task model is required |
 | screen MessagePort + `OffscreenScreenAdapter` | VGA canvas transfer and rendering | libv86's own screen adapter on the page/worker; no wanix screen |
@@ -130,27 +132,117 @@ The important conclusion: the 9P replacement can be proved with the
 serial page, and the other services can be added later without changing
 the 9P boundary.
 
-## 2. What a Fog-side replacement needs
+## 2. What the Fog-side replacement needs (real Fog path)
 
-Fog already depends on `NinePSharp.Server` 0.2.5
-(`NinePSharp.Fog.Server/NinePSharp.Fog.Server.csproj`). That package
-provides:
+The experiment uses Fog's own server path, not NinePSharp's
+`FileSystemBackend`:
 
-- `NinePSharp.Parser.NinePParser.parse(NinePDialect.NineP2000, bytes)`
-- `NinePSharp.Server.NinePFSDispatcher`
-- `NinePSharp.Server.FileSystem.FileSystemBackend`
-- `NinePSharp.Server.FileSystem.NinePDir` / `NinePFile`
-- `NinePSharp.Server.NinePConnectionProcessor` for a stream transport
+```text
+JSInvokable Handle(base64)
+  -> NinePSharp.Parser.NinePParser.parse(NineP2000, bytes)
+  -> FogNinePDispatcher.DispatchAsync("page", message, NineP2000, null)
+     -> FogSession (Fog's session/process loop)
+        -> FogFileTree (Fog's namespace surface)
+           -> BrowserFogTree (the experiment's in-memory tree)
+     -> BrowserFogAttachPolicy (the experiment's local-connection policy)
+  -> reply is an ISerializable Fog message; serialize it and return base64
+```
 
-Fog's own `FogNinePDispatcher` is a thin `INinePFSDispatcher` over
-`FogSession`/`FogFileTree`/`FogNodePolicy`; the latter requires enrolled
-X.509 identities and a TLS transport (`FogNodePolicy.Attach`). That is
-more than the browser boot needs. The experiment should use
-`NinePFSDispatcher` + `FileSystemBackend` directly (the same library and
-wire path Fog builds on), and can later replace `FileSystemBackend` with
-a Fog-specific `INinePRequestHandler` if the tree needs Fog semantics.
+No `NinePFSDispatcher`, no `FileSystemBackend`, no `NinePDir`/`NinePFile`.
 
-The per-message bridge is simple:
+### 2.1 What Fog's session actually supports
+
+`FogSession` (`NinePSharp.Fog.Server/FogSession.cs`) handles:
+
+```text
+Tversion Tattach Twalk Topen Tread Tclunk Tstat Twrite Tflush
+```
+
+It deliberately does not handle `Tcreate`, `Tremove` or `Twstat`.
+That is acceptable for this boot: the diagnostic Harvey root is
+read-only, and the guest's one `Tcreate` is for `/mnt/o9` (the
+optional `#@` bind), which the baseline JavaScript server also denies.
+The guest continues after the `Rerror`, exactly as it does under
+`basic-v64-harvey.html`.
+
+Two hard-coded pieces of the current session need a browser seam:
+
+- `FogSession.Attach` requires `request.Aname == "runtime"`.
+  The guest sends `uname=glenda, aname=""` (measured with a logging
+  wrapper around the baseline `NineP2000.handle`).
+- `FogSession`/`FogNinePDispatcher` take a concrete `FogNodePolicy`,
+  whose `Attach` requires an enrolled X.509 certificate and a TLS
+  identity.
+
+The additive Fog change is an `IFogAttachPolicy` seam:
+
+```csharp
+public interface IFogAttachPolicy
+{
+    FogPrincipal Attach(string uname, string aname, X509Certificate2? certificate);
+    void Check(FogPrincipal principal, X509Certificate2? certificate);
+}
+```
+
+- `FogNodePolicy` implements it explicitly and keeps the existing
+  behavior: `aname` must be `"runtime"`, and the certificate must match
+  an enrollment. Its existing `Attach(string, X509Certificate2?)` method
+  and all existing callers/tests are unchanged.
+- `FogSession` and `FogNinePDispatcher` accept `IFogAttachPolicy`.
+  The existing `FogNinePDispatcher(FogFileTree, FogNodePolicy, ...)`
+  constructor still works and is used by `FogNodeListener`.
+- The experiment's `BrowserFogAttachPolicy` is a new class in the
+  experiment. It admits exactly one local page connection:
+  - `certificate == null`; a page has no TLS transport, and a non-null
+    certificate is rejected rather than silently trusted;
+  - `uname` is one of `glenda`, `harvey`, `none` (the guest uses
+    `glenda`; the others are accepted for the same local namespace);
+  - `aname` is `""` (what the guest sends) or `"runtime"` (Fog's
+    internal name), and nothing else;
+  - the principal is fixed at `node=browser`, `boot=local`, epoch 1,
+    with an all-zero SPKI string; `Check` requires value equality and
+    `certificate == null`;
+  - it never learns a key from the wire, never consults a certificate
+    store, and has no replace/revocation operation.
+  It is constructed only by the browser host and is never used by the
+  TLS node listener or by any other Fog transport.
+
+`BrowserFogTree` is the experiment's `FogFileTree` implementation. It
+loads the staged rootfs into an in-memory node map and implements Fog's
+abstract namespace surface:
+
+- `Root`, `Walk`, `List`, `Check` are the tree's own path/qid map.
+- `Open` returns a `FogOpenFile` with an immutable snapshot of the file
+  bytes (Fog's session owns snapshot accounting and lifetime).
+- `CloseSession` is a no-op; there is no external transaction state.
+
+The Orleans-backed `NinePSharp.Fog.Namespaces` is not used in the
+browser. It compiles for browser wasm in a probe, but it pulls
+`Microsoft.Orleans.Sdk` and the Orleans client/server stack; its
+runtime needs membership, grain transport and sockets, none of which
+belong on a static page. `NinePSharp.Fog.Server` itself (dispatcher,
+session, tree interface, Fog's Thread channel) is the smallest Fog piece
+that both builds and runs in browser wasm.
+
+### 2.2 Build/runtime de-risking
+
+- A throwaway Blazor project referencing `NinePSharp.Fog.Server`
+  (which pulls `NinePSharp.Fog` and `NinePSharp.Fog.Thread`) builds for
+  `net10.0` browser wasm with zero warnings. Adding
+  `NinePSharp.Fog.Namespaces` also builds/restores; it is not needed at
+  runtime.
+- The unmodified halatha baseline `basic-v64-harvey.html` boots in this
+  environment to a `% ` prompt. `ls /n/host` shows the JavaScript
+  tree's `hb` file.
+- The baseline 9P trace is: one `Tversion` (msize 65536), one `Tattach`
+  (`uname=glenda`, `aname=""`, `afid=NoFid`), then `Twalk`, `Topen`,
+  `Tread`, `Tstat`, `Tclunk`; one `Tcreate` for `mnt/o9` is denied and
+  tolerated.
+- `dotnet publish` for Blazor warns that the `wasm-tools` workload is
+  not installed and publishes unoptimized, but the app loads and runs.
+  No workload install is required.
+
+The per-message bridge is:
 
 ```csharp
 [JSInvokable]
@@ -159,7 +251,7 @@ public static async Task<string> Handle(string requestBase64)
     var request = Convert.FromBase64String(requestBase64);
     var parsed = NinePParser.parse(NinePDialect.NineP2000, request);
     if (!parsed.IsOk) throw new InvalidOperationException(parsed.ErrorValue.ToString());
-    var reply = await dispatcher.DispatchAsync("page", parsed.ResultValue,
+    var reply = await Dispatcher.DispatchAsync("page", parsed.ResultValue,
                                                NinePDialect.NineP2000, null);
     var serializable = (ISerializable)reply;
     var bytes = new byte[serializable.Size];
@@ -168,7 +260,7 @@ public static async Task<string> Handle(string requestBase64)
 }
 ```
 
-This is exactly what a `handle9p(req, reply)` implementation can call:
+and the v86 side is:
 
 ```js
 filesystem: {
@@ -178,37 +270,7 @@ filesystem: {
 }
 ```
 
-`reply` may be called later; both v86 paths accept that.
-
-### 2.1 De-risking already done
-
-I built a throwaway Blazor WebAssembly app under `/tmp/opencode` against
-`net10.0`, `NinePSharp.Server` 0.2.5 and `NinePSharp.Parser` 0.2.5, with
-the exact `Handle` method above, published it, loaded it in headless
-Chromium, and exchanged raw 9P2000 frames from Playwright:
-
-```text
-version reply 101
-attach reply  105
-walk reply    111
-open reply    113
-read reply    117 count 15 body "hello from fog"
-```
-
-A second `Tversion`/`Tattach` pair (a second mount of the same tree) also
-worked and read a different file. A console test also created a file,
-wrote it, clunked it, walked it again, and read the bytes back, so
-`NinePDir`/`NinePFile` are writable enough for the guest's `echo >`.
-
-Also measured: the unmodified halatha baseline
-`basic-v64-harvey.html` boots in this environment to a `% ` prompt and
-`ls /n/host` shows the JavaScript tree's `hb` file. The baseline test is
-`node dev/test-harvey-v64-boot.mjs` against a static server on the
-halatha checkout.
-
-`dotnet publish` for Blazor warns that the `wasm-tools` workload is not
-installed and publishes unoptimized, but the app loads and runs. No
-workload install is required for this experiment.
+`reply` may be called later; both v86 transports accept that.
 
 ## 3. Assets the boot needs
 
@@ -259,49 +321,56 @@ The vps page also needs the wanix `dist/wanix.js` runtime and
 
 ```text
 experiments/v64-host/
+  Directory.Build.props  stops Fog's root StyleCop props for this subtree
   README.md
   package.json
   dev/
-    stage-assets.sh       copies the read-only halatha assets into wwwroot/assets
+    stage-assets.sh       copies/verifies the read-only halatha assets
     serve.mjs             static server for the published Blazor wwwroot
     test-v64-fog-host.mjs the failing-first Playwright test
   FogV64Host/
     FogV64Host.csproj     Microsoft.NET.Sdk.BlazorWebAssembly, net10.0,
-                          NinePSharp.Server 0.2.5 + NinePSharp.Parser 0.2.5
-    Program.cs            Blazor host
-    FogHostService.cs     [JSInvokable] Init/Handle/Read/Stats
+                          ProjectReference -> NinePSharp.Fog.Server
+                          PackageReference -> NinePSharp.Parser 0.2.5
+    Program.cs            Blazor host (no root component; static JSInvokable)
+    BrowserFogAttachPolicy.cs   the one local page connection
+    BrowserFogTree.cs           FogFileTree over the staged rootfs
+    FogHostService.cs     [JSInvokable] Init/Handle/Stats
     wwwroot/index.html    loads blazor, then libv86.mjs, then starts V86
     wwwroot/v64-host.js   fetches kernel/BIOS, wires handle9p to Fog
     wwwroot/assets/       gitignored: staged copies of the table above
 ```
 
-`wwwroot/assets/` is added to `.gitignore`; the committed
-`stage-assets.sh` verifies the SHA-256 values above and copies the files.
-`dotnet publish` then includes them in the published site.
+`wwwroot/assets/`, `out/` and `node_modules/` are gitignored; the
+committed `stage-assets.sh` verifies the SHA-256 values above and copies
+the files. `dotnet publish` then includes them in the published site.
 
 ### 4.2 Fog side
 
-- `FogHostService.Init()` builds a `NinePDir` root with the empty
-  directories and fetches the rootfs files from `/assets/rootfs/...`
-  with `HttpClient`, adding them as `NinePFile` nodes.
-- It adds `n/host/proof` = `"fog-9p-ok\n"` from C#, not from a file, so
-  the proof file is demonstrably Fog's.
-- It adds a writable `n/host/fromguest` (or lets the guest create it) so
-  the guest can write back.
-- It constructs:
-  `NinePFSDispatcher(NullLogger<NinePFSDispatcher>.Instance, new FileSystemBackend(root, "/"))`
+- `BrowserFogTree` builds the root tree from the staged rootfs: the
+  directories `amd64`, `amd64/bin`, `bin`, `boot`, `dev`, `env`, `fd`,
+  `net`, `n`, `n/host`, `proc`, `srv`, `mnt`, plus the eight rootfs
+  files. It adds `n/host/proof` = `"fog-9p-ok\n"` from C#, not from a
+  file, so the proof file is demonstrably Fog's namespace.
+- `BrowserFogAttachPolicy` is passed to
+  `new FogNinePDispatcher(tree, policy, limits)`.
+- Limits: `Sessions=4`, `FidsPerSession=64`, `RequestsPerSession=64`,
+  `MessageSize=65560`, `SnapshotBytesPerSession=64 MiB`,
+  `SnapshotLifetime=10 min`, `SessionLifetime=1 h`, `Drain=1 s`.
+  The guest uses ~50 fids and ~100 reads in the baseline trace.
 - `Handle(base64)` parses with `NinePDialect.NineP2000`, dispatches with
   session id `"page"`, serializes the reply with `ISerializable.WriteTo`,
-  and returns base64. It counts requests, replies, bytes, and maximum
-  time with a request pending.
-- `Read(path)` walks the tree with `NinePDir.WalkAsync` and reads the
-  file, so the test can see a guest write.
+  and returns base64. It counts requests, replies, bytes, and records
+  the age of every request from entry to reply.
 - `Stats()` returns JSON with the assembly/version, request count,
-  reply count, pending count and maximum pending age.
+  reply count, pending count, `maxPendingAgeMs`, and `maxRequestMs`.
+  The page also records `bootMs` from `performance.now()` at page start
+  to the first `% ` prompt.
 
 The page starts V86 only after `Blazor.start()` and `FogHostService.Init()`
 have completed. It fetches the kernel, BIOS and v86 wasm directly
-(never through 9P), and passes:
+(never through 9P) and passes the kernel/BIOS as ArrayBuffers so the
+test does not depend on HTTP range support. It passes:
 
 ```js
 filesystem: {
@@ -311,87 +380,89 @@ filesystem: {
 }
 ```
 
-The page does not import `extras/harvey/js9p2000.js`. The only 9P
-implementation on the page is the .NET one.
+For `?transport=ring` the same handler is used with `ring: true`; for
+the default it is the virtio path. The page does not import
+`extras/harvey/js9p2000.js`. The only 9P implementation on the page is
+Fog's.
 
 ### 4.3 The test (must be red first)
 
 `experiments/v64-host/dev/test-v64-fog-host.mjs` (Node + Playwright,
-headless Chromium) will:
+headless Chromium) runs two phases:
 
 1. Run `stage-assets.sh` if `wwwroot/assets/harvey.32bit` is missing.
 2. `dotnet publish FogV64Host -c Release -o out`.
 3. Serve `out/wwwroot` on an ephemeral loopback port.
-4. Open the page with a 180 s budget.
-5. Wait for the serial console to contain `Halatha / Harvey on v64` and
-   `% `.
-6. Type `cat /n/host/proof`; assert the serial output contains
-   `fog-9p-ok`.
-7. Type `echo guest-wrote-this > /n/host/fromguest`; call
-   `window.fogHost.read("/n/host/fromguest")`; assert it contains
-   `guest-wrote-this`.
-8. Assert `window.fogHost.stats.requests > 0`, `pending == 0`, and the
-   page's resource list has no `js9p2000.js`.
-9. Assert there are no page errors and no guest fault lines
-   (`read fault`, `panic:`, `suicide`).
-10. On failure, print the last 60 serial lines and the Fog stats.
+4. Phase `virtio` (`/index.html?transport=virtio`): open with a 180 s
+   budget, wait for `Halatha / Harvey on v64` and `% `. Assert the
+   serial log contains the `#9/0` mount. Type `cat /n/host/proof`;
+   assert `fog-9p-ok`.
+5. Phase `ring` (`/index.html?transport=ring`): same boot, but assert
+   the serial log contains `#~/host` and read the same file.
+6. For each phase assert `window.fogHost.stats.requests > 0`,
+   `pending == 0`, no `js9p2000.js` resource, no page errors, and no
+   guest fault lines (`read fault`, `panic:`, `suicide`). Report the
+   request count, boot time and `maxPendingAge` for both phases.
+7. On failure, print the last 60 serial lines and the Fog stats.
+
+The test does not ask the guest to write into Fog: `FogSession` has no
+`Tcreate`/`Tremove`/`Twstat`, and the boot only needs read, walk, open,
+stat and clunk. A write test would be a separate Fog feature, not part
+of this experiment.
 
 Run: `cd experiments/v64-host && npm install && npm test`.
 
 Red-first procedure:
 
-- Commit only the test, `package.json`, `stage-assets.sh` and the
-  placeholder `serve.mjs` first. There is no `FogHostService.cs` and no
-  `wwwroot/index.html`, so the test fails at page load / missing
-  `window.fogHost`. This is a real red, but not a very interesting one.
-- To make the red meaningful, the first test run can use a staged copy of
-  the halatha page as a control in an ignored `assets/baseline/`:
-  it boots and reads `/n/host/hb`, but has no `window.fogHost`, so the
-  Fog-specific assertions fail. The baseline is not part of the
-  experiment; it only proves the environment.
-- Then add `FogV64Host` and `wwwroot/index.html` and run the same test
-  until green.
+- Commit the test, `package.json`, `stage-assets.sh` and `serve.mjs`
+  first, with no `FogV64Host` project. Run the test. It fails at
+  `dotnet publish` with "project not found" or at the missing
+  `out/wwwroot/index.html`; record that output in
+  `dev/red-first.txt`.
+- Then add `FogV64Host`, the browser policy and the tree, and run the
+  same test until both phases pass.
 
-Pass means the guest booted entirely from Fog's 9P tree and read a file
-that Fog authored, and wrote a file that Fog observed. Fail means the
-guest did not boot, did not reach `/n/host`, or the request/response
-bridge stalled.
+Pass means the guest booted entirely from Fog's 9P tree over virtio-9P
+and over the 9ring, and read a file that Fog's `FogFileTree` authored.
+Fail means either transport did not boot, did not reach `/n/host`, or
+the request/response bridge stalled.
 
 ## 5. Risks and what would prove this wrong
 
 - The Blazor -> .NET -> Blazor round trip may be too slow for the boot's
-  9P traffic. Mitigation: measure boot time and `maxPendingAge`; if it is
-  the only problem, replace base64 with a lower-overhead `[JSExport]` /
-  direct wasm call, or move the v86 worker off the page thread. The
-  experiment should report the request count and boot time.
-- `NinePSharp.FileSystemBackend` may not be safe under the multiple
-  outstanding requests that `uj.poll()` and `Cj` can create. The test
-  should enable both virtio and, in a second run, ring9p, and should
-  assert `pending == 0` at the end. If ring9p exposes a race, the
-  experiment has found a real limit.
-- The guest may need 9P2000.L or authentication. It does not today:
-  `initcode.c` negotiates `VERSION9P`, and the baseline tag is `host9p`
-  with 9P2000. The experiment must keep `NinePDialect.NineP2000`.
-- A `Tversion`/`Tattach` per mount may confuse a server that assumes one
-  session. The console probe already ran two mounts against one
-  `FileSystemBackend`; the v64 boot does the same. If it fails, the
-  dispatcher needs a session per transport/tag rather than the fixed
-  `"page"` id.
-- `NinePDir`/`NinePFile` may not support every write the guest performs
-  (`wstat`, `remove`, directory create). The minimal test uses create,
-  write, read; if the guest's `echo >` needs a mode the tree rejects,
-  pre-create the file or add a small `INinePRequestHandler`.
+  9P traffic. Measure boot time and `maxPendingAge`; if latency is the
+  only problem, replace base64 with a lower-overhead `[JSExport]` /
+  direct wasm call, or move v86 to a worker. The experiment reports the
+  request count and boot time either way.
+- `FogSession` is a process-like loop over `NinePSharp.Fog.Thread.Channel`
+  and uses `Task.Delay`, cancellation, `SemaphoreSlim`-free locks and
+  `X509Certificate2` types. It builds for browser wasm; a runtime path
+  that needs a real thread, timer or certificate would show as a stalled
+  request or a `PlatformNotSupportedException`. The stats and the serial
+  tail distinguish these.
+- The ring path requires the kernel to find the `0x9009` multiboot
+  region and the guest's `#~` driver to work under v64. The virtio phase
+  does not prove the ring; the ring phase is the test.
+- Fog's session has no `Tcreate`, so the guest's `/mnt/o9` create is
+  denied. The baseline does the same and the boot continues; if this
+  guest aborts on that error, the experiment fails and Fog's read-only
+  session needs a create path first.
+- `FogSession` limits and snapshot accounting could reject the boot's
+  largest file reads. The limits above are deliberately generous; if a
+  `snapshot-limit` appears, the tree/session needs a streaming read path
+  rather than a whole-file snapshot.
+- A `Tversion`/`Tattach` per mount is handled by `FogSession.Reset`;
+  two mounts on the fixed `"page"` session are expected to work. If not,
+  the session id must include the v86 tag/transport.
 - If the shell prompt is reached but `/n/host` is empty, the fault is in
-  the tree construction or the second mount, not in the transport; the
-  serial log distinguishes `init: mounted #9/0 at /n/host` from
-  `mount failed`.
+  how the root tree or the mount is built, not in the transport; the
+  serial log distinguishes the `#9/0` and `#~/host` mount lines.
 - The full vps page is not proved by this experiment. It additionally
   needs writable ramfs, pipes, the screen port, the relay and the GEFS
   image. A green serial test says nothing about those.
 
 ## 6. Stop point
 
-This step ends here. The next step, after approval, is the red test:
-commit `experiments/v64-host/dev/test-v64-fog-host.mjs` and the staging
-script with no Fog host implemented, run it, and record the failure. Then
-build the Blazor host and the page until that same test passes.
+This step ends here. The next steps are the red test and staging script,
+then the Blazor host with Fog's dispatcher/session/tree over virtio and
+the 9ring.
