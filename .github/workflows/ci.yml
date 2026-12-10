@@ -96,6 +96,18 @@ jobs:
             rm -rf .artifacts/fuzz/findings
           fi
 
+      # Every campaign that fails leaves its hang and crash inputs, the exact command and the
+      # target here, even after the findings archive above has removed the original tree.
+      - name: Upload fuzz failures
+        if: always()
+        uses: actions/upload-artifact@v7
+        with:
+          name: fuzz-failures-${{ github.run_id }}
+          path: .artifacts/fuzz/failures
+          include-hidden-files: true
+          if-no-files-found: warn
+          retention-days: 14
+
       - name: Upload fuzz evidence
         if: always()
         uses: actions/upload-artifact@v7

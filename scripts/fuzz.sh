@@ -71,11 +71,35 @@ export AFL_NO_UI="${AFL_NO_UI:-1}"
 export AFL_QUIET="${AFL_QUIET:-1}"
 
 echo "starting afl-fuzz for ${FUZZ_SECONDS}s; findings land in $FINDINGS"
+AFL_COMMAND=(
+  timeout "${FUZZ_SECONDS}s" afl-fuzz -i "$CORPUS" -o "$FINDINGS" -t 5000 -m none --
+  "$DOTNET_BIN" "$OUT/NinePSharp.Fog.Fuzzer.dll" "$TARGET"
+)
 set +e
-timeout "${FUZZ_SECONDS}s" afl-fuzz -i "$CORPUS" -o "$FINDINGS" -t 5000 -m none \
-  -- "$DOTNET_BIN" "$OUT/NinePSharp.Fog.Fuzzer.dll" "$TARGET" >"$LOG" 2>&1
+"${AFL_COMMAND[@]}" >"$LOG" 2>&1
 status=$?
 set -e
+
+# Keep the inputs and command a failure needs even though CI archives and removes findings.
+preserve_failure() {
+  local dir="$ROOT/.artifacts/fuzz/failures/$RUN_ID"
+  mkdir -p "$dir"
+  for kind in hangs crashes; do
+    [ -d "$FINDINGS/default/$kind" ] || continue
+    mkdir -p "$dir/$kind"
+    for input in "$FINDINGS/default/$kind"/*; do
+      [ -e "$input" ] || continue
+      cp "$input" "$dir/$kind/$(basename "$input" | tr ':' '_')"
+    done
+  done
+
+  printf '%q ' "${AFL_COMMAND[@]}" >"$dir/command.txt"
+  printf '\n' >>"$dir/command.txt"
+  printf '%s\n' "$TARGET" >"$dir/target.txt"
+  cp "$LOG" "$dir/afl-fuzz.log" 2>/dev/null || true
+  [ -f "$STATS" ] && cp "$STATS" "$dir/fuzzer_stats.txt" 2>/dev/null || true
+  echo "fuzz failure evidence: $dir" >&2
+}
 
 STATS="$FINDINGS/default/fuzzer_stats"
 if [ -f "$STATS" ]; then
@@ -88,10 +112,12 @@ if [ -f "$STATS" ]; then
   execs=$(stat_value execs_done)
   echo "afl-fuzz stats: corpus=${corpus:-?} execs=${execs:-?} crashes=${crashes:-?} hangs=${hangs:-?}"
   if [[ "${execs:-0}" -eq 0 || "${crashes:-0}" -ne 0 || "${hangs:-0}" -ne 0 ]]; then
+    preserve_failure
     echo "ERROR: fuzz campaign must execute inputs without crashes or hangs" >&2
     exit 1
   fi
 else
+  preserve_failure
   tail -n 80 "$LOG" >&2
   echo "ERROR: fuzz campaign produced no statistics" >&2
   exit 1
@@ -105,6 +131,7 @@ if [ "$status" -eq 124 ]; then
 fi
 
 if [ "$status" -ne 0 ]; then
+  preserve_failure
   tail -n 80 "$LOG" >&2
 fi
 

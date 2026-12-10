@@ -18,6 +18,8 @@ namespace NinePSharp.Fog.Wasm;
 internal sealed class Preview1Module
 {
     private const byte MemorySection = 5;
+    private const byte TypeSection = 1;
+    private const byte CodeSection = 10;
     private const uint Shared = 2;
     private readonly Preview1Host host;
     private readonly Instance<object> instance;
@@ -30,7 +32,8 @@ internal sealed class Preview1Module
         this.start = start;
     }
 
-    public static Preview1Module Load(byte[] image, Process process, TimeProvider clock) => TryLoad(image, process, clock) ?? throw new SyscallException(Errors.BadExec);
+    public static Preview1Module Load(byte[] image, Process process, TimeProvider clock)
+        => Load(image, process, clock, Module.ReadFromBinary);
 
     public async Task RunAsync(Process process, IReadOnlyList<string> argv)
     {
@@ -41,11 +44,165 @@ internal sealed class Preview1Module
         }
     }
 
-    private static Preview1Module? TryLoad(byte[] image, Process process, TimeProvider clock)
+    internal static Preview1Module Load(byte[] image, Process process, TimeProvider clock, Func<Stream, Module> read)
+        => TryLoad(image, process, clock, read) ?? throw new SyscallException(Errors.BadExec);
+
+    // The flags of the one memory the module defines; admission has already found it. A section
+    // length that runs past the image, or a LEB128 that does not end, refuses the image rather than
+    // walking off the end or around it.
+    internal static bool SharesMemory(byte[] image)
+    {
+        int offset = 8;
+        while (offset < image.Length)
+        {
+            byte id = image[offset++];
+            if (!WasmBinary.TryLeb128(image, ref offset, out uint size) || size > (uint)(image.Length - offset))
+            {
+                return false;
+            }
+
+            int end = offset + (int)size;
+            if (id == MemorySection)
+            {
+                if (!WasmBinary.TryLeb128(image, ref offset, out _)
+                    || !WasmBinary.TryLeb128(image, ref offset, out uint flags))
+                {
+                    return false;
+                }
+
+                return (flags & Shared) != 0;
+            }
+
+            offset = end;
+        }
+
+        return false;
+    }
+
+    // The sections' lengths fit the image, and the type section's vectors are no longer than the
+    // bytes that hold them. The library parses those vectors later; this refuses an overlong count
+    // before it can walk it.
+    internal static bool Plausible(byte[] image)
+    {
+        int offset = 8;
+        while (offset < image.Length)
+        {
+            byte id = image[offset++];
+            if (!WasmBinary.TryLeb128(image, ref offset, out uint size) || size > (uint)(image.Length - offset))
+            {
+                return false;
+            }
+
+            int end = offset + (int)size;
+            if ((id == TypeSection && !ValidTypes(image, offset, end))
+                || (id == CodeSection && !ValidCode(image, offset, end)))
+            {
+                return false;
+            }
+
+            offset = end;
+        }
+
+        return true;
+    }
+
+    internal static bool ValidTypes(byte[] image, int start, int end)
+    {
+        int at = start;
+
+        // Stryker disable once Arithmetic : a count over the bytes left cannot fit its types either way
+        bool fits = WasmBinary.TryLeb128(image, ref at, out uint count) && count <= (uint)(end - at);
+
+        if (!fits)
+        {
+            return false;
+        }
+
+        for (uint i = 0; i < count; i++)
+        {
+            int before = at;
+
+            // Stryker disable once Equality : at is never past end here, and at the end there is no type to read
+            if (before >= end || image[at++] != 0x60)
+            {
+                return false;
+            }
+
+            if (!ValidVector(image, ref at, end) || !ValidVector(image, ref at, end))
+            {
+                return false;
+            }
+        }
+
+        return at == end;
+    }
+
+    internal static bool ValidCode(byte[] image, int start, int end)
+    {
+        int at = start;
+
+        // Stryker disable once Arithmetic : a count over the bytes left cannot fit its entries either way
+        bool fits = WasmBinary.TryLeb128(image, ref at, out uint count) && count <= (uint)(end - at);
+
+        if (!fits)
+        {
+            return false;
+        }
+
+        for (uint i = 0; i < count; i++)
+        {
+            if (!WasmBinary.TryLeb128(image, ref at, out uint size))
+            {
+                return false;
+            }
+
+            // Stryker disable once Arithmetic : an entry over the bytes left cannot fit its body either way
+            if (size > (uint)(end - at))
+            {
+                return false;
+            }
+
+            int bodyEnd = at + (int)size;
+            if (!WasmBinary.TryLeb128(image, ref at, out uint locals))
+            {
+                return false;
+            }
+
+            if (locals > (uint)(bodyEnd - at))
+            {
+                return false;
+            }
+
+            at = bodyEnd;
+        }
+
+        return at == end;
+    }
+
+    internal static bool ValidVector(byte[] image, ref int at, int end)
+    {
+        bool read = WasmBinary.TryLeb128(image, ref at, out uint count);
+
+        // Stryker disable once Arithmetic : a count over the bytes left cannot fit its elements either way
+        if (!read || count > (uint)(end - at))
+        {
+            return false;
+        }
+
+        at += (int)count;
+        return true;
+    }
+
+    private static Preview1Module? TryLoad(byte[] image, Process process, TimeProvider clock, Func<Stream, Module> read)
     {
         try
         {
-            Module module = Module.ReadFromBinary(new MemoryStream(image));
+            if (!Plausible(image))
+            {
+                return null;
+            }
+
+            Module module = read(new MemoryStream(image));
             if (Admissible(module) && !SharesMemory(image))
             {
                 return Instantiate(module, image, process, clock);
@@ -75,23 +232,6 @@ internal sealed class Preview1Module
         object exports = instance.Exports;
         host.Attach((UnmanagedMemory)exports.GetType().GetProperty("memory")!.GetValue(exports)!);
         return new Preview1Module(host, instance, (Action)Delegate.CreateDelegate(typeof(Action), exports, "_start"));
-    }
-
-    // The flags of the one memory the module defines; admission has already found it.
-    private static bool SharesMemory(byte[] image)
-    {
-        int offset = 8;
-        while (image[offset] != MemorySection)
-        {
-            offset++;
-            uint size = WasmBinary.Leb128(image, ref offset);
-            offset += (int)size;
-        }
-
-        offset++;
-        WasmBinary.Leb128(image, ref offset);
-        WasmBinary.Leb128(image, ref offset);
-        return (WasmBinary.Leb128(image, ref offset) & Shared) != 0;
     }
 
     // Preview 1's environment is fixed when the module starts: the process's /env as it is then.
