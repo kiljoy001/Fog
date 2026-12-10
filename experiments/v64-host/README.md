@@ -1,8 +1,8 @@
 # v64 on Fog's 9P server
 
 Boot halatha's Harvey v64 image in the browser with `libv86.mjs` unchanged
-and Fog's `FogNinePDispatcher` / `FogSession` / `FogFileTree` serving the
-host namespace from Blazor WebAssembly.
+and a Fog Kernel `Process` namespace served by `FogKernelDispatcher` from
+Blazor WebAssembly.
 
 ## Run
 
@@ -28,11 +28,13 @@ non-blank Rio canvas plus the guest's read of the Fog-authored
 
 ## Files
 
-- `FogV64Host/BrowserFogTree.cs` — `FogFileTree` over the staged rootfs.
+- `FogV64Host/FogHostService.cs` — `[JSInvokable]` Init/InitVps/Handle/Stats
+  over `FogKernelDispatcher` and `FogKernel.BootAsync`.
+- `FogV64Host/BrowserHostConsole.cs` and `BrowserHostNetwork.cs` — browser
+  replacements for the Kernel's console and socket-backed host defaults.
 - `FogV64Host/BrowserFogAttachPolicy.cs` — the page's one local
   certificate-less attach policy.
-- `FogV64Host/FogHostService.cs` — `[JSInvokable]` Init/Handle/Stats on
-  `FogNinePDispatcher`.
+- `FogV64Host/BrowserFogTree.cs` — the previous in-memory tree, unused.
 - `FogV64Host/wwwroot/v64-host.js` — starts Blazor, then `V86` with
   `filesystem.handle9p` wired to Fog.
 - `FogV64Host/wwwroot/vps.html` and `vps.js` — the GEFS desktop over
