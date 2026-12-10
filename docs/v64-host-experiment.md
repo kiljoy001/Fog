@@ -668,7 +668,81 @@ Not proved:
   the frame is drawn and the host read happened, not that every Rio
   operation works.
 
-## 6. Risks and what would prove this wrong
+## 6. Phase 2 milestones 2 and 3: writable host tree and input
+
+### 6.1 Writable host tree
+
+`npm run test:write` boots `vps.html`, asserts the four ram boot errors
+are gone, then drives the Rio shell and checks the Fog side after each
+step:
+
+```text
+mkdir /n/host/m2
+cp /n/host/proof /n/host/m2/file
+chmod 600 /n/host/m2/file
+rm /n/host/m2/file
+rm /n/host/m2
+```
+
+The test reads `host/m2` with `FogHostService.StatFile` after each step.
+Final run:
+
+```text
+WRITE PHASE PASS requests=5416 pending=0 mkdir=dir
+write="fog-vps-ok" chmod=600 removeFile=true removeDir=true
+V64-FOG-WRITE PASS
+```
+
+So through the Kernel process the guest can create a directory, create
+and write a file, wstat its mode to 0600, remove the file, and remove
+the empty directory. The four lines from the pre-Kernel page are
+recorded in `dev/red-first-m2.txt`; the current boot has none of them.
+
+### 6.2 Input
+
+`npm run test:input` boots the desktop, injects a click in the bar and a
+click in the shell window with `page.mouse`, then injects
+`fogVps.key(' touch /n/host/input\n')`. The canvas hash changes at each
+click and the guest's `touch` creates `host/input`, which the Fog side
+sees:
+
+```text
+INPUT PHASE PASS mouseHashes=813757399/540529434/866206462
+requests=1636 pending=0 file={"path":"host/input","mode":438,"dir":false,"length":0}
+V64-FOG-INPUT PASS
+```
+
+The keyboard helper sends scancodes one make/break pair at a time and
+uses a 16-space warm-up to absorb the first keystrokes the window focus
+loses. Milestone 3 is a test of the already-working path, not a new
+input transport.
+
+### 6.3 Error strings
+
+`FogKernelDispatcher` now returns:
+
+- `SyscallException.Message` for Kernel path/permission/create errors
+  (`file does not exist`, `permission denied`, `directory entry not
+  found`, ...);
+- any other exception's `Message` rather than a generic `unavailable`;
+- `denied` only from the attach policy;
+- `unsupported 9P message` for an unknown message type, instead of
+  claiming a permission failure;
+- no pre-emptive "denied" for a directory open; the Kernel decides.
+
+The guest's `rc` now reports the Kernel's error text where one exists.
+
+### 6.4 Guest bug: denied Tattach panics Harvey
+
+If the host answers `Tattach` with `Rerror`, Harvey does not report a
+mount failure and continue: its boot process panics with an error stack
+and dies. The owner observed this against a mid-change build that
+refused the attach. This is a guest bug; halatha is not changed. Fog does
+not paper over it by accepting every attach: `BrowserFogAttachPolicy`
+still admits only its local certificate-less `glenda`/`harvey`/`none`
+connection, and `FogNodePolicy` and the server suite are unchanged.
+
+## 7. Risks and what would prove this wrong
 
 - The Blazor -> .NET -> Blazor round trip may be too slow for the boot's
   9P traffic. Measure boot time and `maxPendingAge`; if latency is the
@@ -698,7 +772,7 @@ Not proved:
 - The vps desktop frame and host notice read pass, but pipes, the relay,
   vps-services and the rest of the desktop are still unproved.
 
-## 7. Stop point
+## 8. Stop point
 
 This step ends here. The next steps are the red test and staging script,
 then the Blazor host with Fog's dispatcher/session/tree over virtio and
