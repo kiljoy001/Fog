@@ -1,10 +1,10 @@
 # v64 browser host: can Fog replace wanix's 9P server?
 
-Status: investigation and experiment design. The design now uses Fog's
-own `FogNinePDispatcher` / `FogSession` / `FogFileTree` path, with a
-browser-only attach policy. Implementation follows in the next commits.
-Everything below was read from the read-only checkouts or measured with
-throwaway probes under `/tmp/opencode`.
+Status: experiment run and green. The page uses Fog's own
+`FogNinePDispatcher` / `FogSession` / `FogFileTree` path with a
+browser-only attach policy. Everything below was read from the read-only
+checkouts, measured against the baseline, or measured by the committed
+end-to-end test.
 
 Branch: `v64-host`, from Fog `network`. Worktree:
 `/home/scott/Repo/Fog-wt/v64-host`.
@@ -284,7 +284,7 @@ Source root: `/home/scott/Repo/halatha` (read-only). Sizes and SHA-256:
 | `v64/lib/v86.wasm` | 2908806 | `1c72aff54b58af4d723fad425f36514d16f234e4c5cfcebfe0caf8053792811f` |
 | `v64/lib/v86-bochs-vga.js` | 42206 | `fca10a1e560bc8454b0ae2fedb398975e3f7cb8a10d4215a66eb908ece447064` |
 | `v64/bios/seabios.bin` | 131072 | `73e3f359102e3a9982c35fce98eb7cd08f18303ac7f1ba6ebfbe6cdc1c244d98` |
-| `v64/bios/vgabios.bin` | 36864 | `a4bc0d80cc3ca028c73dafa8fee396b8d054ce87ebd8abfbd31b06b437607880` |
+| `v64/bios/vgabios.bin` | 36352 | `a4bc0d80cc3ca028c73dafa8fee396b8d054ce87ebd8abfbd31b06b437607880` |
 | `local/harvey/harvey.32bit` | 11768900 | `f60d97be75a816edac06b4cd5c4e2b3f95a141c1f1b02b322244706af21f0f89` |
 | `local/harvey/rootfs/boot/boot` | 1506880 | `af698bf81daa0230909b9dc2acf6edc204d1d49e82e74e1a8ef367eef70492c5` |
 | `local/harvey/rootfs/boot/init` | 35768 | `f7523ad29a896cd298fe931d3d66e3d43061a15580450c36865f421f20069571` |
@@ -426,6 +426,38 @@ Pass means the guest booted entirely from Fog's 9P tree over virtio-9P
 and over the 9ring, and read a file that Fog's `FogFileTree` authored.
 Fail means either transport did not boot, did not reach `/n/host`, or
 the request/response bridge stalled.
+
+### 4.4 Measured result
+
+The red was committed in `dev/red-first.txt`: the test failed because
+`FogV64Host` did not exist. The same test then ran green twice:
+
+```text
+PHASE virtio PASS requests=178 bootMs=2687 maxPendingAgeMs=12.3 maxRequestMs=12.3 mount="init: mounting #9/0 to /..."
+PHASE ring   PASS requests=180 bootMs=1730 maxPendingAgeMs=13.0 maxRequestMs=13.0 mount="init: mounting #~/host to /..."
+V64-FOG-HOST PASS
+```
+
+and again with 181/180 requests, 2747/1627 ms and 12.9/15.9 ms. In both
+phases the guest printed `fog-9p-ok` after `cat /n/host/proof`, so the
+root tree and `/n/host` came from Fog's `FogFileTree` through
+`FogNinePDispatcher`/`FogSession`. The baseline trace had 179-181 9P
+requests, matching the guest's boot work; no request remained pending
+after the read settled.
+
+The ring phase's `/n/host` read is through the root mount: `initcode`
+mounts `#~/host` at `/`, and the Fog tree itself contains `n/host/proof`.
+The second `#9/0` mount is not present on a ring-only v86, as expected.
+The virtio phase mounts `#9/0` at `/` and at `/n/host` and reads the same
+file.
+
+`FogNinePDispatcher`'s session is shared under the fixed `"page"` id; a
+second `Tversion`/`Tattach` resets it for the second mount. The guest's
+one `Tcreate` (`/mnt/o9`) returns `denied` and the boot continues, as it
+does under the JavaScript baseline.
+
+The red-first test and the staging script are the commits before the
+host; the host is the commit after this document.
 
 ## 5. Risks and what would prove this wrong
 
