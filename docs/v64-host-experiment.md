@@ -816,3 +816,31 @@ connection, and `FogNodePolicy` and the server suite are unchanged.
 This step ends here. The next steps are the red test and staging script,
 then the Blazor host with Fog's dispatcher/session/tree over virtio and
 the 9ring.
+
+## 9. Fast boot: no NIC means `nonet`
+
+Status: specified here; implementation and test follow on branch
+`fast-boot`.
+
+The vps page currently attaches `net_device: { type: 'virtio' }` with no
+relay. The guest therefore has `/net/ether0` but no address; `net.rc`
+exits `no address`, and the vps init waits its full 15 s for `/net/cs`
+and `/net/dns` before Rio. On a host with no usable relay that wait can
+never succeed.
+
+Contract, matching halatha `d14d6ba`:
+
+- No `relay` query, `?relay=none`, `?relay=browser`, or
+  `?relay=wisp://browser` means the page has no network. It must not
+  attach a NIC and must append ` nonet=1` to the guest cmdline.
+  `wisp://browser` is not a network: a browser cannot open raw
+  connections.
+- `?relay=<url>` (any other value) keeps the virtio NIC, passes the URL
+  as `net_device.relay_url`, and does not append `nonet`.
+- With `nonet` the init skips `net.rc` and the `/net/cs`/`/net/dns`
+  wait. With a NIC the new image's `net.rc` writes `/env/netstate`
+  (`failed ...` or `ready`) and the init stops on it.
+
+Test: `dev/test-vps-boot-config.mjs` imports `bootConfig` from
+`FogV64Host/wwwroot/vps-boot.js` and checks the four no-network forms
+plus a real relay URL.
