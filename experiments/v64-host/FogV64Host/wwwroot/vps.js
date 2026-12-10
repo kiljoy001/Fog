@@ -44,6 +44,9 @@ const fog = {
   async read(path) {
     return await DotNet.invokeMethodAsync('FogV64Host', 'ReadFile', path);
   },
+  async stat(path) {
+    return JSON.parse(await DotNet.invokeMethodAsync('FogV64Host', 'StatFile', path));
+  },
 };
 window.fogHost = fog;
 
@@ -139,10 +142,31 @@ try {
     ready: true,
     bootMs: null,
     canvasStats,
+    canvasHash() {
+      const canvas = document.querySelector('#screen canvas') ?? document.querySelector('canvas');
+      if (!canvas) return 0;
+      try {
+        const data = canvas.getContext('2d').getImageData(0, 0, canvas.width, canvas.height).data;
+        let hash = 2166136261;
+        for (let i = 0; i < data.length; i += 16) {
+          hash ^= data[i];
+          hash = Math.imul(hash, 16777619) >>> 0;
+        }
+        return hash >>> 0;
+      } catch {
+        return 0;
+      }
+    },
     type(text) { vm.serial_send_bytes('0', enc.encode(text)); },
+    async text(value) {
+      await vm.keyboard_send_text(value, 80);
+      await vm.keyboard_send_keys([13], 100);
+    },
     async key(text) {
       const keys = {
         ' ': 0x39, '/': 0x35, '.': 0x34, '-': 0x0c, '\n': 0x1c,
+        0: 0x0b, 1: 0x02, 2: 0x03, 3: 0x04, 4: 0x05, 5: 0x06,
+        6: 0x07, 7: 0x08, 8: 0x09, 9: 0x0a,
         a: 0x1e, b: 0x30, c: 0x2e, d: 0x20, e: 0x12, f: 0x21, g: 0x22,
         h: 0x23, i: 0x17, j: 0x24, k: 0x25, l: 0x26, m: 0x32, n: 0x31,
         o: 0x18, p: 0x19, q: 0x10, r: 0x13, s: 0x1f, t: 0x14, u: 0x16,

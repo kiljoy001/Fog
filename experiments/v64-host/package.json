@@ -6,7 +6,9 @@
   "scripts": {
     "stage": "bash dev/stage-assets.sh",
     "test": "node dev/test-v64-fog-host.mjs",
-    "test:vps": "node dev/test-v64-fog-vps.mjs"
+    "test:vps": "node dev/test-v64-fog-vps.mjs",
+    "test:input": "node dev/test-v64-fog-input.mjs",
+    "test:write": "node dev/test-v64-fog-write.mjs"
   },
   "devDependencies": {
     "playwright": "1.63.0"
