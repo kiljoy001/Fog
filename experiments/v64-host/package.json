@@ -5,7 +5,8 @@
   "description": "Boot halatha's Harvey v64 image with Fog's 9P server in Blazor WebAssembly.",
   "scripts": {
     "stage": "bash dev/stage-assets.sh",
-    "test": "node dev/test-v64-fog-host.mjs"
+    "test": "node dev/test-v64-fog-host.mjs",
+    "test:vps": "node dev/test-v64-fog-vps.mjs"
   },
   "devDependencies": {
     "playwright": "1.63.0"
