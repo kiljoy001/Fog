@@ -94,9 +94,9 @@ public sealed class FogKernelDispatcher : INinePFSDispatcher, INinePSessionLifec
         {
             return new Rerror(Payload(message)?.Tag ?? NinePConstants.NoTag, error.Message);
         }
-        catch (Exception)
+        catch (Exception error)
         {
-            return new Rerror(Payload(message)?.Tag ?? NinePConstants.NoTag, "unavailable");
+            return new Rerror(Payload(message)?.Tag ?? NinePConstants.NoTag, error.Message);
         }
     }
 
@@ -185,7 +185,7 @@ public sealed class FogKernelDispatcher : INinePFSDispatcher, INinePSessionLifec
             case NinePMessage.MsgTauth auth:
                 return new Rerror(auth.Item.Tag, "authentication not required");
             default:
-                return new Rerror(Payload(message)?.Tag ?? NinePConstants.NoTag, "denied");
+                return new Rerror(Payload(message)?.Tag ?? NinePConstants.NoTag, "unsupported 9P message");
         }
     }
 
@@ -250,11 +250,6 @@ public sealed class FogKernelDispatcher : INinePFSDispatcher, INinePSessionLifec
         }
 
         Stat stat = await process.StatAsync(fid.Path);
-        if ((stat.Mode & 0x80000000U) != 0 && request.Mode != NinePConstants.OREAD)
-        {
-            return new Rerror(request.Tag, "denied");
-        }
-
         int fd = await process.OpenAsync(fid.Path, request.Mode);
         fid.Fd = fd;
         fid.Open = true;

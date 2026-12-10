@@ -154,6 +154,27 @@ public static class FogHostService
     }
 
     [JSInvokable]
+    public static async Task<string> StatFile(string path)
+    {
+        var host = process ?? throw new InvalidOperationException("Fog host is not initialized");
+        try
+        {
+            Stat stat = await host.StatAsync(Combine(rootPath, path));
+            return string.Format(
+                CultureInfo.InvariantCulture,
+                "{{\"path\":\"{0}\",\"mode\":{1},\"dir\":{2},\"length\":{3}}}",
+                path.Replace("\\", "\\\\", StringComparison.Ordinal).Replace("\"", "\\\"", StringComparison.Ordinal),
+                stat.Mode,
+                (stat.Mode & 0x80000000U) != 0 ? "true" : "false",
+                stat.Length);
+        }
+        catch (SyscallException)
+        {
+            return "{\"missing\":true}";
+        }
+    }
+
+    [JSInvokable]
     public static async Task<string> ReadFile(string path)
     {
         var host = process ?? throw new InvalidOperationException("Fog host is not initialized");
