@@ -22,7 +22,7 @@ internal sealed class FogSession
     private readonly Dictionary<ushort, Operation> pending = new();
     private readonly string id;
     private readonly FogFileTree tree;
-    private readonly FogNodePolicy policy;
+    private readonly IFogAttachPolicy policy;
     private readonly FogNinePLimits limits;
     private readonly TimeProvider time;
     private readonly ILogger logger;
@@ -35,7 +35,7 @@ internal sealed class FogSession
     private bool closed;
     private bool shut;
 
-    internal FogSession(string id, FogFileTree tree, FogNodePolicy policy, FogNinePLimits limits, TimeProvider time, ILogger logger)
+    internal FogSession(string id, FogFileTree tree, IFogAttachPolicy policy, FogNinePLimits limits, TimeProvider time, ILogger logger)
     {
         this.id = id;
         this.tree = tree;
@@ -474,13 +474,13 @@ internal sealed class FogSession
 
     private Rattach Attach(Tattach request, X509Certificate2? certificate)
     {
-        if (request.Afid != NinePConstants.NoFid || request.Aname != "runtime" || request.Fid == NinePConstants.NoFid)
+        if (request.Afid != NinePConstants.NoFid || request.Fid == NinePConstants.NoFid)
         {
             throw new FogException("denied");
         }
 
         ReserveFid(request.Fid);
-        FogPrincipal principal = policy.Attach(request.Uname, certificate);
+        FogPrincipal principal = policy.Attach(request.Uname, request.Aname, certificate);
         fids.Add(request.Fid, new Fid(tree.Root, principal));
         return new Rattach(request.Tag, Qid(tree.Root));
     }

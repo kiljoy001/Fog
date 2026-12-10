@@ -18,12 +18,12 @@ public sealed class FogNinePDispatcher : INinePFSDispatcher, INinePSessionLifecy
     private readonly object gate = new();
     private readonly Dictionary<string, FogSession> sessions = new(StringComparer.Ordinal);
     private readonly FogFileTree tree;
-    private readonly FogNodePolicy policy;
+    private readonly IFogAttachPolicy policy;
     private readonly FogNinePLimits limits;
     private readonly TimeProvider time;
     private readonly ILogger logger;
 
-    public FogNinePDispatcher(FogFileTree tree, FogNodePolicy policy, FogNinePLimits limits, TimeProvider? time = null, ILogger? logger = null)
+    public FogNinePDispatcher(FogFileTree tree, IFogAttachPolicy policy, FogNinePLimits limits, TimeProvider? time = null, ILogger? logger = null)
     {
         ArgumentNullException.ThrowIfNull(tree);
         ArgumentNullException.ThrowIfNull(policy);
