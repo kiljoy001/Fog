@@ -38,11 +38,12 @@ database. Those are excluded below with the specification that excludes them.
   unchosen. The 9mint chain is the replicated store the architecture now specifies:
   consensus-ordered, replicated state reached over 9P, not a single-host database
   behind a 9P facade (the superseded `Storage.md` design).
-- **Fault tolerance is a property of the validator set.** Three validators
-  (pop-os, edward, rentonsoftworks) tolerate no fault; surviving one failure needs a
-  fourth validator (3f+1). The acceptance test adds a non-silo fourth validator
-  before it claims (c). The C# Tendermint port remains optional future work behind
-  the same records/CAS and did9pfs contract.
+- **Fault tolerance belongs to the chain, not the silos.** The chain is the
+  existing six-validator `euro-9mint-1` cluster and tolerates one validator failure.
+  The three Fog silos are not validators, and the test adds no Fog validator and no
+  fourth-validator step. A Fog silo's death does not reduce the chain's quorum. The
+  C# Tendermint port remains optional future work behind the same records/CAS and
+  did9pfs contract.
 
 `UseDevelopmentClustering` and `UseStaticClustering` still exist in the installed
 Orleans 10.3.1 packages (`Orleans.Runtime` and `Orleans.Core`), and the
@@ -56,7 +57,7 @@ keeps a primary-owned table, and an ADO.NET provider is an external database.
 | --- | --- |
 | Grains: `FogRootGrain`, `FogSharedRoot`, the attach resolver, `BoundedNamespaceExport`, `FogAuthorizationAuthority`, `OrleansResourceAncestry` | Implemented in `NinePSharp.Fog.Namespaces`. Hosted only by `Microsoft.Orleans.TestingHost`: `NinePSharp.Fog.Namespaces.Tests/Support/FogNamespaceCluster.cs` starts **two in-process silos**, with self-signed certificates and `AddMemoryGrainStorageAsDefault`. |
 | Production silo host | Absent. No project, executable or deployment starts a silo. |
-| Membership provider | Absent. No `IMembershipTable`, `IGatewayListProvider` or clustering configuration exists in code. The store it will use is the owner's 9mint/secstorechain stack outside this repository: 9mint v0.34.24 with an ABCI app holding secstore ciphertext and DID documents today; keyfs and membership records are app extensions specified by `MembershipDid.md`, not implemented there yet. |
+| Membership provider | Absent. No `IMembershipTable`, `IGatewayListProvider` or clustering configuration exists in code. The store it will use is the owner's 9mint/secstorechain stack outside this repository: 9mint v0.34.24 with an ABCI app holding secstore ciphertext and DID documents today; membership records are an app extension specified by `MembershipDid.md`, not implemented there yet. There is no keyfs: DIDs replace passwords. |
 | `/transport/orleans` | Specification only. No implementation, no step bindings. |
 | Records core and 9P control tree | Implemented: `NinePSharp.Fog` (`fog-tx-v1` core) and `NinePSharp.Fog.Server` (`FogTransactionFileTree`, `FogNinePDispatcher`, `FogNodeListener`, `FogTlsClient`). Unit tests and three executable `FogControlCore.feature` scenarios; the profile scenarios are not bound. |
 | AAN bootstrap/switch | Absent. Only the direct enrolled-node TLS profile exists. `AanSession.md` says the user parts were written for `fog-auth-v1` and must be redesigned for dp9ik before user AAN; the node parts are unaffected. |
@@ -136,7 +137,7 @@ No membership adapter or control service exists, so no scenario is bound.
 | `@FOG_V1_MEM02` | Insert races atomically change a row and table version | No | None; the records core supplies a transaction primitive, not the membership CAS. |
 | `@FOG_V1_MEM03` | Update checks every optimistic-concurrency precondition (outline) | No | None. |
 | `@FOG_V1_MEM04` | ReadRow and ReadAll cannot combine different revisions | No | None. |
-| `@FOG_V1_MEM05` | IAmAlive is a self-bound update without table version mutation | No | None. |
+| `@FOG_V1_MEM05` | IAmAlive is a self-bound update without table version mutation | No | No chain operation by decision; Orleans silo-to-silo probes are off-chain and a survivor signs death (MembershipDid.md). |
 | `@FOG_V1_MEM06` | Defunct cleanup preserves recent death evidence and live members | No | None. |
 | `@FOG_V1_MEM07` | Table identities do not authorize unrelated mutations (outline) | No | None. |
 | `@FOG_V1_MEM08` | Gateway discovery routes only to configured 9P endpoints | No | None. |
@@ -153,7 +154,7 @@ cannot claim these scenarios.
 | Tag | Scenario | Bound | Underlying code |
 | --- | --- | --- | --- |
 | `@FOG_V1_AAN01` | Both owner kinds bootstrap without activating grains (user/node outline) | No | No `aname=aan` bootstrap root. Node direct TLS attach exists; that is not AAN. |
-| `@FOG_V1_AAN02` | Real factotum signs a validated session-specific intent | No | Auth server/keyfs and a factotum client exist, but no `fogaan-v1` claim. |
+| `@FOG_V1_AAN02` | Real factotum signs a validated session-specific intent | No | The auth server and a factotum client exist, but no `fogaan-v1` claim. |
 | `@FOG_V1_AAN03` | A valid signature in the wrong context cannot claim a session (outline) | No | None. |
 | `@FOG_V1_AAN04` | The switch reply is an exact parser handoff boundary | No | None. |
 | `@FOG_V1_AAN05` | A lost switch reply cannot cause parser guessing | No | None. |
@@ -200,7 +201,7 @@ not estimates in days.
 | # | Slice | Exit test | Risk |
 | --- | --- | --- | --- |
 | 0 | Bind `@FOG_V1_TX01`-`TX08` to the existing core and the real-TLS control tree; fill the gaps the tags expose (notably durable/replayed outcome evidence and retention authorization). | The eight scenarios run against a real `FogNodeListener`, not a mock. | Low. Most behaviour exists; this is wiring and missing boundary cases. |
-| 1 | Replace the control-host transaction service with the **9mint-backed membership**: extend the secstorechain ABCI app with DID-anchored `member_insert`/`member_update`/`member_suspect`/`member_alive`/`member_cleanup` records and the `/membership` did9pfs subtree, then implement the eight `IMembershipTable` methods and `IGatewayListProvider` over it. Bind `@FOG_V1_MEM01`-`MEM11` to the new mapping. | Four validators on the private chain; a CAS race has one winner; a stale `(epoch, revision)` is rejected; a revoked DID is evicted; no native Orleans socket is opened. | Medium-high. The app and did9pfs exist, but keyfs/membership are new app state, the address-to-DID index and the global table version are new adapter logic, and the Go toolchain joins the deployment. |
+| 1 | Replace the control-host transaction service with the **9mint-backed membership** on the live chain: extend the secstorechain ABCI app with DID-anchored `member_join`/`member_status`/`member_dead` and the `FogClusterOwner`-gated `member_cleanup`/`member_delete_all`, add the `/membership` did9pfs subtree, then implement the eight `IMembershipTable` methods and `IGatewayListProvider` over it. Bind `@FOG_V1_MEM01`-`MEM11` to the new mapping. | Three test DIDs on the live six-validator chain; a CAS race has one winner; a stale `(epoch, revision)` is rejected; a survivor-signed `member_dead` is accepted; a revoked DID is evicted; no native Orleans socket is opened. | Medium-high. The app and did9pfs exist, but membership is new app state, the signer/role rules, address-to-DID index and global table version are new adapter logic, and writes go to the live chain. |
 | 2 | Implement `/transport/orleans` inside the authorized export: a non-seekable, connection-local duplex file opened after attach; a custom Orleans `IConnectionFactory` (and client outbound factory) that dials the gateway URI through the 9P/TLS endpoint and turns the file into the Orleans transport stream. Disable native silo and gateway listeners. | Two silos exchange membership and grain calls with `/transport/orleans` only; an endpoint audit shows no native Orleans ports. | **Highest.** The swarm contract is specification-only. The adapter must respect one read/one write outstanding, flush barriers, idleness versus EOF, and cancellation as stream termination. |
 | 3 | Implement the AAN **node** bootstrap/switch: `aname=aan` root, clone/claim/tunnel, `fogaan-v1` node proof, quiescent switch, fresh TLS bootstrap, resume with the same leaf digest and generation. Bind the node cases of `@FOG_V1_AAN01`-`AAN04`, `AAN07`, `AAN11`. User AAN waits for the dp9ik redesign `AanSession.md` requires. | A session survives a deliberate carrier break and resumes; a lost switch reply closes the carrier instead of guessing; rotation refuses resumption. | High. This is the other major security-sensitive slice. |
 | 4 | Add `NinePSharp.Fog.Silo`: an executable host that wires the Orleans silo, the membership adapter, the 9P node listener, the namespace export and the chain client; configuration, DID key and certificate loading. | One silo starts from a self-contained publish and serves its 9P endpoint; no native Orleans socket is open. | Low once 1-3 exist; mostly composition and configuration. |
@@ -229,7 +230,8 @@ Configuration (environment or a file in `~/fog-cluster/state/`):
 | `FOG_ENDPOINT` | The node's one 9P endpoint: numeric Yggdrasil address and high port. | `[200:9caf:5f08:1800:dafd:3924:b47:4a7f]:11111` |
 | `FOG_TLS_NAME` | SAN/DNS identity of the node certificate. | `pop-os.fog` |
 | `FOG_DID` / `FOG_DID_KEY` | The silo's `did:9mint` identity and its encrypted hybrid keyfile. | `did:9mint:pop-os`, `~/fog-cluster/certs/did/pop-os.key` |
-| `FOG_CHAIN_ID` / `FOG_CHAIN_9P` | The private chain's id and the did9pfs 9P endpoint the membership adapter reads/writes. | `fog-cluster-test-20261210-a1b2c3`, `127.0.0.1:5649` |
+| `FOG_CHAIN_ID` / `FOG_CHAIN_9P` | The live chain's id and the did9pfs 9P endpoint the membership adapter reads/writes. | `euro-9mint-1`, `[200:9caf:...:4a7f]:5649` |
+| `FOG_CLUSTER_OWNER_DID` | The DID whose document holds the `FogClusterOwner` service entry; it signs cleanup/delete-all. | `did:9mint:fog-owner` |
 | `FOG_CERT_DIR` | Node certificate and private key, mode 0600. | `~/fog-cluster/certs` |
 | `FOG_STATE_DIR` | Logs, boot id, local state. | `~/fog-cluster/state` |
 | `FOG_LIMITS_*` | The `foglimits-v1` values (transactions, snapshots, membership rows, sessions/fids/requests). | per Records.md |
@@ -286,7 +288,7 @@ The architecture's target is files: grain state is a file on the 9P file server 
 the machine that holds the data, read and replaced with a conditional write by qid
 version, so a stale activation cannot overwrite a newer one. Not SQLite, not
 Postgres, not a database behind a file interface. The 9mint chain is the replicated
-control store (secstore, keyfs, membership); it is **not** grain storage and must not
+control store (secstore, DIDs and membership); it is **not** grain storage and must not
 become one.
 
 For profiles step 2, the grains can use `AddMemoryGrainStorageAsDefault` (as the
@@ -326,21 +328,23 @@ acceptance report says exactly which property was shown.
 ## Acceptance test
 
 Three silos: pop-os (16 cores, 94 GB), edward (2 cores, 7.8 GB), rentonsoftworks
-(12 cores, 144 GB, about 48 ms away), plus a fourth, non-silo 9mint validator for
-the fault test (on pop-os with its own home and ports). The silo killed in (c) is
-edward, so the chain keeps a 3-of-4 quorum and the 9P/Orleans path survives. The
-private chain, never `euro-9mint-1`, is identified by its chain id and genesis hash
-in the evidence.
+(12 cores, 144 GB, about 48 ms away). The chain is the existing live
+`euro-9mint-1` with six validators; the Fog silos are **not** validators, so stopping
+edward's silo does not change the chain's quorum and no fourth validator is added.
+The silo killed in (c) is edward; the 9P/Orleans path survives. Evidence records the
+live chain id, height and app hash, and the dedicated test `cluster_id`.
 
 ### (a) All three silos join
 
 - Read `/membership` through did9pfs (and, separately, through the Orleans adapter)
-  and record the chain id, genesis hash, height, app hash, `member_version`,
+  and record the live chain id, genesis hash, height, app hash, `member_version`,
   `member_etag`, and every row's `did`, `address`, `generation`, `status`,
-  `proxy_port` and `alive_ticks`.
-- Assert three `Active` rows whose `address` is the DID's `FogSilo9P`
+  `proxy_port`, `status_ticks` and `evidence`.
+- Assert three `Active` rows for the dedicated test `cluster_id` and test DIDs (for
+  example `did:9mint:fog-pop-os`), whose `address` is the DID's `FogSilo9P`
   `tcp://[<yggdrasil>]:11111` endpoint, one `(service_id, cluster_id)`, and no extra
-  row; assert each row's signer is its DID and the address matches the DID document.
+  row; assert each join is signed by its own DID and the address matches the DID
+  document.
 - Assert every silo's endpoint audit (`ss -ltn` and `/proc/<pid>/fd`) shows only the
   9P listener and its local did9pfs/chain ports; no native Orleans silo or gateway
   port is open.
@@ -362,11 +366,13 @@ in the evidence.
 ### (c) Killing one silo: the other two carry on, and the grain reactivates
 
 - Stop edward's silo with `SIGTERM` (or `systemctl --user stop`); wait for the
-  membership row to become `Dead` within the configured membership timeout.
-- Assert the chain still commits: with four validators, the height advances after
-  edward stops and a membership/alive transaction commits; 3 of 4 is more than 2/3.
-  State the three-validator counterfactual explicitly: with only three validators
-  2 of 3 would not commit, and the chain would be read-only.
+  membership row to become `Dead` within the configured probe/membership timeout.
+- Assert the chain is unaffected: the live chain's six validators keep committing,
+  so the height advances across the kill. Record the height before and after. There
+  is no Fog validator to lose and no fourth-validator step.
+- Assert the Dead row was signed by a **surviving Active silo**, not by edward: a
+  crashed silo cannot sign its own death, because only a DID's own key can update its
+  document. The evidence names the detector DID and the block time.
 - Assert pop-os and rentonsoftworks remain `Active`, the membership and gateway
   lists are readable through both, and a grain call through each succeeds.
 - Call the grain whose activation was on edward through a surviving gateway; assert
@@ -380,8 +386,8 @@ in the evidence.
   `(epoch, revision)`; the row is accepted, and old-generation transactions are
   rejected.
 - Separately, revoke edward's DID and assert its membership row is evicted and
-  refused; note that this does not remove its Tendermint validator, which is a
-  separate update.
+  refused; the six chain validators are untouched, because a Fog silo has no
+  validator role.
 
 ### (d) Resource numbers per host
 
@@ -396,9 +402,8 @@ For each host, before the test, at the peak of (b)+(c), and after:
   (about 5 GB available), rentonsoftworks 144 GB (about 129 GB available).
 
 Report the table plus the edward constraint: 2 cores and about 5 GB available, so
-the silo and its 9mint/ABCI/did9pfs processes must stay well under that. The fourth
-validator is the extra process to account for on pop-os or rentonsoftworks; it is
-not a fourth Fog silo.
+the silo and any local did9pfs process must stay well under that. The chain's six
+validators run elsewhere and are not part of the Fog process budget.
 
 ### (e) A kernel process on A creates; a kernel process on B reads
 
@@ -448,10 +453,7 @@ process remains.
 | 30000 | open | open | open | Open in all six directions. |
 | 5433 | open | open | open | Open in all six directions. |
 | 6379 | open | open | open | Open in all six directions. |
-| 36656 (chain p2p) | open | open | open | Open in all six directions; native TCP, not 9P. |
-| 36657 (chain RPC) | open | open | open | Open in all six directions; keep loopback-only in the runbook. |
-| 36658 (ABCI) | open | open | open | Open in all six directions; keep loopback-only. |
-| 5649 (did9pfs) | open | open | open | Open in all six directions; Fog reads the chain here. |
+| 5649 (did9pfs) | open | open | open | Open in all six directions; one did9pfs on pop-os serves the live chain to all three silos. Unauthenticated, restricted to the Yggdrasil peers. |
 
 The exact accepts were logged on each listener, including peer
 `200:9caf:5f08:1800:dafd:3924:b47:4a7f` (pop-os), `201:4c9:e3c1:6c0f:f1d5:fda9:2c7b:9a60`
@@ -463,9 +465,11 @@ Conclusion: use a high port, `11111` on all three, for the single 9P endpoint.
 Port 564, the Plan 9 file-server port, cannot be bound without privilege and is not
 required. Ports 30000, 5433 and 6379 need not be used by this design (no native
 gateway, no database, no Redis); they are recorded only as connectivity evidence.
-The test chain uses 36656-36658 and did9pfs 5649, all free and reachable. Ports
-26656-26658 are the **live `euro-9mint-1` chain** on pop-os and must not be touched;
-the test chain's ports and homes are separate.
+There is no test chain. Ports 26656-26658 are the **live `euro-9mint-1` chain** on
+pop-os; Fog does not open or reconfigure them. The only new listener is did9pfs on
+5649, which reads the live chain's RPC on loopback and serves the membership 9P tree.
+Tests may write to the live chain; they use a test `cluster_id` and test DIDs, not the
+chain's production records.
 
 Existing services not to disturb, from `ss -ltn`:
 
@@ -473,8 +477,8 @@ Existing services not to disturb, from `ss -ltn`:
 - **rentonsoftworks:** 80, 2222, 4443, 5641, 6661, 8000, 8088, 8443, 9090,
   15641-15645, 18000, 17201-17202, plus its Docker services.
 - **pop-os:** 22 and the usual desktop services; 11111 is free; 26656-26658 are the
-  live 9mint chain (`euro-9mint-1`, home `~/.local/share/9mint-euro`) and are
-  excluded from the test.
+  live 9mint chain (`euro-9mint-1`, home `~/.local/share/9mint-euro`). The test may
+  write transactions to it but must not restart, reconfigure or remove it.
 
 ## Risks and open questions
 
@@ -486,34 +490,41 @@ Existing services not to disturb, from `ss -ltn`:
 2. **AAN user sessions need the dp9ik redesign.** Node AAN can proceed; user AAN
    (`@FOG_V1_AAN01`-`AAN06`, `AAN08`-`AAN10`) must not be claimed until
    `Authentication.md`'s dp9ik profile replaces `fog-auth-v1`.
-3. **Three validators tolerate no fault.** The chain needs four validators for the
-   single-failure acceptance, and the fourth is an extra process to operate. With
-   three, (c) can only show Orleans serving from two silos while the chain is
-   read-only. Do not describe a three-validator run as fault-tolerant.
-4. **The 9mint route adds a Go process and a native p2p path.** Each host runs a Go
-   consensus node, an ABCI process and did9pfs, and validator traffic uses Tendermint
-   p2p over TCP, not 9P. That is an accepted exception to the swarm's 9P-only claim
-   for consensus, and it adds genesis/validator-key/port operations. The C# port is
-   deferred, not cancelled.
-5. **IAmAlive versus block time.** Per-call on-chain heartbeats would grow the chain
-   and couple liveness to block production. The recommendation is off-chain
-   liveness with a coarse on-chain checkpoint; the cadence and block-time assumption
-   must be fixed before the membership slice is called done.
+3. **Live-chain writes are shared and permanent.** Tests may write to
+   `euro-9mint-1`, but a membership transaction commits for everyone and cannot be
+   rolled back. Every test uses a dedicated `cluster_id` and test DIDs; no production
+   DID or secstore record is touched. `member_delete_all` is scoped to the test
+   cluster and signed by `FogClusterOwner`; teardown removes only test rows. did9pfs
+   is unauthenticated, so its test endpoint is restricted to the three Yggdrasil
+   peers even though the chain validates every transaction. This is now a
+   high-severity risk, not a convenience.
+4. **The store is an external chain.** Fog hosts are not validators. The six
+   `euro-9mint-1` validators, their Go/ABCI processes and their native-TCP p2p are the
+   chain operator's; a Fog host runs did9pfs (or connects to one) and depends on the
+   chain's availability. Consensus traffic is an accepted exception to the swarm's
+   9P-only claim; the Fog-to-store path is 9P.
+5. **Off-chain liveness and death detection.** There is no `IAmAlive` on chain.
+   Orleans silo-to-silo probes are the liveness mechanism, and a crashed silo cannot
+   sign its own death (only a DID's own key updates its document), so a surviving
+   Active silo must sign `member_dead`. Probe trust, partition behavior and
+   death-detection latency are test targets.
 6. **DID/Orleans impedance.** Orleans keys rows by `SiloAddress`, not a DID, and its
    `TableVersion` is global while `(epoch, revision)` is per-row. The adapter needs
    the address-to-DID index and the app-maintained membership counter; neither is
-   free. A rotation or revocation does not remove a Tendermint validator.
-7. **Test-chain isolation.** The live `euro-9mint-1` chain runs on pop-os's
-   26656-26658 and `~/.local/share/9mint-euro`. The private chain must use a different
-   chain id, genesis, keys, home and ports (36656-36658, 5649), and teardown must
-   check the path before deleting. A mistake here touches the live chain.
+   free. A rotation or revocation removes the row, not a 9mint validator (Fog has
+   none).
+7. **Live-chain scope and teardown.** The chain runs on pop-os's 26656-26658 and
+   `~/.local/share/9mint-euro`; the test may add transactions but must not restart,
+   reconfigure or remove it. `member_cleanup` and `member_delete_all` require the
+   `FogClusterOwner` role; teardown is by test `cluster_id`. A wrong `delete-all`
+   would erase another cluster's membership.
 8. **Memory grain storage cannot show state survival.** Either label (c) as
    reactivation only, or land the 9P-backed storage slice first. Do not use SQLite
    or Postgres to shortcut it; that is the superseded Storage.md design and the
    swarm contract rejects it.
 9. **edward is small and rentonsoftworks is far.** Keep the chain and silo timeouts
    measured rather than guessed, record the 48 ms path in (d), and account for the
-   extra 9mint/ABCI/did9pfs processes on a 2-core host.
+   did9pfs process on a 2-core host (the 9mint validators run elsewhere).
 10. **Ports and privilege.** 564 is unavailable; use 11111. No sudo on any host;
     everything under `~/fog-cluster`. The three hosts' existing services above stay
     untouched.
@@ -524,8 +535,8 @@ Existing services not to disturb, from `ss -ltn`:
 2. **Red tests:** the profile scenarios as real Reqnroll bindings, plus an
    in-process but real-networking two-silo harness over TCP/TLS on loopback for
    slices 1-3, covering (b) and (c); no `TestingHost` in-memory transport for the
-   transport tests. The membership tests run against a private chain under
-   `~/fog-cluster/chain/<private-id>`, never `euro-9mint-1`.
+   transport tests. The membership tests use the live chain with a test
+   `cluster_id` and test DIDs; there is no private chain.
 3. **Implementation:** the silo host, the DID-anchored membership adapter and the
    secstorechain/did9pfs membership extension, the `/transport/orleans` channel and
    the AAN node profile, in the slice order above.

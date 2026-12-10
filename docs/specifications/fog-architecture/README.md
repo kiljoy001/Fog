@@ -46,7 +46,7 @@ and remote ZX trees, and streams requests for high-latency links.
 
 The kernel is the process model, namespaces, descriptors, devices and the system calls.
 Everything else runs as a kernel process: rc and the commands, WASM programs, and the
-servers that are .NET hosts today (keyfs, authsrv, the control export and each of its
+servers that are .NET hosts today (authsrv, the control export and each of its
 sessions, the listeners, the transaction service). A server is a program a process execs,
 reaching the world through its descriptors and its namespace, as a Plan 9 file server does.
 
@@ -165,9 +165,9 @@ the file has changed since. A whole new state replaces the old in one step.
 ## The replicated store: accounts and the cluster
 
 A few things must be the same on every machine and outlive any one of them: secstore's
-verifiers and files, the auth server's keys (keyfs), and Orleans's membership table. They are
-small and rarely written, and a wrong copy is a security failure, so they are kept in a
-replicated store rather than on one machine's file server.
+verifiers and files, the DIDs and the cluster-owner role, and Orleans's membership table.
+They are small and rarely written, and a wrong copy is a security failure, so they are kept
+in a replicated store rather than on one machine's file server.
 
 **The store is a 9mint chain.** [9mint](https://github.com/kiljoy001/9mint) is the owner's
 maintained fork of Tendermint Core v0.34.24, the same engine version the earlier draft of
@@ -176,60 +176,61 @@ this section proposed to port, with native Plan 9/9front support. Its ABCI appli
 
 - secstore ciphertext, one `(user, name)` record per file, with a monotonic
   `(epoch, revision)` compare-and-swap; the chain never sees a password or plaintext.
-- keyfs entries, under the same bounded-blob discipline; the app does not see plaintext keys.
+- W3C DID documents with the `FogSilo9P` service entry (the silo's identity and Yggdrasil
+  address) and the `FogClusterOwner` service entry (the administration role). There is no
+  keyfs: DIDs replace passwords.
 - the Orleans membership table, keyed by each silo's `did:9mint` identity, as specified in
   [MembershipDid.md](../fog-v1-profiles/MembershipDid.md).
 
-The app already holds secstore ciphertext and W3C DID documents. Keyfs and the membership
-records are additions to that app state. Fog reaches the store over 9P the way `did9pfs`
-does: `/status`, `/submit`, `/dids/<id>`, and the new `/keyfs/...` and `/membership/...`
-subtrees. A write is a signed transaction submitted through `/submit`; the app checks the
-signature, the enrollment and the CAS, and the committed block fixes the order for every
-node. The chain's app hash is the application state hash, so a node whose state differs is
-seen at the block where it went wrong.
+The app already holds secstore ciphertext and W3C DID documents. The membership records are an
+addition to that app state. Fog reaches the store over 9P the way `did9pfs` does: `/status`,
+`/submit`, `/dids/<id>`, and the new `/membership/...` subtree. A write is a signed
+transaction submitted through `/submit`; the app checks the signature, the enrollment and the
+CAS, and the committed block fixes the order for every node. The chain's app hash is the
+application state hash, so a node whose state differs is seen at the block where it went
+wrong.
 
 - Every validator holds the whole store and applies the same blocks. secstored and the auth
   server on any machine read it through did9pfs and answer the same way, so a client whose
   machine dies redials another, and a user can log in while a quorum is available.
 - A write waits for one consensus round. That is acceptable here because these writes are a
-  password change, a key file saved, a membership change or a coarse liveness checkpoint;
-  bulk data never goes through the store.
+  secstore blob write or a membership join/leave/death; bulk data never goes through the
+  store.
 - A committed block is final: there are no forks to roll back.
-- It tolerates f faulty validators out of 3f+1, Byzantine ones included. **Three validators
-  tolerate no fault; surviving one failed validator requires four.** The three-host test
-  therefore adds a fourth validator to demonstrate a single failure, as
-  [MembershipDid.md](../fog-v1-profiles/MembershipDid.md) states.
-- The validators are the machines that run the 9mint process. Adding or removing one is a
-  Tendermint validator update decided by consensus, separate from Fog's Orleans membership.
+- It tolerates f faulty validators out of 3f+1, Byzantine ones included. The chain is the
+  existing six-validator `euro-9mint-1` cluster, which tolerates one validator failure.
+  **Fog silos are not validators**; the three-host test adds no Fog validator and no
+  fourth-validator step. A Fog silo's death does not reduce the chain's quorum.
+- The validators are the existing 9mint nodes. Adding or removing one is a Tendermint
+  validator update decided by consensus, separate from Fog's Orleans membership.
 
 What this decision gives up, compared with the C# port this section used to specify:
 
-- **A Go process next to every Fog node.** Fog is no longer one .NET process per machine:
-  each storage machine runs a 9mint consensus node, a `secstoreapp` ABCI process, and
-  `did9pfs` (or reaches a shared did9pfs endpoint), alongside the Fog kernel and silo. The Go
-  toolchain and the committed vendor tree are part of the deployment.
+- **The store is an external chain, not a process per Fog node.** Fog hosts are not
+  validators. The six `euro-9mint-1` validators, their Go/ABCI processes and their native-TCP
+  p2p are the chain operator's. A Fog host runs `did9pfs` (a Go process) or connects to a
+  shared one, alongside the Fog kernel and silo, and depends on the chain's availability.
 - **Tendermint's p2p and gossip are native TCP, not 9P.** The Fog-to-store path is 9P through
   did9pfs, but validator-to-validator consensus traffic is the stock Tendermint p2p stack on
   its own port. The swarm contract's "every swarm-owned network path is 9P" therefore does
   not cover consensus traffic in this design; that is a deliberate exception, recorded here
   rather than hidden.
-- **Block-time latency and chain growth.** Membership changes and any on-chain liveness
-  checkpoints wait for a block, and empty blocks continue at the configured commit interval.
-  Membership's `IAmAlive` is therefore kept off-chain, or checkpointed coarsely; see
-  MembershipDid.md.
+- **Block-time latency and chain growth.** Membership changes wait for a block, and empty
+  blocks continue at the configured commit interval. There is no on-chain `IAmAlive`:
+  Orleans's silo-to-silo probes are off-chain, and the chain carries only join, status and
+  death records; see MembershipDid.md.
 - **More operational surface.** Genesis, validator keys, chain-id, the p2p/RPC/ABCI ports and
-  the chain's data directory become part of a Fog deployment, and a validator key compromise
-  is separate from a silo DID key compromise.
+  the chain's data directory belong to the chain operator, and a validator key compromise is
+  separate from a silo DID key compromise.
 
 The C# port of Tendermint remains **optional future work**, not a prerequisite. The 9P-facing
 contract (records, CAS and the did9pfs file tree) is what Fog depends on; a C# implementation
 could replace the Go engine later behind that contract, with the in-process and 9P-consensus
 advantages the earlier draft described. Until then, 9mint is the store.
 
-Still to design: the exact keyfs and membership app records and their did9pfs paths; how a
-machine that was down catches up (9mint's block sync or state sync, or a recent tree); how
-the chain's history is trimmed; and how a DID service endpoint is bound to the silo's 9P
-listener.
+Still to design: the exact membership app records and their did9pfs paths; how a machine that
+was down catches up (9mint's block sync or state sync, or a recent tree); how the chain's
+history is trimmed; and how the `FogSilo9P` endpoint is bound to the silo's 9P listener.
 
 ### Testing storage and replication
 
@@ -246,21 +247,21 @@ interop and Coyote stages.
   a fresh 9front gefs and on Fog must leave the same listings, modes, sizes and contents,
   except where Fog departs from gefs on purpose and the script says so.
 - **The replicated store.**
-  - A **private** 9mint test chain with its own chain-id and genesis, never the live
-    `euro-9mint-1` chain and never its ports or home directory, takes membership, keyfs and
-    secstore operations through did9pfs on every validator. Every validator must reach the same
-    app hash at every height.
+  - Tests write to the live six-validator `euro-9mint-1` chain with a dedicated test
+    `cluster_id` and test DIDs; there is no private chain and no Fog validator. Record the
+    chain id, height and app hash before and after; every read is an ABCI snapshot.
   - Fault tests:
-    - With four validators, kill one mid-round: the other three commit without it and it
-      catches up. With three validators, assert the opposite: no block commits while one is
-      down, so a three-validator cluster tolerates no fault.
-    - Partition the validators, and check the chain never commits two blocks for one height.
-    - Let one application apply an operation differently, and check its app hash is refused at
-      that block.
-    - Rotate and revoke a silo DID, and check the membership view evicts it and a stale
+    - Do not stop a live chain validator in a Fog test. The chain's fault budget (one
+      validator out of six) belongs to its operator.
+    - Stop a Fog silo: the chain is unaffected, and a surviving Active silo signs the
+      `member_dead` record, because the crashed silo cannot sign its own death.
+    - Partition the Fog silos: the off-chain Orleans probes decide liveness; the chain is not
+      used as a heartbeat.
+    - Make the chain unavailable: the adapter reports provider unavailable, not a false CAS.
+    - Rotate and revoke a test DID, and check the membership view evicts it and a stale
       `(epoch, revision)` is rejected.
     - Check that secstored and the auth server on every machine answer a login the same way
-      before and after a validator is lost.
+      before and after a Fog silo is lost.
 - **Interleavings.** The Go 9mint and secstorechain suites cover their own concurrency. The
   earlier draft's Coyote exploration of a C# consensus port belongs to that optional future
   work, not to the 9mint deployment; it must not be claimed for the Go code.
@@ -280,16 +281,16 @@ user dialled.
 ## Order of work
 
 1. The file server, a gefs port, on each machine, and the Orleans storage provider over 9P
-   with conditional writes by qid version; then the replicated store for secstore, keyfs and
-   Orleans's membership table, ordered by a 9mint chain whose ABCI app holds them and reached
-   through did9pfs. The C# Tendermint port is optional future work behind the same 9P-facing
-   contract.
+   with conditional writes by qid version; then the replicated store for secstore, DIDs and
+   Orleans's membership table, ordered by the existing 9mint chain whose ABCI app holds them
+   and reached through did9pfs. The C# Tendermint port is optional future work behind the
+   same 9P-facing contract.
 2. Machines joined by their namespaces: `exportfs`, and running on another machine by
    rcpu's model, with notes and exit status carried as files; the 9front interop stage
    running `rcpu` and `import` between Fog machines and 9front.
-3. The services as programs a process execs: control-export sessions, keyfs, authsrv, the
-   listeners and the transaction service, each keeping its behaviour tests; secstored and
-   authsrv reading the replicated store.
+3. The services as programs a process execs: control-export sessions, authsrv, the listeners
+   and the transaction service, each keeping its behaviour tests; secstored and authsrv
+   reading the replicated store and its DID identities.
 4. The WASM exec formats and the WASI bridges: Preview 1 core modules, then Preview 2
    components with the component layer and canonical ABI.
 5. WASM application services as grains mounted at `/mnt/{app}`: the Orleans membership
@@ -306,7 +307,7 @@ fuzz and Coyote checks.
 | [Membership.md](../fog-v1-profiles/Membership.md) | One configured control host owns the membership table, recreated empty at each control boot. That host is a single point of failure, so the cluster cannot outlive it. The table is now a DID-anchored 9mint chain store, per [MembershipDid.md](../fog-v1-profiles/MembershipDid.md); the control host and its ephemeral boot-bound table are superseded, while the eight `IMembershipTable` methods and the gateway contract remain. |
 | [Storage.md](../fog-v1-profiles/Storage.md) | Grain state is served over 9P but kept in SQLite on one control host: a database behind a file interface, and a single point of failure. Storage is a 9P file server on each machine whose contents are files, with accounts and cluster state in the replicated 9mint chain store. |
 | This document's earlier Tendermint port | The store is not a C# port of Tendermint in this milestone. It is the 9mint Go chain with its ABCI app, reached over 9P through did9pfs. The C# port is kept as optional future work behind the same records/CAS contract. |
-| [secstorechain](https://github.com/kiljoy001/secstorechain) / [9mint](https://github.com/kiljoy001/9mint) | Before this amendment the app held secstore ciphertext and DID documents only; keyfs and the Orleans membership table are new app state and new did9pfs paths, not existing features. |
+| [secstorechain](https://github.com/kiljoy001/secstorechain) / [9mint](https://github.com/kiljoy001/9mint) | Before this amendment the app held secstore ciphertext and DID documents only; the Orleans membership records are new app state and new did9pfs paths, not existing features. DIDs replace passwords, so there is no keyfs. |
 | [Isolation.md](../fog-v1-profiles/Isolation.md) | A Linux-only supervisor runs one OS process per job. WASM programs run inside the Fog process here, and Fog targets any contemporary machine. Containment of runaway guests (a loop without imports cannot be stopped from inside the process) still needs a design: fuel instrumented into the module, or a supervisor per machine. |
 | [fog-v1-profiles README](../fog-v1-profiles/README.md), [WorkerControl.md](../fog-v1-profiles/WorkerControl.md) | Written around disposable jobs, worker leases and a control node. Fog has no jobs: it runs long-lived applications as processes or grains, and work is placed by the caller, as `rcpu -h` places it, not pulled by workers. |
 | [fog-foundation README](../fog-foundation/README.md) | One explicitly configured control node. Control-node duties become processes that can run on any machine, with secstore, keys and membership in the replicated store. |
