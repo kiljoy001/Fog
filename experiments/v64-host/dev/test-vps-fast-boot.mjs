@@ -107,6 +107,15 @@ try {
   }
   await page.evaluate(() => clearInterval(window.__sampler));
 
+  const lines = await page.evaluate(() => window.__lines);
+  const endT = shell?.t ?? (await page.evaluate(() => performance.now()));
+  console.error('--- timeline from vps: starting Rio');
+  for (const entry of lines) {
+    if (entry.t >= rio.t - 1 && entry.t <= endT + 1) {
+      console.error(`${(entry.t - rio.t).toFixed(1)}\t${entry.line}`);
+    }
+  }
+
   const out = {
     rio: rio.t,
     wallpaper: wallpaper?.t ?? null,
