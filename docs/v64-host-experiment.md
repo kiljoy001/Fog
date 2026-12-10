@@ -143,7 +143,7 @@ JSInvokable Handle(base64)
   -> FogNinePDispatcher.DispatchAsync("page", message, NineP2000, null)
      -> FogSession (Fog's session/process loop)
         -> FogFileTree (Fog's namespace surface)
-           -> BrowserFogTree (the experiment's in-memory tree)
+           -> BrowserFogTree (the experiment's current in-memory tree)
      -> BrowserFogAttachPolicy (the experiment's local-connection policy)
   -> reply is an ISerializable Fog message; serialize it and return base64
 ```
@@ -167,11 +167,11 @@ after the `Rerror`, exactly as it does under `basic-v64-harvey.html`.
 `Twrite` is supported for an open fid whose `FogOpenFile` carries a write
 delegate. The guest's `echo ... > existing` does not need `Tcreate`: the
 baseline trace shows it opens the existing file and writes it. The
-experiment therefore pre-creates `n/host/fromguest` in `BrowserFogTree`
-and returns a `FogOpenFile` with both an empty snapshot and a write
-delegate; `OTRUNC` clears the content on open. This is the smallest
-change that lets the guest write one file without adding a create path
-to Fog's session. Creating a new file still needs `Tcreate` and is not
+experiment therefore pre-creates `n/host/fromguest` in
+`BrowserFogTree` and returns a `FogOpenFile` with both an empty snapshot
+and a write delegate; `OTRUNC` clears the content on open. This is the
+smallest change that lets the guest write one file without adding a
+create path to Fog's session. Creating a new file still needs `Tcreate` and is not
 part of this experiment.
 
 Two hard-coded pieces of the current session need a browser seam:
@@ -216,30 +216,51 @@ public interface IFogAttachPolicy
   It is constructed only by the browser host and is never used by the
   TLS node listener or by any other Fog transport.
 
-`BrowserFogTree` is the experiment's `FogFileTree` implementation. It
-loads the staged rootfs into an in-memory node map and implements Fog's
-abstract namespace surface:
+Fog's namespace is not the Orleans shared-root layer. In this
+repository:
 
-- `Root`, `Walk`, `List`, `Check` are the tree's own path/qid map.
-- `Open` returns a `FogOpenFile` with an immutable snapshot of the file
-  bytes (Fog's session owns snapshot accounting and lifetime).
-- `CloseSession` is a no-op; there is no external transaction state.
+- `NinePSharp.Fog.Namespaces` is the Orleans shared-root layer
+  (`FogRootGrain`, `FogSharedRoot`, `FogNamespaceAttachResolver`, ...).
+  It built for browser wasm in a throwaway probe, but its runtime is the
+  cluster shared-root path, not a process's local namespace.
+- Fog's real per-process namespace, with bind and mount, is
+  `NinePSharp.Fog.Kernel` (`Process.cs`, `FogKernel.cs`,
+  `MountTree.cs`, `NamespaceSyscalls` via `NinePSharp.Namespaces`).
+  Its project dependencies are only `NinePSharp.Namespaces` (which
+  depends on `NinePSharp`) and `Plan9.Utf`; it has no Orleans.
+  `FogKernel.BootAsync` builds the namespace with binds and mounts, and
+  the process's namespace is what the guest should be served from.
 
-The Orleans-backed `NinePSharp.Fog.Namespaces` is not used in the
-browser. It compiles for browser wasm in a probe, but it pulls
-`Microsoft.Orleans.Sdk` and the Orleans client/server stack; its
-runtime needs membership, grain transport and sockets, none of which
-belong on a static page. `NinePSharp.Fog.Server` itself (dispatcher,
-session, tree interface, Fog's Thread channel) is the smallest Fog piece
-that both builds and runs in browser wasm.
+Next (not yet implemented): replace `BrowserFogTree` with a thin
+`FogFileTree` adapter over a `FogKernel` `Process`, so the page runs
+Fog's real namespace. The adapter would use the process's path syscalls:
+
+- `Walk`/`Check` call `Process.StatAsync` on the process namespace.
+- `List` opens the directory with `Process.OpenAsync` and reads it with
+  `Process.DirReadAsync`.
+- `Open` opens the path with `Process.OpenAsync`; reads snapshot through
+  `Process.PReadAsync`; writes call `Process.PWriteAsync`; clunk closes
+  the descriptor.
+- The staged rootfs and host files are created through the process's
+  own `CreateAsync`/`WriteAsync`, and the namespace's bind/mount table
+  is Fog Kernel's, not a parallel map.
+
+`NinePSharp.Fog.Server` remains the 9P dispatcher/session layer over
+that `FogFileTree`.
 
 ### 2.2 Build/runtime de-risking
 
 - A throwaway Blazor project referencing `NinePSharp.Fog.Server`
   (which pulls `NinePSharp.Fog` and `NinePSharp.Fog.Thread`) builds for
-  `net10.0` browser wasm with zero warnings. Adding
-  `NinePSharp.Fog.Namespaces` also builds/restores; it is not needed at
-  runtime.
+  `net10.0` browser wasm with zero warnings.
+- `NinePSharp.Fog.Kernel` is the process-namespace layer. Its only
+  project dependencies are `NinePSharp.Namespaces` and `Plan9.Utf`; no
+  Orleans, sockets or TLS in the namespace itself. The browser probe
+  below exercises `FogKernel.InMemory`/`BootAsync` and a process
+  namespace in Blazor wasm.
+- `NinePSharp.Fog.Namespaces` (the Orleans shared-root layer) also
+  builds/restores; it is not the process namespace and is not used by
+  the browser page.
 - The unmodified halatha baseline `basic-v64-harvey.html` boots in this
   environment to a `% ` prompt. `ls /n/host` shows the JavaScript
   tree's `hb` file.
@@ -343,7 +364,7 @@ experiments/v64-host/
                           PackageReference -> NinePSharp.Parser 0.2.5
     Program.cs            Blazor host (no root component; static JSInvokable)
     BrowserFogAttachPolicy.cs   the one local page connection
-    BrowserFogTree.cs           FogFileTree over the staged rootfs
+    BrowserFogTree.cs           the current in-memory FogFileTree
     FogHostService.cs     [JSInvokable] Init/Handle/Stats
     wwwroot/index.html    loads blazor, then libv86.mjs, then starts V86
     wwwroot/v64-host.js   fetches kernel/BIOS, wires handle9p to Fog
@@ -366,6 +387,10 @@ the files. `dotnet publish` then includes them in the published site.
   clears the file. Fog's session supplies `Twrite` for an open fid, so
   the guest can write this one existing file without a `Tcreate`.
   `ReadFile(path)` reads the current bytes back on the Fog side.
+- Next (not yet implemented): `FogProcessTree` boots a `FogKernel` and
+  serves its init process's namespace, creating the staged rootfs and
+  host files through the process's `CreateAsync`/`WriteAsync` and using
+  `PReadAsync`/`PWriteAsync` for the file adapter.
 - `BrowserFogAttachPolicy` is passed to
   `new FogNinePDispatcher(tree, policy, limits)`.
 - Limits: `Sessions=4`, `FidsPerSession=64`, `RequestsPerSession=64`,
@@ -505,9 +530,9 @@ Not proved:
   The write is to a pre-created file, not a new one.
 - Writable ramfs, pipes, the screen MessagePort, the WISP relay, WebUSB,
   or the GEFS/vps desktop. The serial diagnostic image does not use them.
-- General Fog namespace or Orleans backing. The tree is the experiment's
-  in-memory `FogFileTree`; `NinePSharp.Fog.Namespaces` is Orleans-bound
-  and unused.
+- Fog's local process namespace. The current tree is
+  `BrowserFogTree`; the next step replaces it with a Fog Kernel
+  `Process` namespace. Fog's Orleans shared-root layer is not used.
 - Concurrency or throughput beyond this boot. The run is single-page and
   mostly sequential; the ring can issue a few requests at once, but the
   test only records the maximum pending age.
