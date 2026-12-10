@@ -44,6 +44,7 @@ page.on('console', (message) => {
 });
 
 try {
+  const started = Date.now();
   await page.goto(`${server.url}vps.html`, { waitUntil: 'domcontentloaded', timeout: 60000 });
   await page.waitForFunction(() => window.fogVps?.ready === true, null, { timeout: 120000 });
 
@@ -58,23 +59,23 @@ try {
   const canvasStart = Date.now();
   while (Date.now() - canvasStart < 240000) {
     canvas = await page.evaluate(() => window.fogVps.canvasStats());
-    if (canvas.nonblack > 100) break;
+    if (canvas.nonblack > 10000) break;
     await page.waitForTimeout(3000);
   }
-  if (canvas.nonblack <= 100) fail(`VGA canvas stayed blank: ${JSON.stringify(canvas)}`);
+  if (canvas.nonblack <= 10000) fail(`VGA canvas stayed blank: ${JSON.stringify(canvas)}`);
+  const desktopMs = Date.now() - started;
 
-  await page.evaluate(() => window.fogVps.type('cat /n/host/proof\n'));
   let opened = [];
   const readStart = Date.now();
   while (Date.now() - readStart < 60000) {
     const stats = await page.evaluate(() => window.fogHost.stats());
     opened = stats.opened ?? [];
-    if (opened.some((path) => path === 'proof' || path.endsWith('/proof'))) break;
+    if (opened.some((path) => path === 'host/notice' || path.endsWith('/notice'))) break;
     await page.waitForTimeout(250);
   }
-  if (!opened.some((path) => path === 'proof' || path.endsWith('/proof'))) {
+  if (!opened.some((path) => path === 'host/notice' || path.endsWith('/notice'))) {
     const serial = await page.evaluate(() => document.querySelector('#serial')?.textContent ?? '');
-    fail(`guest did not read /n/host/proof; opened=${JSON.stringify(opened)}\n${serial.slice(-2000)}`);
+    fail(`guest did not read the Fog notice file; opened=${JSON.stringify(opened)}\n${serial.slice(-2000)}`);
   }
 
   const stats = await page.evaluate(async () => {
@@ -88,13 +89,15 @@ try {
   const serial = await page.evaluate(() => document.querySelector('#serial')?.textContent ?? '');
   if (/read fault|panic:|suicide/.test(serial)) fail(`guest fault:\n${serial.slice(-3000)}`);
   if (!(stats.requests > 0)) fail(`no 9P requests: ${JSON.stringify(stats)}`);
+  if (!(stats.reads > 0)) fail(`no guest reads: ${JSON.stringify(stats)}`);
   if (stats.pending !== 0) fail(`requests left pending: ${JSON.stringify(stats)}`);
   if (errors.length) fail(errors.join('\n'));
 
   const bootMs = await page.evaluate(() => window.fogVps.bootMs);
-  console.log(`VPS PHASE PASS requests=${stats.requests} bootMs=${bootMs} ` +
-    `maxPendingAgeMs=${stats.maxPendingAgeMs.toFixed(1)} canvas=${canvas.width}x${canvas.height} ` +
-    `nonblack=${canvas.nonblack} opened=${JSON.stringify(opened)}`);
+  console.log(`VPS PHASE PASS requests=${stats.requests} reads=${stats.reads} bootMs=${bootMs} ` +
+    `desktopMs=${desktopMs} maxPendingAgeMs=${stats.maxPendingAgeMs.toFixed(1)} ` +
+    `canvas=${canvas.width}x${canvas.height} nonblack=${canvas.nonblack} ` +
+    `opened=${JSON.stringify(opened)}`);
   console.log('V64-FOG-VPS PASS');
 } catch (error) {
   const serial = await page.evaluate(() => document.querySelector('#serial')?.textContent ?? '').catch(() => '');
