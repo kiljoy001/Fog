@@ -1,0 +1,178 @@
+import { V86 } from './assets/v64/libv86.mjs';
+
+const statusEl = document.querySelector('#status');
+const serialEl = document.querySelector('#serial');
+const form = document.querySelector('#cmdform');
+const cmd = document.querySelector('#cmd');
+const enc = new TextEncoder();
+
+const setStatus = (text) => { statusEl.textContent = text; };
+const log = (text) => {
+  serialEl.textContent += text;
+  if (window.fogVps && window.fogVps.bootMs === null &&
+      serialEl.textContent.includes('vps: browser services at /n/host')) {
+    window.fogVps.bootMs = Math.round(performance.now());
+  }
+};
+window.addEventListener('error', (event) => log(`\n[pageerror] ${event.message}\n`));
+
+function toBase64(bytes) {
+  let text = '';
+  for (let offset = 0; offset < bytes.length; offset += 0x8000) {
+    text += String.fromCharCode(...bytes.subarray(offset, offset + 0x8000));
+  }
+  return btoa(text);
+}
+
+function fromBase64(value) {
+  const text = atob(value);
+  const bytes = new Uint8Array(text.length);
+  for (let i = 0; i < text.length; i++) bytes[i] = text.charCodeAt(i);
+  return bytes;
+}
+
+const fog = {
+  ready: false,
+  bootMs: null,
+  async handle(bytes) {
+    const reply = await DotNet.invokeMethodAsync('FogV64Host', 'Handle', toBase64(bytes));
+    return reply ? fromBase64(reply) : null;
+  },
+  async stats() {
+    return JSON.parse(await DotNet.invokeMethodAsync('FogV64Host', 'Stats'));
+  },
+  async read(path) {
+    return await DotNet.invokeMethodAsync('FogV64Host', 'ReadFile', path);
+  },
+};
+window.fogHost = fog;
+
+function canvasStats() {
+  const canvas = document.querySelector('#screen canvas') ?? document.querySelector('canvas');
+  if (!canvas) return { nonblack: 0, width: 0, height: 0, error: 'no canvas' };
+  try {
+    const context = canvas.getContext('2d');
+    if (!context) return { nonblack: 0, width: canvas.width, height: canvas.height, error: 'no 2d context' };
+    const data = context.getImageData(0, 0, canvas.width, canvas.height).data;
+    let nonblack = 0;
+    for (let i = 0; i < data.length; i += 16) {
+      if (data[i] > 8 || data[i + 1] > 8 || data[i + 2] > 8) nonblack++;
+    }
+    return { nonblack, width: canvas.width, height: canvas.height };
+  } catch (error) {
+    return { nonblack: 0, width: canvas.width, height: canvas.height, error: String(error) };
+  }
+}
+
+async function preload(path, label) {
+  const response = await fetch(new URL(path, location.href));
+  if (!response.ok) throw new Error(`${path}: HTTP ${response.status}`);
+  const total = Number(response.headers.get('content-length')) || 0;
+  const chunks = [];
+  let loaded = 0;
+  if (response.body) {
+    const reader = response.body.getReader();
+    for (;;) {
+      const { done, value } = await reader.read();
+      if (done) break;
+      chunks.push(value);
+      loaded += value.byteLength;
+      if (total) setStatus(`loading ${label}… ${Math.min(100, Math.round(100 * loaded / total))}%`);
+    }
+  } else {
+    const buffer = await response.arrayBuffer();
+    chunks.push(new Uint8Array(buffer));
+    loaded = buffer.byteLength;
+  }
+  setStatus(`loaded ${label} (${loaded} bytes)`);
+  return URL.createObjectURL(new Blob(chunks, { type: 'application/octet-stream' }));
+}
+
+let vm;
+try {
+  setStatus('starting Blazor…');
+  await Blazor.start();
+  for (let i = 0; i < 200 && !document.querySelector('[data-fog-app="ready"]'); i++) {
+    await new Promise((resolve) => setTimeout(resolve, 25));
+  }
+  setStatus('building Fog host tree…');
+  await DotNet.invokeMethodAsync('FogV64Host', 'InitVps');
+
+  setStatus('loading Harvey…');
+  const [kernel, image, bios, vgabios] = await Promise.all([
+    preload('assets/harvey-vps.32bit', 'kernel'),
+    preload('assets/aspera-vps.gefs', 'GEFS desktop image'),
+    preload('assets/v64/seabios.bin', 'BIOS'),
+    preload('assets/v64/vgabios.bin', 'VGA BIOS'),
+  ]);
+
+  const filesystem = {
+    handle9p(req, reply) {
+      fog.handle(req).then((out) => { if (out) reply(out); }, (error) => {
+        log(`\n[fog9p] ${error.message || error}\n`);
+        console.error('fog9p', error);
+      });
+    },
+    ring: true,
+  };
+
+  vm = new V86({
+    wasm_path: new URL('assets/v64/v86.wasm', location.href).href,
+    graphics_adapter: 'bochs_vga',
+    cpu_type: 'x86_64',
+    acpi: true,
+    memory_size: 1024 * 1024 * 1024,
+    bios: { url: bios },
+    vga_bios: { url: vgabios },
+    multiboot: { url: kernel },
+    initrd: { url: image },
+    cmdline: 'bootargs=local!#9/0 nobootprompt=local gefsroot=1',
+    filesystem,
+    net_device: { type: 'virtio' },
+    screen_container: document.querySelector('#screen'),
+    autostart: true,
+    disable_speaker: true,
+  });
+  window.emulator = vm;
+
+  const fogVps = {
+    ready: true,
+    bootMs: null,
+    canvasStats,
+    type(text) { vm.serial_send_bytes('0', enc.encode(text)); },
+    async key(text) {
+      const keys = {
+        ' ': 0x39, '/': 0x35, '.': 0x34, '-': 0x0c, '\n': 0x1c,
+        a: 0x1e, b: 0x30, c: 0x2e, d: 0x20, e: 0x12, f: 0x21, g: 0x22,
+        h: 0x23, i: 0x17, j: 0x24, k: 0x25, l: 0x26, m: 0x32, n: 0x31,
+        o: 0x18, p: 0x19, q: 0x10, r: 0x13, s: 0x1f, t: 0x14, u: 0x16,
+        v: 0x2f, w: 0x11, x: 0x2d, y: 0x15, z: 0x2c,
+      };
+      for (const character of text) {
+        const scancode = keys[character];
+        if (scancode === undefined) continue;
+        vm.keyboard_send_scancodes([scancode]);
+        await new Promise((resolve) => setTimeout(resolve, 60));
+        vm.keyboard_send_scancodes([scancode | 0x80]);
+        await new Promise((resolve) => setTimeout(resolve, 100));
+      }
+    },
+  };
+  window.fogVps = fogVps;
+  setStatus('Harvey GEFS over Fog');
+
+  for (const event of ['emulator-ready', 'emulator-loaded', 'emulator-started', 'emulator-stopped', 'emulator-error']) {
+    vm.add_listener(event, (payload) => log(`\n[${event}]${payload?.message ? ` ${payload.message}` : ''}\n`));
+  }
+  vm.add_listener('serial0-output-byte', (byte) => log(String.fromCharCode(byte)));
+
+  form.addEventListener('submit', (event) => {
+    event.preventDefault();
+    vm.serial_send_bytes('0', enc.encode(cmd.value + '\n'));
+    cmd.value = '';
+  });
+} catch (error) {
+  setStatus(`failed: ${error.message || error}`);
+  log(`\n[startup] ${error.stack || error}\n`);
+  throw error;
+}

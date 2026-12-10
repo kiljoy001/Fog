@@ -15,6 +15,8 @@ public sealed class BrowserFogTree : FogFileTree
     {
         public required FogFileNode Node { get; init; }
 
+        public required string Path { get; init; }
+
         public ulong Parent { get; init; }
 
         public Dictionary<string, ulong> Children { get; } = new(StringComparer.Ordinal);
@@ -25,6 +27,7 @@ public sealed class BrowserFogTree : FogFileTree
     private readonly object gate = new();
     private readonly Dictionary<ulong, Entry> entries = new();
     private readonly Dictionary<string, ulong> paths = new(StringComparer.Ordinal);
+    private readonly HashSet<string> opened = new(StringComparer.Ordinal);
     private ulong next = 1;
 
     public BrowserFogTree()
@@ -33,6 +36,17 @@ public sealed class BrowserFogTree : FogFileTree
     }
 
     public override FogFileNode Root { get; }
+
+    public IReadOnlyList<string> Opened
+    {
+        get
+        {
+            lock (gate)
+            {
+                return opened.Order(StringComparer.Ordinal).ToArray();
+            }
+        }
+    }
 
     public void EnsureDirectory(string path)
     {
@@ -68,10 +82,11 @@ public sealed class BrowserFogTree : FogFileTree
             }
 
             var qid = next++;
+            var fullPath = string.Join('/', parts);
             var node = new FogFileNode(qid, parts[^1], false);
             parent.Children.Add(parts[^1], qid);
-            entries.Add(qid, new Entry { Node = node, Parent = parent.Node.QidPath, Content = content });
-            paths.Add(string.Join('/', parts), qid);
+            entries.Add(qid, new Entry { Node = node, Path = fullPath, Parent = parent.Node.QidPath, Content = content });
+            paths.Add(fullPath, qid);
         }
     }
 
@@ -128,6 +143,7 @@ public sealed class BrowserFogTree : FogFileTree
             }
 
             var entry = entries[node.QidPath];
+            opened.Add(entry.Path);
             if ((mode & NinePConstants.OTRUNC) != 0)
             {
                 entry.Content = [];
@@ -205,7 +221,7 @@ public sealed class BrowserFogTree : FogFileTree
         var id = next++;
         var name = parts.Length == 0 ? "/" : parts[^1];
         var node = new FogFileNode(id, name, true);
-        var entry = new Entry { Node = node, Parent = parent?.Node.QidPath ?? 0 };
+        var entry = new Entry { Node = node, Path = path, Parent = parent?.Node.QidPath ?? 0 };
         entries.Add(id, entry);
         paths.Add(path, id);
         if (parent is not null)
