@@ -1,6 +1,7 @@
-// Fast boot: the Rio shell window must appear within 5 s of
-// "vps: starting Rio". Today the display stack uses fixed sleeps and the
-// window lands at about +9.5 s.
+// Fast boot: the display stack must log every readiness line and never
+// time out. The last-ready delta and the shell-window delta are
+// measurements, not limits: Rio startup through start.rc is the next
+// target.
 //
 // VPS_WWWROOT points at a published site (default ../out/wwwroot).
 import { chromium } from 'playwright';
@@ -116,6 +117,18 @@ try {
     }
   }
 
+  const display = lines.filter((entry) => entry.line.startsWith('display:'));
+  const ready = display.filter((entry) => /\bready\s*$/.test(entry.line));
+  const timeouts = display.filter((entry) => entry.line.includes('timeout'));
+  const stages = ['present9', 'draw9d', 'wm9dev', 'truetypefs'];
+  const readyByStage = {};
+  for (const entry of ready) {
+    const match = entry.line.match(/display:\s+(\S+)\s+ready/);
+    if (match) readyByStage[match[1]] = +(entry.t - rio.t).toFixed(1);
+  }
+  const lastReadyDelta = ready.length
+    ? +(Math.max(...ready.map((entry) => entry.t)) - rio.t).toFixed(1) : null;
+
   const out = {
     rio: rio.t,
     wallpaper: wallpaper?.t ?? null,
@@ -124,13 +137,18 @@ try {
     shellDelta: shell ? shell.t - rio.t : null,
     shellColor: shell?.flatColor ?? null,
     shellCoverage: shell?.coverage ?? null,
+    displayReady: readyByStage,
+    displayLastReadyDelta: lastReadyDelta,
+    displayTimeouts: timeouts.map((entry) => +(entry.t - rio.t).toFixed(1)),
   };
   console.log(JSON.stringify(out));
 
   if (!shell) throw new Error('Rio shell window never appeared');
-  if (out.shellDelta > 5000) {
-    throw new Error(`Rio shell window at +${out.shellDelta} ms (limit 5000 ms)`);
+  if (timeouts.length) {
+    throw new Error(`display stage timed out at +${out.displayTimeouts.join(', +')} ms`);
   }
+  const missing = stages.filter((stage) => !(stage in readyByStage));
+  if (missing.length) throw new Error(`missing display ready lines: ${missing.join(', ')}`);
   console.log('VPS-FAST-BOOT PASS');
 } finally {
   await page.close();

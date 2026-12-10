@@ -1,0 +1,34 @@
+Display readiness acceptance: all four `display: X ready` lines, no
+`display: ... timeout`; last-ready and shell deltas are measurements.
+
+Old image (shipped d918, fixed sleeps) — VPS_WWWROOT=/tmp/opencode/fog-old/wwwroot:
+{"rio":7773.4,"wallpaper":19784.1,"wallpaperDelta":12010.7,
+ "shell":24781.1,"shellDelta":17007.7,"shellColor":[24,24,48],
+ "shellCoverage":1,"displayReady":{},"displayLastReadyDelta":null,
+ "displayTimeouts":[]}
+Error: missing display ready lines: present9, draw9d, wm9dev, truetypefs
+exit=1
+
+New image (92a0cbf, readiness waits) — VPS_WWWROOT=/tmp/opencode/fog-new/wwwroot:
+{"rio":6053,"wallpaper":9324.8,"wallpaperDelta":3271.8,
+ "shell":11323.8,"shellDelta":5270.8,"shellColor":[24,24,48],
+ "shellCoverage":1,
+ "displayReady":{"present9":421.5,"draw9d":689,"wm9dev":903.8,
+                 "truetypefs":1425.7},
+ "displayLastReadyDelta":1425.7,"displayTimeouts":[]}
+VPS-FAST-BOOT PASS
+exit=0
+
+Interleaved old/new shell-window deltas (ms from `vps: starting Rio`),
+old = shipped d918, new = 92a0cbf, same fixed kernel/page, host under
+the external test262 load:
+
+pair   old shell   new shell   old wallpaper   new wallpaper
+1       13761.1     12779.6        9760.4          8029.2
+2        9514.8      5269.5        7513.1          3272.0
+3       11023.1     11514.2        7527.0          6770.1
+
+No `display: ... timeout` appeared in any new run. New-run last-ready
+deltas were 1.24 s / 2.42 s / 3.61 s under load; the fixed sleeps were
+5.0 s. The post-`exec rio` wallpaper and shell phases dominate the
+remaining time and are the next target.
