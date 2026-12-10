@@ -4,22 +4,32 @@
 <meta charset="utf-8">
 <title>Fog v64 GEFS desktop</title>
 <style>
-html, body { margin: 0; background: #111; color: #ddd; font: 13px ui-monospace, monospace; }
-#screen { width: 100vw; height: 78vh; background: #000; overflow: hidden; }
-#screen > div { white-space: pre; font: 14px monospace; line-height: 14px; }
-#screen canvas { display: block; width: 100%; height: 100%; }
-#serial { white-space: pre-wrap; height: 18vh; overflow: auto; background: #000; padding: 8px; border-top: 1px solid #333; }
-#cmdform { height: 3vh; display: flex; background: #111; }
+html, body { margin: 0; background: #000; color: #ddd; font: 13px ui-monospace, monospace; overflow: hidden; }
+#screen { position: fixed; inset: 0; width: 100vw; height: 100vh; background: #000; display: flex; align-items: center; justify-content: center; overflow: hidden; }
+#stage { position: relative; width: min(100vw, 133.333333vh); height: min(100vh, 75vw); aspect-ratio: 4 / 3; background: #000; overflow: hidden; }
+#stage > div { white-space: pre; font: 14px monospace; line-height: 14px; }
+#stage canvas { display: block; width: 100%; height: 100%; object-fit: contain; image-rendering: auto !important; }
+#serialtoggle { position: fixed; left: 8px; bottom: 8px; z-index: 12; background: #000c; color: #9dbcff; border: 1px solid #2a3a55; padding: 3px 8px; font: 12px ui-monospace, monospace; cursor: pointer; opacity: 0.7; }
+#serialtoggle:hover { opacity: 1; }
+#serial { display: none; position: fixed; left: 0; right: 0; bottom: 0; z-index: 10; height: 38vh; background: #000f; border-top: 1px solid #2a3a55; flex-direction: column; }
+#serial.open { display: flex; }
+#serialhead { display: flex; justify-content: space-between; align-items: center; color: #9dbcff; padding: 4px 8px; border-bottom: 1px solid #1b2638; }
+#serialtext { flex: 1; white-space: pre-wrap; overflow: auto; padding: 8px; }
+#cmdform { display: flex; background: #111; border-top: 1px solid #1b2638; }
 #cmd { flex: 1; background: #000; color: #ddd; border: 1px solid #333; font: 13px monospace; padding: 2px 6px; }
-#status { position: fixed; top: 8px; right: 8px; color: #9dbcff; background: #000a; padding: 4px 8px; border: 1px solid #2a3a55; }
+#status { position: fixed; top: 8px; left: 8px; z-index: 12; color: #9dbcff; background: #000c; padding: 4px 8px; border: 1px solid #2a3a55; }
 </style>
 </head>
 <body>
 <div id="app" hidden></div>
 <div id="status">loading Fog GEFS host…</div>
-<div id="screen" tabindex="0"><div></div><canvas></canvas></div>
-<div id="serial"></div>
-<form id="cmdform"><input id="cmd" autocomplete="off" placeholder="guest serial input (Enter)" autofocus></form>
+<div id="screen" tabindex="0"><div id="stage"><div></div><canvas></canvas></div></div>
+<button id="serialtoggle" type="button">serial</button>
+<div id="serial">
+  <div id="serialhead"><span>Harvey GEFS over Fog · serial</span><button id="serialclose" type="button">×</button></div>
+  <div id="serialtext"></div>
+  <form id="cmdform"><input id="cmd" autocomplete="off" placeholder="guest serial input (Enter)"></form>
+</div>
 <script src="_framework/blazor.webassembly.js" autostart="false"></script>
 <script type="module" src="vps.js"></script>
 </body>

@@ -29,7 +29,10 @@ non-blank Rio canvas plus the guest's read of the Fog-authored
 `host/notice`. `npm run test:write` drives the guest shell through
 mkdir, create/write, chmod/wstat, remove and directory remove, checking
 the Fog side after each. `npm run test:input` injects a mouse click and
-keyboard text and checks that the guest creates `host/input`.
+keyboard text at 1600x1000 and checks the guest creates `host/input`; it
+also asserts `image-rendering: auto`, a 4:3 canvas within 1%, a hidden
+status/serial panel, the serial toggle, and that a backtick reaches the
+guest rather than opening the page's serial panel.
 
 ## Files
 
