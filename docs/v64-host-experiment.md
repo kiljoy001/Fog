@@ -1,10 +1,10 @@
 # v64 browser host: can Fog replace wanix's 9P server?
 
-Status: experiment run and green. The page uses Fog's own
-`FogNinePDispatcher` / `FogSession` / `FogFileTree` path with a
+Status: phase 1 and phase 2 milestone 1 run and green. The pages use
+Fog's own `FogNinePDispatcher` / `FogSession` / `FogFileTree` path with a
 browser-only attach policy. Everything below was read from the read-only
 checkouts, measured against the baseline, or measured by the committed
-end-to-end test.
+end-to-end tests.
 
 Branch: `v64-host`, from Fog `network`. Worktree:
 `/home/scott/Repo/Fog-wt/v64-host`.
@@ -324,7 +324,7 @@ staging script, not committed.
 The vps page also needs the wanix `dist/wanix.js` runtime and
 `extras/halatha/vps-services.js`. The experiment does not use them.
 
-## 4. Proposed smallest experiment
+## 4. Phase 1: the serial Harvey experiment
 
 ### 4.1 Layout
 
@@ -515,7 +515,93 @@ Not proved:
 The red-first test and the staging script are the commits before the
 host; the host and write path are the commit after this document.
 
-## 5. Risks and what would prove this wrong
+## 5. Phase 2, milestone 1: the GEFS desktop
+
+The full `basic-vm-harvey-vps.html` equivalent is now
+`experiments/v64-host/FogV64Host/wwwroot/vps.html` with `vps.js`. It uses
+no wanix runtime. The page starts Blazor, calls
+`FogHostService.InitVps`, preloads the kernel, the GEFS image and the
+BIOS into blob URLs, and constructs `V86` with its own page screen
+adapter:
+
+```js
+filesystem: { handle9p: ..., ring: true },
+screen_container: document.querySelector('#screen'),
+graphics_adapter: 'bochs_vga',
+initrd: { url: imageBlob },
+multiboot: { url: kernelBlob },
+cmdline: 'bootargs=local!#9/0 nobootprompt=local gefsroot=1',
+memory_size: 1024 * 1024 * 1024,
+```
+
+The guest's GEFS/vps init mounts the Fog namespace over the 9ring
+(`vps: session mounted at /vps over 9ring`), binds `/vps/host` at
+`/n/host`, and starts Rio. The Fog tree for this page contains
+`host/`, `n/host`, `ram/{home,tmp,var,n}` and the host service files.
+It adds `host/notice` containing `fog-vps-ok\n`; the guest's `bar`
+opens and reads it as part of its host-service polling. The test
+asserts the Fog-side `opened` list contains `host/notice`, and that
+`Stats.reads` is non-zero. No keyboard or mouse is used in milestone 1.
+
+### 5.1 The 470 MiB image
+
+`local/aspera/aspera-vps.gefs` is 469,762,048 bytes but sparse (about
+159 MiB on disk after `cp --sparse=always`). The page loads it as one
+preloaded blob and hands that blob URL to v86 as `initrd`; v86 copies it
+into a 1 GiB guest. This works in the test environment, so milestone 1
+does not need a range-request async disk. The cost is the blob plus the
+guest RAM in the page; a lower-memory or range-served disk can be a
+follow-up if the owner wants to run it on smaller clients.
+
+### 5.2 Measured result
+
+`npm run test:vps` publishes the page, boots it, and reports:
+
+```text
+VPS PHASE PASS requests=390 reads=12 bootMs=3124 desktopMs=39157
+maxPendingAgeMs=11.6 canvas=1024x768 nonblack=192798
+opened=["host/clip/inbox.new","host/clock","host/notice","host/ready","host/time"]
+V64-FOG-VPS PASS
+```
+
+A second run: 456 requests, 12 reads, `bootMs=3120`,
+`desktopMs=39171`, `maxPendingAgeMs=11.1`, same canvas and opened list.
+`bootMs` is the page time when `vps: browser services at /n/host`
+appears; `desktopMs` is the test wall time from navigation to the
+first non-blank desktop canvas. The VGA canvas is 1024x768 and the test
+requires more than 10,000 sampled non-black pixels; the measured
+192,798 is the Rio desktop. `pending` was 0 after the quiet wait.
+
+The page is served by the same Blazor app and the same
+`BrowserFogAttachPolicy`; `FogNodePolicy` and Fog's server suite are
+unchanged.
+
+### 5.3 What milestone 1 proves and does not prove
+
+Proved:
+
+- The GEFS/vps image boots with `gefsroot=1` over the 9ring, with Fog
+  serving `#~/host`.
+- The GEFS/vps init mounts the Fog tree at `/vps` and reaches `/n/host`.
+- A guest program (`bar`) reads a Fog-authored host file
+  (`host/notice`); Fog sees 12 `Tread` requests and the open.
+- libv86's own page screen adapter draws a non-blank 1024x768 Rio
+  desktop; no wanix screen port is involved.
+- The 470 MiB image can be served as a preloaded blob in this
+  environment.
+
+Not proved:
+
+- Keyboard or mouse input (milestone 3).
+- Creating, removing or wstatting host files from the guest
+  (milestone 2; the current tree pre-creates the files it exposes).
+- Pipes (`usbpipe`), the WISP relay, vps-services, WebUSB, FIDO, IPFS,
+  or any of the wanix task namespace machinery.
+- That the desktop is fully functional after Rio starts; the test proves
+  the frame is drawn and the host read happened, not that every Rio
+  operation works.
+
+## 6. Risks and what would prove this wrong
 
 - The Blazor -> .NET -> Blazor round trip may be too slow for the boot's
   9P traffic. Measure boot time and `maxPendingAge`; if latency is the
@@ -550,7 +636,7 @@ host; the host and write path are the commit after this document.
   needs writable ramfs, pipes, the screen port, the relay and the GEFS
   image. A green serial test says nothing about those.
 
-## 6. Stop point
+## 7. Stop point
 
 This step ends here. The next steps are the red test and staging script,
 then the Blazor host with Fog's dispatcher/session/tree over virtio and

@@ -10,15 +10,21 @@ host namespace from Blazor WebAssembly.
 cd experiments/v64-host
 npm install
 bash dev/stage-assets.sh          # reads /home/scott/Repo/halatha; set HALATHA=...
-npm test                          # virtio-9P then 9ring
+npm test                          # serial Harvey: virtio-9P then 9ring
+npm run test:vps                  # GEFS desktop over the 9ring
 ```
 
-`dev/stage-assets.sh` copies the read-only halatha kernel, rootfs, v86 and
-BIOS files into the gitignored `FogV64Host/wwwroot/assets/` and verifies
-their SHA-256 values. `npm test` publishes `FogV64Host` into the ignored
-`out/`, serves it on an ephemeral loopback port, boots both transports, asserts the guest reads `fog-9p-ok` from
-`/n/host/proof`, and asserts the guest's
+`dev/stage-assets.sh` copies the read-only halatha kernel, rootfs, GEFS
+desktop image, v86 and BIOS files into the gitignored
+`FogV64Host/wwwroot/assets/` and verifies their SHA-256 values. The GEFS
+image is copied with `cp --sparse=always`. `npm test` publishes
+`FogV64Host` into the ignored `out/`, serves it on an ephemeral loopback
+port, boots both serial transports, asserts the guest reads `fog-9p-ok`
+from `/n/host/proof`, and asserts the guest's
 `echo guest-wrote-this > /n/host/fromguest` is visible on the Fog side.
+`npm run test:vps` boots the GEFS desktop over the 9ring and asserts a
+non-blank Rio canvas plus the guest's read of the Fog-authored
+`host/notice`.
 
 ## Files
 
@@ -29,7 +35,9 @@ their SHA-256 values. `npm test` publishes `FogV64Host` into the ignored
   `FogNinePDispatcher`.
 - `FogV64Host/wwwroot/v64-host.js` — starts Blazor, then `V86` with
   `filesystem.handle9p` wired to Fog.
-- `dev/red-first.txt` — the recorded red before the host existed.
+- `FogV64Host/wwwroot/vps.html` and `vps.js` — the GEFS desktop over
+  the 9ring with libv86's page screen adapter.
+- `dev/red-first.txt` and `dev/red-first-vps.txt` — the recorded reds.
 
 The design, the allowed policy surface, the assets, the measured
 virtio/9ring results and what the experiment does not prove are in
