@@ -24,7 +24,7 @@ README for implemented boundaries, tests and remaining integration work.
 | Gap | Selected contract |
 | --- | --- |
 | AAN establishment and resumption | [AanSession.md](AanSession.md): authenticated 9P bootstrap, explicit switch barrier, stock AAN data phase, fresh signed resume intent |
-| Orleans membership | [Membership.md](Membership.md): Orleans 10.3.1 API mapping to a single control-host 9P transaction service |
+| Orleans membership | [Membership.md](Membership.md): Orleans 10.3.1 API mapping, now stored in the 9mint chain and anchored by silo DIDs per [MembershipDid.md](MembershipDid.md); the single control-host transaction service is superseded |
 | Primary WASM workload | [Wasm.md](Wasm.md): applications as Fog processes, with namespace-backed WASI Preview 1 imports and WASI 0.2 components |
 | Persistent resources | [Storage.md](Storage.md): optional single-host transactional blob store over 9P, local SQLite WAL/FULL, conditional grain-state writes |
 | Worker coordination and authority | [WorkerControl.md](WorkerControl.md): pull assignments, immutable scopes, timed leases, resource-side scope attaches and fenced completion |
