@@ -104,7 +104,7 @@ async function phase(transport) {
       if (stats.pending === 0) break;
       await page.waitForTimeout(50);
     }
-    if (!String(stats.implementation).includes('FogNinePDispatcher')) {
+    if (!String(stats.implementation).includes('FogKernelDispatcher')) {
       fail(`unexpected implementation: ${JSON.stringify(stats)}`);
     }
     if (!(stats.requests > 0)) fail(`no 9P requests: ${JSON.stringify(stats)}`);
