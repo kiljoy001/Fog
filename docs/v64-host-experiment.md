@@ -837,7 +837,7 @@ implement. Requirements marked *regression* are already green from phase
 | M4 | page-side login signing | R7 | signed `halatha-login-v1` challenge accepted and token issued; no `/mnt/factotum` export from Fog; page key never in the guest |
 | M5 | login-gated Wisp relay | R8 | no/expired/reused token refused; budget/stream/rate limits; counters survive restart; `wisp://browser` means no network |
 | M6 | browser services | R9 | clipboard both ways, upload and download through `host/*/ctl`; names and contents round-trip |
-| M7 | dropped wanix pieces, performance and public soak | R10, R11, R12 | no wanix runtime/task/WebUSB pipes; boot and pending-age gates; login → relay → drive → desktop soak |
+| M7 | dropped wanix pieces, performance and public soak | R10, R11, R12 | no wanix runtime/task/WebUSB pipes; no dev fixtures in the published tree; boot and pending-age gates; login → relay → drive → desktop soak |
 
 M1 and M2 are the first code because every later test needs a writable
 tree. M3 comes before any public relay or login work: a public boundary
@@ -1114,7 +1114,10 @@ use `<wanix-*>`, a task/worker runtime or a `#pipe`/`host/usbpipe-*`
 endpoint. v86 runs as a normal module on the page (or a plain Web
 Worker), the screen is libv86's adapter, and input is direct
 `keyboard_send_scancodes`/`bus.send`. Boot, display and input do not
-depend on any of the dropped pieces.
+depend on any of the dropped pieces. Test fixtures under `host/`
+(today `host/ram-tree-test.rc`) are dev-only and must be absent from
+the published page. Today `VpsTrees` stages that fixture in every
+build; M7 must gate or strip it.
 
 **Red first.** Run the same scan against the wanix `basic-vm-harvey-vps`
 page: it contains the wanix elements and `host/usbpipe-*`, so the scan
@@ -1123,10 +1126,13 @@ fails; the Fog page is the green target.
 **Test.** Static import/DOM scan in the page test, plus a Playwright boot
 that asserts `window.wanix` is absent, no `wanix-*` element exists, and
 the guest tree has no `usbpipe` endpoints; existing boot/input tests stay
-green. A fixture that imports wanix must fail the scan.
+green. A fixture that imports wanix must fail the scan. A published-tree
+scan asserts `host/ram-tree-test.rc` and every other dev fixture in the
+test manifest are absent from the published page.
 
 **Coverage.** Negative property only; no fuzz. A mutation that adds a
-wanix import or a `usbpipe` path must fail the scan.
+wanix import, a `usbpipe` path or a dev fixture to the published tree
+must fail the scan.
 
 #### R11. Performance, transport and diagnostics
 
