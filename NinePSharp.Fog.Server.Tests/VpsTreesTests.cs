@@ -82,6 +82,23 @@ public sealed class VpsTreesTests
     }
 
     [Fact]
+    public async Task RamTreeTestFixtureIsStaged()
+    {
+        Process process = await BootWithTreesAsync();
+        string text = await ReadTextAsync(process, $"{Root}/host/ram-tree-test.rc", 0, 4096);
+        Assert.Equal(VpsTrees.RamTreeTestScript, text);
+        Assert.EndsWith("\n", VpsTrees.RamTreeTestScript, StringComparison.Ordinal);
+        Assert.EndsWith("\n", text, StringComparison.Ordinal);
+        foreach (string tree in new[] { "home", "tmp", "var", "n" })
+        {
+            Assert.Contains($"echo first > /{tree}/m1", text, StringComparison.Ordinal);
+            Assert.Contains($"echo second >> /{tree}/m1", text, StringComparison.Ordinal);
+            Assert.Contains($"cat /{tree}/m1 > /{tree}/m1.evidence", text, StringComparison.Ordinal);
+            Assert.Contains($"rm /{tree}/m1", text, StringComparison.Ordinal);
+        }
+    }
+
+    [Fact]
     public async Task SetupIsIdempotent()
     {
         Process process = await BootWithTreesAsync();

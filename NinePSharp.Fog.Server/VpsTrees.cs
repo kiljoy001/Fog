@@ -16,6 +16,29 @@ public static class VpsTrees
     public const string Proof = "fog-vps-ok\n";
     public const string Notice = "fog-vps-ok\n";
 
+    // The guest ram-tree exit test runs this from /n/host; it is a read-only
+    // fixture in the Fog tree, not a write API.
+    public static readonly string RamTreeTestScript = """
+echo first > /home/m1
+echo second >> /home/m1
+cat /home/m1 > /home/m1.evidence
+rm /home/m1
+echo first > /tmp/m1
+echo second >> /tmp/m1
+cat /tmp/m1 > /tmp/m1.evidence
+rm /tmp/m1
+echo first > /var/m1
+echo second >> /var/m1
+cat /var/m1 > /var/m1.evidence
+rm /var/m1
+echo first > /n/m1
+echo second >> /n/m1
+cat /n/m1 > /n/m1.evidence
+rm /n/m1
+cat /n/host/proof > /home/nhost.evidence
+echo done > /home/m1.done
+""" + "\n";
+
     private static readonly string[] Directories =
     [
         "host", "host/clip", "host/downloads", "host/fetch", "host/fido",
@@ -30,7 +53,7 @@ public static class VpsTrees
         "host/clock", "host/time", "host/net/status", "host/notice", "host/usb/devices",
         "host/clip/text", "host/clip/inbox.new", "host/downloads/ctl",
         "host/uploads/ctl", "host/fetch/ctl", "host/ready", "n/host/ready",
-        "ready",
+        "ready", "host/ram-tree-test.rc",
     ];
 
     private static readonly string[] WritableTrees = ["home", "tmp", "var", "n"];
@@ -55,6 +78,7 @@ public static class VpsTrees
             {
                 "host/net/status" => "online\n"u8.ToArray(),
                 "host/notice" => Encoding.UTF8.GetBytes(Notice),
+                "host/ram-tree-test.rc" => Encoding.UTF8.GetBytes(RamTreeTestScript),
                 _ => [],
             };
             await WriteFile(process, Combine(root, file), content);
