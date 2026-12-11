@@ -834,15 +834,15 @@ implement. Requirements marked *regression* are already green from phase
 | M1 | writable trees | R1, R2 | guest writes/reads/removes in `/home`, `/tmp`, `/var`, `/n`; randomized op sequence matches the model |
 | M2 | user drive and keyfile | R3, R4 | OPFS drive bound at `/n/local`; read-after-write and range-read tests; guest walk finds no keyfile bytes |
 | M3 | public error boundary and attach policy | R5, R6 | fault-injected Plan 9 error strings, `ERRMAX`, no host paths; attach matrix; Tattach panic recorded as a guest bug |
-| M4 | Fog factotum | R7 | guest `rpc` through `/mnt/factotum`; keys held page-side; private key absent from the guest; every use logged |
+| M4 | page-side login signing | R7 | signed `halatha-login-v1` challenge accepted and token issued; no `/mnt/factotum` export from Fog; page key never in the guest |
 | M5 | login-gated Wisp relay | R8 | no/expired/reused token refused; budget/stream/rate limits; counters survive restart; `wisp://browser` means no network |
 | M6 | browser services | R9 | clipboard both ways, upload and download through `host/*/ctl`; names and contents round-trip |
-| M7 | dropped wanix pieces, performance and public soak | R10, R11, R12 | no wanix runtime/task/WebUSB pipes; boot and pending-age gates; login → relay → factotum → drive → desktop soak |
+| M7 | dropped wanix pieces, performance and public soak | R10, R11, R12 | no wanix runtime/task/WebUSB pipes; boot and pending-age gates; login → relay → drive → desktop soak |
 
 M1 and M2 are the first code because every later test needs a writable
 tree. M3 comes before any public relay or login work: a public boundary
 must not leak host paths. M4 comes before M5 because the relay login is
-one of factotum's uses. M6 and M7 are the page-level integration.
+what M4 signs. M6 and M7 are the page-level integration.
 
 ### 9.2 What §1.4 becomes
 
@@ -966,10 +966,13 @@ property loop.
 
 #### R4. Keyfile isolation
 
-**Property.** The keyfile lives in a separate OPFS folder outside the
-tree served over 9P, is never mounted in the guest, is not under
-`/n/host`, and cannot be reached by any bind, symlink or path traversal.
-Only the page side (front site and Fog's factotum) reads it.
+**Property.** The page-held keyfile (the key the page uses to sign a
+login challenge) lives in a separate OPFS folder outside the tree served
+over 9P, is never mounted in the guest, is not under `/n/host`, and
+cannot be reached by any bind, symlink or path traversal. Only the page
+side (the front site's login signer) reads it. Guest keys are separate:
+Harvey's own factotum is in the guest and loads its keys from secstore;
+they are not in this file.
 
 **Red first.** No private OPFS root is declared or enforced today: the
 page has no handle to a folder outside the served tree, and no guest
@@ -982,8 +985,8 @@ salt/nonce/ciphertext in the private OPFS root and a canary with the same
 markers in the served tree (the canary proves the scanner finds markers);
 boot, walk every guest mount, read every file and assert the keyfile
 markers are absent and the canary is present; attempt `bind`, `mount` and
-`..` paths aimed at the private folder; assert the page's factotum can
-still read the keyfile. Export the drive and scan the archive too.
+`..` paths aimed at the private folder; assert the page's login signer
+can still read the keyfile. Export the drive and scan the archive too.
 
 **Coverage.** Property: for every path the guest can name, resolution
 does not reach the private folder; fuzz path components and bind
@@ -1036,30 +1039,27 @@ without touching the tree.
 decision at host and server; fuzz anonymous/name/aname combinations;
 mutation of `BrowserFogAttachPolicy` and `FogNodePolicy` must be killed.
 
-#### R7. Fog's factotum at `/mnt/factotum`
+#### R7. Page-side login signing (not a guest factotum)
 
-**Property.** The page runs Fog's own factotum
-(`NinePSharp.Fog.Commands/Factotum.cs`, the C# port of 9front's
-factotum) and serves it over 9P at `/mnt/factotum` via `/n/host`. It
-opens the keys from the keyfile (R4), holds them page-side, and logs
-every use. Guest programs authenticate through factotum `rpc` as on
-Plan 9; private key material is never in the guest namespace. Inside
-the guest, Harvey's 9front factotum port is separate work and is not
-this requirement.
+**Property.** Fog's page side does not serve `/mnt/factotum` to the
+guest. Inside the guest, Harvey's own factotum is `/mnt/factotum` and
+loads its keys from secstore; that is guest-side and separate work. The
+page only signs the `halatha-login-v1` challenge with the key from the
+page keyfile (R4) so the login service can issue a Wisp token. The guest
+never sees that key, and the page exports no factotum namespace.
 
-**Red first.** The Fog page has no `/mnt/factotum` mount; a guest `rpc`
-fails.
+**Red first.** The page has no login-signing path today, and the relay
+takes no token.
 
-**Test.** `dev/test-v64-fog-factotum.mjs`: guest mounts
-`/mnt/factotum`, issues an `rpc`, gets a valid response, and Fog's
-factotum log records the use; walk `/mnt/factotum` and `/n/host` and
-scan for key markers; stop the factotum and assert a mapped error, not
-a hang; restart and retry.
+**Test.** `dev/test-v64-fog-login.mjs`: the page signs a challenge, the
+login service accepts it and issues a token; reused or expired
+challenges are refused; the guest namespace contains no `/mnt/factotum`
+export from Fog; a guest walk and scan finds no page key markers. The
+guest's own `/mnt/factotum` is not this requirement.
 
-**Coverage.** Property: every accepted rpc is logged and no private key
-bytes cross the boundary; fuzz rpc payloads and attribute lists;
-mutation of the factotum bridge or key opening (expose a key file) must
-fail.
+**Coverage.** Property: a token is issued only for a valid signature and
+is single-use; fuzz challenge and token bytes; mutation of the signing
+gate (accept an unsigned challenge) must be killed.
 
 #### R8. Login-gated Wisp relay
 
@@ -1152,22 +1152,23 @@ of the pending/tag bookkeeping must be killed.
 #### R12. Public-page integration and soak
 
 **Property.** The public page sequence works end to end: page loads →
-login (factotum) → relay token → guest boots → writable trees → OPFS
-drive at `/n/local` → `/mnt/factotum` → clipboard/upload/download. No key
-material is in the guest; reload keeps the drive; export/import works;
-a long soak leaves no pending requests or leaked streams.
+page-side login signing → relay token → guest boots → writable trees →
+OPFS drive at `/n/local` → clipboard/upload/download. The guest's own
+`/mnt/factotum` and secstore keys are Harvey's, not Fog's; no page key
+material is in the guest; reload keeps the drive; export/import works; a
+long soak leaves no pending requests or leaked streams.
 
 **Red first.** No public sequence exists; the experiment boots without
-login, drive, factotum or services.
+login signing, drive or services.
 
 **Test.** `dev/test-v64-fog-public.mjs`: one Playwright flow covering the
 sequence, plus a reload, export/import and a repeated boot/teardown loop.
 Reuse the per-requirement tests as assertions rather than duplicating.
 
 **Coverage.** Property: random session order (login before/after boot,
-drive reload, factotum restart) preserves the invariants; fuzz login and
-relay token inputs; mutation of the public policy and the page wiring must
-be killed.
+drive reload, login key reload) preserves the invariants; fuzz login and
+relay token inputs; mutation of the public policy and the page wiring
+must be killed.
 
 ### 9.5 Known guest bug: denied Tattach panics Harvey
 
@@ -1182,5 +1183,7 @@ reporting a mount failure. Until the guest is fixed:
 
 - No GEFS image for user data; GEFS stays the read-only system image.
 - No WebUSB pipes and no wanix task model (R10).
+- No `/mnt/factotum` export from Fog: the guest's own factotum and
+  secstore keys are guest-side (Harvey's 9front port).
 - No account table in halatha; identity is the `did:9mint` account
   (PUBLIC-SYSTEM §3).
