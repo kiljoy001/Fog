@@ -14,4 +14,10 @@ public interface IAdmissionList
 
     /// <summary>True when the DID carries a current owner-signed admission credential.</summary>
     bool IsAdmitted(string did);
+
+    /// <summary>The enrolled node name bound to the address, or null when the address is unknown.</summary>
+    string? Node(SiloAddress address);
+
+    /// <summary>The registered 256-bit node boot, as 64 lowercase hex, or null when unknown.</summary>
+    string? NodeBoot(SiloAddress address);
 }

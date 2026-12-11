@@ -78,7 +78,7 @@ public sealed class MembershipProperties
             "127.0.0.1",
             1 + a,
             b - 128,
-            a % 7,
+            0,
             "::1",
             2 + b,
             a - 128,

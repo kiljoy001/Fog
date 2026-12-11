@@ -35,6 +35,7 @@ public sealed class FogMembershipOptions
 
     public int MaximumRows { get; }
 
-    private static bool Identifier(string value) => value is { Length: > 0 and <= 64 } && value is not ("." or "..") &&
-        value.All(character => char.IsAsciiLetterOrDigit(character) || character is '.' or '_' or '-');
+    private static bool Identifier(string value) =>
+        value.Length > 0 && value.Length <= 64 && value != "." && value != ".." &&
+        value.All(character => char.IsAsciiLetterOrDigit(character) || character == '.' || character == '_' || character == '-');
 }

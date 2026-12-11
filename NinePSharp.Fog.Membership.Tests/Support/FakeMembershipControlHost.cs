@@ -106,6 +106,18 @@ internal sealed class FakeMembershipControlHost : IAsyncDisposable
         nodeCertificate,
         cancellation);
 
+    public bool LastTryInit { get; private set; }
+
+    public bool CorruptOp { get; set; }
+
+    public bool CorruptRowCount { get; set; }
+
+    public (FogMembershipOp Op, string? Error)? ForcedFailure { get; set; }
+
+    public bool CorruptReadRowCount { get; set; }
+
+    public bool CorruptRowEtag { get; set; }
+
     public async ValueTask DisposeAsync()
     {
         await listener.DisposeAsync();
@@ -164,14 +176,43 @@ internal sealed class FakeMembershipControlHost : IAsyncDisposable
             : [];
 
         (FogMembershipReply reply, IReadOnlyList<FogMembershipRow> entries, IReadOnlyList<FogMembershipVote> votes) = Apply(request, entry, suspects);
-        return new FogCommitPlan(
-            new Dictionary<string, byte[]>
-            {
-                ["reply"] = FogMembershipCodec.SerializeReply(reply, MaximumBytes),
-                ["entries"] = FogMembershipCodec.SerializeRows(entries, MaximumBytes, MaximumRows),
-                ["suspects"] = FogMembershipCodec.SerializeVotes(votes, MaximumBytes, MaximumRows),
-            },
-            () => Task.CompletedTask);
+        if (ForcedFailure is { } failure && failure.Op == request.Op)
+        {
+            reply = reply with { Ok = false, Error = failure.Error };
+        }
+
+        if (CorruptReadRowCount && request.Op == FogMembershipOp.ReadRow && entries.Count == 1)
+        {
+            entries = [entries[0], entries[0] with { Port = entries[0].Port + 1 }];
+            reply = reply with { RowCount = 2 };
+        }
+
+        if (CorruptRowEtag)
+        {
+            entries = [.. entries.Select(row => row with { RowEtag = null })];
+        }
+
+        if (CorruptOp)
+        {
+            reply = reply with { Op = reply.Op == FogMembershipOp.ReadAll ? FogMembershipOp.Init : FogMembershipOp.ReadAll };
+        }
+
+        if (CorruptRowCount)
+        {
+            reply = reply with { RowCount = reply.RowCount + 1 };
+        }
+
+        var outputs = new Dictionary<string, byte[]>(StringComparer.Ordinal)
+        {
+            ["reply"] = FogMembershipCodec.SerializeReply(reply, MaximumBytes),
+        };
+        if (request.Op is FogMembershipOp.ReadRow or FogMembershipOp.ReadAll)
+        {
+            outputs["entries"] = FogMembershipCodec.SerializeRows(entries, MaximumBytes, MaximumRows);
+            outputs["suspects"] = FogMembershipCodec.SerializeVotes(votes, MaximumBytes, MaximumRows);
+        }
+
+        return new FogCommitPlan(outputs, () => Task.CompletedTask);
     }
 
     private (FogMembershipReply Reply, IReadOnlyList<FogMembershipRow> Entries, IReadOnlyList<FogMembershipVote> Votes) Apply(
@@ -189,6 +230,7 @@ internal sealed class FakeMembershipControlHost : IAsyncDisposable
 
             if (request.Op == FogMembershipOp.Init)
             {
+                LastTryInit = request.TryInit;
                 return (new FogMembershipReply(request.Op, boot, true, null, version, tableEtag, 0), [], []);
             }
 

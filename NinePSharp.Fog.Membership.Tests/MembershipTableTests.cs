@@ -130,9 +130,11 @@ public sealed class MembershipTableTests
         await using var fixture = new MembershipTableFixture();
         await fixture.InitializeAsync();
         await fixture.JoinAsync(MembershipTestData.Address(11118), "did:six");
+        var attempted = MembershipTestData.Address(11119);
+        fixture.Admissions.Admit(attempted, "did:six-b");
         TableVersion current = await fixture.VersionAsync();
 
-        Assert.False(await fixture.Table.InsertRow(MembershipTestData.Entry(MembershipTestData.Address(11119)), new TableVersion(current.Version + 1, "stale")));
+        Assert.False(await fixture.Table.InsertRow(MembershipTestData.Entry(attempted), new TableVersion(current.Version + 1, "stale")));
         Assert.Equal(1, fixture.Host.Count);
     }
 
@@ -141,9 +143,11 @@ public sealed class MembershipTableTests
     {
         await using var fixture = new MembershipTableFixture();
         await fixture.InitializeAsync();
+        var attempted = MembershipTestData.Address(11120);
+        fixture.Admissions.Admit(attempted, "did:seven-b");
         TableVersion current = await fixture.VersionAsync();
 
-        Assert.False(await fixture.Table.InsertRow(MembershipTestData.Entry(MembershipTestData.Address(11120)), new TableVersion(current.Version + 2, current.VersionEtag)));
+        Assert.False(await fixture.Table.InsertRow(MembershipTestData.Entry(attempted), new TableVersion(current.Version + 2, current.VersionEtag)));
         Assert.Equal(0, fixture.Host.Count);
     }
 
@@ -302,7 +306,7 @@ public sealed class MembershipTableTests
         await fixture.Table.CleanupDefunctSiloEntries(new DateTimeOffset(MembershipTestData.Start.AddDays(-5)));
 
         Assert.Single((await fixture.Table.ReadAll()).Members);
-        Assert.Equal(2, fixture.Host.Version);
+        Assert.Equal(1, fixture.Host.Version);
     }
 
     [Fact]

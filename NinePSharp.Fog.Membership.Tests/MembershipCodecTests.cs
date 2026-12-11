@@ -9,6 +9,15 @@ namespace NinePSharp.Fog.Membership.Tests;
 public sealed class MembershipCodecTests
 {
     [Fact]
+    public void TheClosedSchemasCarryTheExactNamesAndColumnOrder()
+    {
+        Assert.StartsWith("schema=fogmemberop-v1\n\tcol=op\n\tcol=service_id\n\tcol=cluster_id\n", Header(FogMembershipCodec.RequestSchema));
+        Assert.StartsWith("schema=fogmember-v1\n\tcol=node\n\tcol=node_boot\n\tcol=ip\n\tcol=port\n\tcol=generation\n\tcol=status\n", Header(FogMembershipCodec.RowSchema));
+        Assert.StartsWith("schema=fogmembervotes-v1\n\tcol=target_ip\n\tcol=target_port\n\tcol=target_generation\n\tcol=ordinal\n", Header(FogMembershipCodec.VoteSchema));
+        Assert.StartsWith("schema=fogmemberreply-v1\n\tcol=op\n\tcol=control_boot\n\tcol=ok\n", Header(FogMembershipCodec.ReplySchema));
+    }
+
+    [Fact]
     public void RequestRoundTripsEveryField()
     {
         var request = new FogMembershipRequest(
@@ -21,10 +30,10 @@ public sealed class MembershipCodecTests
     {
         var request = new FogMembershipRequest(FogMembershipOp.Init, "service", "cluster", null, false, null, null, null, null, null, null, null);
         string text = Encoding.UTF8.GetString(FogMembershipCodec.SerializeRequest(request));
-        Assert.DoesNotContain("control_boot", text);
+        Assert.DoesNotContain("control_boot=", text);
         Assert.DoesNotContain("ip=", text);
-        Assert.DoesNotContain("table_version", text);
-        Assert.DoesNotContain("before_ticks", text);
+        Assert.DoesNotContain("table_version=", text);
+        Assert.DoesNotContain("before_ticks=", text);
         Assert.Contains("try_init=0", text);
         Assert.Equal(request, FogMembershipCodec.ParseRequest(Encoding.UTF8.GetBytes(text)));
     }
@@ -72,6 +81,18 @@ public sealed class MembershipCodecTests
     {
         var cells = BaseRequest();
         cells["table_version"] = "-1";
+        Assert.Throws<FogException>(() => FogMembershipCodec.ParseRequest(Serialize(FogMembershipCodec.RequestSchema, cells)));
+    }
+
+    [Fact]
+    public void ARequestRejectsAnIncompleteTableVersionPair()
+    {
+        var cells = BaseRequest();
+        cells.Remove("table_etag");
+        Assert.Throws<FogException>(() => FogMembershipCodec.ParseRequest(Serialize(FogMembershipCodec.RequestSchema, cells)));
+
+        cells = BaseRequest();
+        cells.Remove("table_version");
         Assert.Throws<FogException>(() => FogMembershipCodec.ParseRequest(Serialize(FogMembershipCodec.RequestSchema, cells)));
     }
 
@@ -198,6 +219,8 @@ public sealed class MembershipCodecTests
 
     [Property(MaxTest = 500)]
     public void ArbitraryBytesAreRejectedOrRoundTrip(byte[] bytes) => FogMembershipFuzz.Run(bytes);
+
+    private static string Header(FogRecordSchema schema) => Encoding.UTF8.GetString(schema.Serialize([], FogMembershipCodec.DefaultMaximumBytes, 1));
 
     private static byte[] Serialize(FogRecordSchema schema, params Dictionary<string, string?>[] rows) =>
         schema.Serialize(rows, FogMembershipCodec.DefaultMaximumBytes, FogMembershipCodec.DefaultMaximumRows);

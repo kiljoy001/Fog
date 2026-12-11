@@ -1,4 +1,6 @@
+using Orleans;
 using Orleans.Messaging;
+using Orleans.Runtime;
 
 namespace NinePSharp.Fog.Membership;
 
@@ -19,11 +21,29 @@ public sealed class FogGatewayListProvider : IGatewayListProvider
         this.options = options;
     }
 
-    public TimeSpan MaxStaleness => throw new NotImplementedException();
+    public TimeSpan MaxStaleness => options.MaxStaleness;
 
-    public bool IsUpdatable => throw new NotImplementedException();
+    public bool IsUpdatable => true;
 
-    public Task InitializeGatewayListProvider() => throw new NotImplementedException();
+    public Task InitializeGatewayListProvider() => table.InitializeMembershipTable(false);
 
-    public Task<IList<Uri>> GetGateways() => throw new NotImplementedException();
+    public async Task<IList<Uri>> GetGateways()
+    {
+        MembershipTableData snapshot = await table.ReadAll().ConfigureAwait(false);
+        var gateways = new List<Uri>();
+        foreach (var member in snapshot.Members)
+        {
+            MembershipEntry entry = member.Item1;
+            if (entry.Status == SiloStatus.Active && entry.ProxyPort != 0)
+            {
+                SiloAddress address = SiloAddress.New(
+                    entry.SiloAddress.Endpoint.Address,
+                    entry.ProxyPort,
+                    entry.SiloAddress.Generation);
+                gateways.Add(Utils.ToGatewayUri(address));
+            }
+        }
+
+        return gateways;
+    }
 }
