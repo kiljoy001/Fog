@@ -33,7 +33,15 @@ public static class VpsTrees
         "ready",
     ];
 
+    private static readonly string[] WritableTrees = ["home", "tmp", "var", "n"];
+
     public static async Task SetupAsync(Process process, string root)
+    {
+        await CreateAsync(process, root);
+        await BindAsync(process, root);
+    }
+
+    internal static async Task CreateAsync(Process process, string root)
     {
         await EnsureDirectory(process, root);
         foreach (string directory in Directories)
@@ -55,10 +63,36 @@ public static class VpsTrees
         byte[] proof = Encoding.UTF8.GetBytes(Proof);
         await WriteFile(process, Combine(root, "host/proof"), proof);
         await WriteFile(process, Combine(root, "proof"), proof);
+    }
+
+    internal static async Task BindAsync(Process process, string root)
+    {
+        foreach (string name in WritableTrees)
+        {
+            await EnsureDirectory(process, Combine(root, name));
+            await process.BindAsync(
+                Combine(root, "ram/" + name),
+                Combine(root, name),
+                MountFlags.Replace | MountFlags.Create);
+        }
+
         await process.BindAsync(
             Combine(root, "host"),
             Combine(root, "n/host"),
             MountFlags.Replace | MountFlags.Create);
+    }
+
+    internal static bool IsDirectory(Stat stat) => (stat.Mode & 0x80000000U) != 0;
+
+    internal static string Combine(string root, string path)
+    {
+        string name = path.Trim('/');
+        if (name.Length == 0)
+        {
+            return root;
+        }
+
+        return root == "/" ? "/" + name : root + "/" + name;
     }
 
     private static async Task EnsureDirectory(Process process, string path)
@@ -66,7 +100,7 @@ public static class VpsTrees
         try
         {
             Stat stat = await process.StatAsync(path);
-            if ((stat.Mode & 0x80000000U) != 0)
+            if (IsDirectory(stat))
             {
                 return;
             }
@@ -94,20 +128,12 @@ public static class VpsTrees
         {
             await process.WriteAsync(fd, content);
         }
+
+        // Stryker disable once Block : closing is cleanup; the process-local descriptor is not observable from the model
         finally
         {
+            // Stryker disable once Statement : closing is cleanup; the process-local descriptor is not observable from the model
             await process.CloseAsync(fd);
         }
-    }
-
-    private static string Combine(string root, string path)
-    {
-        string name = path.Trim('/');
-        if (name.Length == 0)
-        {
-            return root;
-        }
-
-        return root == "/" ? "/" + name : root + "/" + name;
     }
 }

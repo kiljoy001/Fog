@@ -2,6 +2,7 @@ using System.Text;
 using NinePSharp.Constants;
 using NinePSharp.Fog.Kernel;
 using NinePSharp.Fog.Server;
+using NinePSharp.Messages;
 using Xunit;
 
 namespace NinePSharp.Fog.Server.Tests;
@@ -49,6 +50,92 @@ public sealed class VpsTreesTests
         Process process = await BootWithTreesAsync();
         Assert.Equal(VpsTrees.Notice, await ReadTextAsync(process, $"{Root}/n/host/notice", 0, 128));
         Assert.Equal(VpsTrees.Proof, await ReadTextAsync(process, $"{Root}/n/host/proof", 0, 128));
+    }
+
+    [Fact]
+    public async Task EveryExpectedDirectoryExists()
+    {
+        Process process = await BootWithTreesAsync();
+        string[] expected =
+        [
+            "host", "host/clip", "host/downloads", "host/fetch", "host/fido",
+            "host/ipfs", "host/ipfs/out", "host/net", "host/uploads", "host/usb",
+            "host/app", "n", "n/host", "ram", "ram/home", "ram/tmp", "ram/var",
+            "ram/n", "ram/n/host", "ram/n/ttf", "ram/n/vp98", "ram/n/o9irc",
+            "ram/n/devices",
+        ];
+        foreach (string directory in expected)
+        {
+            Stat stat = await process.StatAsync($"{Root}/{directory}");
+            Assert.True(VpsTrees.IsDirectory(stat), directory);
+        }
+    }
+
+    [Fact]
+    public async Task InitialFilesHaveTheirDocumentedContents()
+    {
+        Process process = await BootWithTreesAsync();
+        Assert.Equal("online\n", await ReadTextAsync(process, $"{Root}/host/net/status", 0, 64));
+        Assert.Equal(VpsTrees.Notice, await ReadTextAsync(process, $"{Root}/host/notice", 0, 128));
+        Assert.Equal(VpsTrees.Proof, await ReadTextAsync(process, $"{Root}/proof", 0, 128));
+        Assert.Equal(VpsTrees.Proof, await ReadTextAsync(process, $"{Root}/host/proof", 0, 128));
+    }
+
+    [Fact]
+    public async Task SetupIsIdempotent()
+    {
+        Process process = await BootWithTreesAsync();
+        await VpsTrees.SetupAsync(process, Root);
+        Assert.Equal(VpsTrees.Notice, await ReadTextAsync(process, $"{Root}/n/host/notice", 0, 128));
+        Assert.Equal(VpsTrees.Proof, await ReadTextAsync(process, $"{Root}/proof", 0, 128));
+    }
+
+    [Fact]
+    public async Task HostBindReplacesTheRamHostDirectory()
+    {
+        Process process = await FogKernel.InMemory(new Dictionary<string, ProgramMain>(), "glenda").BootAsync();
+        await process.CreateAsync("/bin/base", NinePConstants.OREAD, 0x800001FFU);
+        await VpsTrees.CreateAsync(process, Root);
+        int fd = await process.CreateAsync(
+            $"{Root}/ram/n/host/hidden", NinePConstants.OWRITE, 0b110_100_100);
+        await process.PWriteAsync(fd, "ram\n"u8.ToArray(), 0);
+        await process.CloseAsync(fd);
+
+        await VpsTrees.BindAsync(process, Root);
+
+        await Assert.ThrowsAsync<SyscallException>(
+            () => process.StatAsync($"{Root}/n/host/hidden").AsTask());
+        Assert.Equal(VpsTrees.Notice, await ReadTextAsync(process, $"{Root}/n/host/notice", 0, 128));
+    }
+
+    [Fact]
+    public void CombineKeepsTheRootContract()
+    {
+        Assert.Equal("/a", VpsTrees.Combine("/", "a"));
+        Assert.Equal("/root/a", VpsTrees.Combine("/root", "a"));
+        Assert.Equal("/root/a", VpsTrees.Combine("/root", "/a/"));
+        Assert.Equal("/root", VpsTrees.Combine("/root", string.Empty));
+    }
+
+    [Fact]
+    public async Task IsDirectoryDistinguishesDirectoriesFromFiles()
+    {
+        Process process = await BootWithTreesAsync();
+        Assert.True(VpsTrees.IsDirectory(await process.StatAsync(Root)));
+        Assert.False(VpsTrees.IsDirectory(await process.StatAsync($"{Root}/proof")));
+    }
+
+    [Fact]
+    public async Task GuestCanCreateThroughTheHostMount()
+    {
+        Process process = await BootWithTreesAsync();
+        string path = $"{Root}/n/host/fromguest";
+        int fd = await process.CreateAsync(path, NinePConstants.OWRITE, 0b110_100_100);
+        await process.PWriteAsync(fd, "guest\n"u8.ToArray(), 0);
+        await process.CloseAsync(fd);
+
+        Assert.Equal("guest\n", await ReadTextAsync(process, path, 0, 64));
+        await process.RemoveAsync(path);
     }
 
     [Fact]
@@ -148,7 +235,9 @@ public sealed class VpsTreesTests
         {
             ReadOnlyMemory<byte> data = await process.PReadAsync(fd, count, offset);
             int expectedLength = Math.Min(count, Math.Max(0, current.Length - offset));
-            byte[] expected = current.AsSpan(offset, expectedLength).ToArray();
+            byte[] expected = offset < current.Length
+                ? current.AsSpan(offset, expectedLength).ToArray()
+                : [];
             Assert.Equal(expected, data.ToArray());
         }
         finally
