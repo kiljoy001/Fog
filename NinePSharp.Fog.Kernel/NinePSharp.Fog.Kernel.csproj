@@ -16,6 +16,10 @@
   </ItemGroup>
 
   <ItemGroup>
+    <ProjectReference Include="..\NinePSharp.Fog.Storage\NinePSharp.Fog.Storage.csproj" />
+  </ItemGroup>
+
+  <ItemGroup>
     <PackageReference Include="NinePSharp.Namespaces" Version="$(NinePSharpVersion)" />
     <PackageReference Include="Plan9.Utf" Version="0.1.0" />
   </ItemGroup>

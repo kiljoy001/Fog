@@ -2,22 +2,61 @@ using NinePSharp.Fog.Kernel;
 
 namespace NinePSharp.Fog.Wasm;
 
-// exec's loader for WASM: a file that begins with the WASM magic is a module, which the engine refuses
-// unless the version that follows is a core module's. The clock is the applications' time.
-public sealed class WasmLoader(TimeProvider clock)
+// exec's loader for WASM: the eight-byte preamble tells a core module from a component, and a file
+// that begins with the magic and is neither is refused as an invalid executable. The component form
+// is refused until the component layer lands in a later slice. The clock is the applications' time.
+public sealed class WasmLoader(TimeProvider clock, WasmLimits? limits = null, string? helperPath = null)
 {
     // The largest image exec reads.
     public const int ImageLimit = 64 << 20;
 
-    private static readonly byte[] Magic = [0x00, 0x61, 0x73, 0x6d];
+    private readonly WasmAdmission? admission = limits is { } allowed && allowed.ConcurrentProcesses > 0 ? new WasmAdmission(allowed.ConcurrentProcesses) : null;
 
     public async ValueTask<ProgramMain?> LoadAsync(Process process, string path, ReadOnlyMemory<byte> header)
     {
-        if (!header.Span.StartsWith(Magic))
+        WasmPreamble.Form form = WasmPreamble.Classify(header.Span);
+        if (form == WasmPreamble.Form.None)
         {
             return null;
         }
 
-        return Preview1Module.Load(await process.ReadImageAsync(path, ImageLimit), process, clock).RunAsync;
+        if (form == WasmPreamble.Form.CoreModule)
+        {
+            byte[] image = await process.ReadImageAsync(path, ImageLimit);
+            ProgramMain main = helperPath is not null
+                ? async (guest, argv) => guest.Exits(await WasmHelper.RunAsync(guest, image, argv, helperPath, limits))
+                : Preview1Module.Load(image, process, clock, limits).RunAsync;
+            return admission is null ? main : async (guest, argv) =>
+            {
+                using (await admission.EnterAsync())
+                {
+                    await main(guest, argv);
+                }
+            };
+        }
+
+        // A component preamble belongs to the component parser, which owns its own refusal text
+        // even before the layer can instantiate and run it.
+        if (form == WasmPreamble.Form.Component)
+        {
+            byte[] component = await process.ReadImageAsync(path, ImageLimit);
+            try
+            {
+                ComponentImage image = ComponentBinary.Read(component);
+                ComponentProfile.Validate(image);
+                if (helperPath is not null && image.CoreModules.Count > 0)
+                {
+                    return async (guest, argv) => guest.Exits(await WasmHelper.RunAsync(guest, image.CoreModules[0], argv, helperPath, limits));
+                }
+
+                return ComponentModule.Load(component).RunAsync;
+            }
+            catch (ComponentException)
+            {
+                throw new SyscallException(ComponentBinary.Invalid);
+            }
+        }
+
+        throw new SyscallException(Errors.BadExec);
     }
 }

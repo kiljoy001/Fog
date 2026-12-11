@@ -25,6 +25,10 @@ internal static class Guest
         {
             return exit.Code == 0 ? string.Empty : $"wasm-exit {exit.Code}";
         }
+        catch (WasmLimitException limit)
+        {
+            return limit.Status;
+        }
         catch (ExitException exit)
         {
             // A kernel call that ends the process, such as a write on a closed pipe, ends it as it

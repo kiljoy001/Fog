@@ -7,9 +7,11 @@ been removed. No guest execution runtime is required for namespace operations.
 The following Wasmtime notes are historical development evidence for a deferred
 workload-provider proposal, not evidence of an implemented or registered provider.
 
-Current primary target: [dotnet-webassembly with a Fog WASI bridge](specifications/fog-v1-profiles/Wasm.md).
-Run `bash scripts/check-wasm-compatibility.sh /path/to/pinned/dotnet-webassembly`
-for the selected source baseline. No production engine bundle is installed by that test.
+Current primary target: [dotnet-webassembly with a Fog WASI bridge](specifications/fog-v1-profiles/Wasm.md),
+with the slice order in [WASM-PLAN.md](specifications/fog-v1-profiles/WASM-PLAN.md). The
+engine is pinned by `WebAssembly` 2.1.0; run `dotnet test
+NinePSharp.Fog.Wasm.Tests/NinePSharp.Fog.Wasm.Tests.csproj -c Release` for the executable
+Preview 1 evidence. No production engine bundle is installed by that test.
 
 ## Wasmtime (superseded development evidence)
 

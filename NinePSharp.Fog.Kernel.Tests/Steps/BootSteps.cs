@@ -68,6 +68,33 @@ public sealed class BootSteps(KernelDriver driver)
         }
     }
 
+    [When(@"^the process creates the directory ""(.*)""$")]
+    public async Task WhenCreatesDirectory(string path)
+    {
+        try
+        {
+            int fd = await driver.Init.CreateAsync(path, NinePConstants.OREAD, (uint)NinePConstants.FileMode9P.DMDIR | 0b111_111_101);
+            await driver.Init.CloseAsync(fd);
+        }
+        catch (SyscallException error)
+        {
+            failure = error.Message;
+        }
+    }
+
+    [When(@"^the process binds ""(.*)"" onto ""(.*)""$")]
+    public async Task WhenBinds(string name, string old)
+    {
+        try
+        {
+            await driver.Init.BindAsync(name, old, MountFlags.Replace);
+        }
+        catch (SyscallException error)
+        {
+            failure = error.Message;
+        }
+    }
+
     [When(@"^the process renames ""(.*)"" to ""(.*)""$")]
     public async Task WhenRenames(string path, string name)
     {

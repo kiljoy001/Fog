@@ -36,8 +36,12 @@ case "$TARGET" in
     CORPUS="$ROOT/corpus/fog-wasm"
     INSTRUMENT=("NinePSharp.Fog.Wasm.dll" "WebAssembly.dll")
     ;;
+  fog-wasm-9p)
+    CORPUS="$ROOT/corpus/fog-wasm-9p"
+    INSTRUMENT=("NinePSharp.Fog.Wasm.dll" "NinePSharp.dll")
+    ;;
   *)
-    echo "usage: FUZZ_SECONDS=30 scripts/fuzz.sh [fog|fog-files|fog-dispatcher|fog-wasm]" >&2
+    echo "usage: FUZZ_SECONDS=30 scripts/fuzz.sh [fog|fog-files|fog-dispatcher|fog-wasm|fog-wasm-9p]" >&2
     exit 2
     ;;
 esac

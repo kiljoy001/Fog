@@ -1,3 +1,6 @@
+using System.Diagnostics.CodeAnalysis;
+using NinePSharp.Fog.Storage;
+
 namespace NinePSharp.Fog.Gefs;
 
 // main.c and fs.c's attach: a store's trees served by attach name, all through the store's one
@@ -29,16 +32,18 @@ public sealed class GefsServer : IDisposable
     public Exception? Failure => store.Failure;
 
     // A new store in a file of the given size, its root owned by owner.
+    [SuppressMessage("Reliability", "CA2000", Justification = "BlockDeviceAdapter owns the file device and GefsServer disposes the adapter")]
     public static GefsServer Create(string path, long blocks, int arenas, string owner, Func<string, string, bool> inGroup, TimeProvider clock)
     {
-        FileDevice file = FileDevice.Create(path, blocks);
+        var file = new BlockDeviceAdapter(FileBlockDevice.Create(path, blocks, Format.BlockSize));
         return new GefsServer(file, Store.Ream(file, arenas, owner, clock), inGroup, clock);
     }
 
     // A file that is not a store is let go of as the open fails.
+    [SuppressMessage("Reliability", "CA2000", Justification = "BlockDeviceAdapter owns the file device and GefsServer disposes the adapter")]
     public static GefsServer Open(string path, Func<string, string, bool> inGroup, TimeProvider clock)
     {
-        FileDevice file = FileDevice.Open(path);
+        var file = new BlockDeviceAdapter(FileBlockDevice.Open(path, Format.BlockSize));
         try
         {
             return new GefsServer(file, Store.Open(file), inGroup, clock);

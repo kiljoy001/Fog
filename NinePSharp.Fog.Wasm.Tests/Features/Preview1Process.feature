@@ -157,6 +157,13 @@ Feature: A WASI Preview 1 core module runs as a Fog process
       | path-longest-invalid  | report <pid>: wasm-exit 25 | a mebibyte of 0xff, copied and not UTF-8, ILSEQ |
       | path-too-long-invalid | report <pid>: wasm-exit 37 | a mebibyte and a byte of 0xff, never copied     |
 
+  @WASI_NS_008
+  Scenario: A host call after memory grows reads the current base
+    Given "/bin/report" holds the application "grow-between-calls"
+    And "/tmp/f" holds "hello"
+    When a child with "/tmp/f" open for reading as descriptor 3 and a pipe as descriptor 1 execs "/bin/report"
+    Then the pipe holds "hello"
+
   @WASI_NS_017
   Scenario: A host call reaches guest memory above 2 GiB
     Given "/bin/report" holds the application "high-memory"
@@ -202,6 +209,16 @@ Feature: A WASI Preview 1 core module runs as a Fog process
     When a child with a pipe as descriptor 1 execs "/bin/report"
     Then the pipe holds "timezone=GMT 0 GMT 0\n0\n\n\nregion=north\n"
 
+  @WASI_NS_014
+  Scenario: A trap leaves what it wrote and the kernel cleans up its ORCLOSE descriptor
+    Given "/bin/report" holds the application "trap-after-write"
+    And "/tmp/out" holds ""
+    And "/tmp/scratch" holds ""
+    When a child with "/tmp/out" open as descriptor 1 and "/tmp/scratch" open ORCLOSE as descriptor 3 execs "/bin/report"
+    Then the parent's wait message for it starts with "report <pid>: wasm-trap: unreachable"
+    And the output file "/tmp/out" holds "partial"
+    And the file "/tmp/scratch" is gone
+
   @WASI_NS_022
   Scenario: fd_write on a descriptor that is not open is BADF
     Given "/bin/report" holds the application "write-fd-9"
@@ -213,6 +230,14 @@ Feature: A WASI Preview 1 core module runs as a Fog process
     Given "/bin/report" holds the application "write-closed"
     When a child with "/tmp/f" open for reading as descriptor 1 execs "/bin/report"
     Then the parent's wait message for it is "report <pid>: wasm-exit 29"
+
+  @WASI_NS_011
+  Scenario: A blocked read holds only the application's thread
+    Given "/bin/report" holds the application "blocked-read"
+    When a child blocked reading an empty pipe runs "/bin/report" and the parent works before it writes
+    Then the parent's wait message for it is empty
+    And the output file "/tmp/ran" holds "yes"
+    And the pipe holds "x"
 
   @WASI_NS_011
   Scenario: A kernel call that ends the process ends the application as it would any process
