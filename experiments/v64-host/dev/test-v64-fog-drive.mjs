@@ -143,6 +143,34 @@ try {
   await waitText('ram/n/local/m1.evidence', 'first\nsecond\n', 'import drive');
   console.log('DRIVE EXPORT/IMPORT PASS');
 
+  const fresh = await browser.newContext();
+  const freshPage = await fresh.newPage({ viewport: { width: 1100, height: 900 } });
+  try {
+    await freshPage.goto(`${server.url}vps.html`, { waitUntil: 'domcontentloaded', timeout: 60000 });
+    await freshPage.waitForFunction(() => window.fogVps?.ready === true, null, { timeout: 120000 });
+    await freshPage.evaluate((json) => window.halathaDrive.import(json), archive);
+    await freshPage.reload({ waitUntil: 'domcontentloaded', timeout: 60000 });
+    await freshPage.waitForFunction(() => window.fogVps?.ready === true, null, { timeout: 120000 });
+    let evidence = null;
+    for (let attempt = 0; attempt < 80; attempt++) {
+      const value = await freshPage.evaluate((path) => window.fogHost.stat(path), 'ram/n/local/m1.evidence');
+      if (value.missing !== true) {
+        evidence = await freshPage.evaluate((path) => window.fogHost.read(path), 'ram/n/local/m1.evidence');
+        break;
+      }
+
+      await freshPage.waitForTimeout(500);
+    }
+
+    if (evidence !== 'first\nsecond\n') {
+      throw new Error(`fresh profile import did not restore the drive: ${JSON.stringify(evidence)}`);
+    }
+
+    console.log('DRIVE FRESH PROFILE PASS');
+  } finally {
+    await fresh.close();
+  }
+
   const stats = await page.evaluate(() => window.fogHost.stats());
   if (stats.pending !== 0) throw new Error(`pending requests: ${JSON.stringify(stats)}`);
   if (errors.length) throw new Error(errors.join('\n'));
