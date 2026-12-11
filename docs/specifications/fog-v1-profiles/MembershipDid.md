@@ -321,3 +321,45 @@ with this mapping when the membership slice lands.
 The exact JSON field names for the `verifiableCredential` array and the credential/proof, the
 canonical bytes the proof signs, and the exact `did-extensions.json` schema are still to be
 fixed by the secstorechain DID-extension work. Everything else above is decided.
+
+## Implementation plan: first slice
+
+Status: after `274d3ac`; the configurable DID extension is merged in secstorechain
+(`hybrid-pq-did`, merge `2a34590`). This plan covers the first slice only: the
+eight-method adapter against an in-memory 9P control-host fake and a fake admission
+list. No chain, no Orleans silo, no real host.
+
+| Piece | Project |
+| --- | --- |
+| `IMembershipTable` and `IGatewayListProvider` adapter, the admission interface, the address-to-DID index | `NinePSharp.Fog.Membership` (new) |
+| `fogmemberop-v1`/`fogmemberreply-v1`/`fogmember-v1`/`fogmembervotes-v1` record codecs and bounds | `NinePSharp.Fog` (reuse) |
+| 9P transaction submission and snapshot reads | `NinePSharp.Fog.Server` (`FogTransactionClient`) and `NinePSharp.Client` (reuse) |
+| Production `fogmember-v1` control-host service | `NinePSharp.Fog.Server` (later, not this slice) |
+| Shared-root grains and the silo host | `NinePSharp.Fog.Namespaces` and the proposed `NinePSharp.Fog.Silo` (later) |
+| Fuzz target | `NinePSharp.Fog.Fuzzer` (reuse) |
+| Unit/property/BDD tests, the in-memory control host, the fake admission list | `NinePSharp.Fog.Membership.Tests` (new) |
+
+**First slice.** `FogMembershipTable` maps the eight methods to the existing
+`fogmember-v1` transaction tree; `FogGatewayListProvider` maps Active admitted rows
+to `gwy.tcp://...`. An injected `IAdmissionList` gates `InsertRow` and filters reads;
+the fake admission is an in-memory set. The test control host is an in-process
+`FogTransactionFileTree` with an in-memory `fogmember-v1` service, served by
+`FogUserListener` on `127.0.0.1:0` (real 9P, no real host); the adapter uses the
+existing `FogTransactionClient`. `TableVersion`/etag/CAS are the table's;
+`DeleteMembershipTableEntries` clears rows only; `UpdateIAmAlive` does not change
+the version. The later slices are the production control-host service, the
+did9pfs/chain admission reader and `fog-owner-agent`, the silo host, and AAN /
+`/transport/orleans`; none are in this slice.
+
+**Tests (red first, then green, Stryker on the new files).**
+
+- Unit/BDD: the eight methods; the admission gate (unadmitted read and insert
+  refused); admitted-but-no-row absence; address-to-DID; CAS conflicts; table
+  version and etag; status/enum/time/zone/name round-trip; suspect votes; cleanup
+  cutoff; table-only delete-all; gateway filtering.
+- FsCheck: version monotonic and never reused; CAS; row and vote round-trip;
+  admission invariant; gateway only Active and admitted.
+- Fuzz: the `fogmemberop-v1`/`fogmemberreply-v1`/`fogmember-v1`/`fogmembervotes-v1`
+  parser, bounds, enums and times.
+- Stryker: `stryker-config-fog-membership.json` scoped to the new adapter and record
+  files; zero surviving mutants in the admission, CAS and gateway paths.
