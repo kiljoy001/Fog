@@ -34,7 +34,10 @@ public static class FogHostService
     ];
 
     private static readonly ConcurrentDictionary<long, Pending> Active = new();
+    private static readonly SemaphoreSlim DriveGate = new(1, 1);
+    private static readonly DriveFidTracker DriveFids = new();
     private static HttpClient? http;
+    private static IDriveStore? driveStore;
     private static Task? initializing;
     private static Process? process;
     private static FogKernelDispatcher? dispatcher;
@@ -48,7 +51,11 @@ public static class FogHostService
     private static long maxPendingTicks;
     private static long started;
 
-    public static void Configure(HttpClient client) => http = client;
+    public static void Configure(HttpClient client, IJSRuntime? runtime = null)
+    {
+        http = client;
+        driveStore = runtime is null ? null : new OpfsDriveStore(runtime);
+    }
 
     [JSInvokable]
     public static Task Init() => initializing ??= InitAsync();
@@ -69,19 +76,38 @@ public static class FogHostService
 
         var id = Interlocked.Increment(ref next);
         var begin = Stopwatch.GetTimestamp();
-        Active[id] = new Pending(begin, request[4], BinaryPrimitives.ReadUInt16LittleEndian(request.AsSpan(5, 2)));
+        ushort tag = BinaryPrimitives.ReadUInt16LittleEndian(request.AsSpan(5, 2));
+        Active[id] = new Pending(begin, request[4], tag);
         Interlocked.Increment(ref requests);
         if (request[4] == (byte)MessageTypes.Tread)
         {
             Interlocked.Increment(ref reads);
         }
 
+        bool persist = DriveFids.Track(request);
         try
         {
             object reply = await server.DispatchAsync("page", parsed.ResultValue, NinePDialect.NineP2000, null);
             if (reply is not ISerializable message)
             {
                 throw new InvalidOperationException("Fog returned a non-serializable reply");
+            }
+
+            if (persist && driveStore is not null)
+            {
+                try
+                {
+                    await PersistDriveAsync();
+                }
+                catch (Exception error)
+                {
+                    var failed = LocalDrive.PersistFailure(tag, error);
+                    var failedFrame = new byte[failed.Size];
+                    failed.WriteTo(failedFrame);
+                    Interlocked.Increment(ref replies);
+                    Interlocked.Add(ref bytes, failedFrame.Length);
+                    return Convert.ToBase64String(failedFrame);
+                }
             }
 
             var frame = new byte[message.Size];
@@ -96,6 +122,24 @@ public static class FogHostService
             UpdateMax(ref maxRequestTicks, elapsed);
             UpdateMax(ref maxPendingTicks, elapsed);
             Active.TryRemove(id, out _);
+        }
+    }
+
+    private static async Task PersistDriveAsync()
+    {
+        if (driveStore is null || process is null)
+        {
+            return;
+        }
+
+        await DriveGate.WaitAsync();
+        try
+        {
+            await LocalDrive.PersistAsync(process, rootPath, driveStore);
+        }
+        finally
+        {
+            DriveGate.Release();
         }
     }
 
@@ -213,6 +257,12 @@ public static class FogHostService
         await EnsureDirectory(process, "/bin/base");
         rootPath = "/bin/base/vps";
         await VpsTrees.SetupAsync(process, rootPath);
+        DriveFids.Reset();
+        if (driveStore is not null)
+        {
+            await LocalDrive.RestoreAsync(process, rootPath, await driveStore.ListAsync());
+        }
+
         UseProcess();
     }
 

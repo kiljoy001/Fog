@@ -5,7 +5,8 @@
       "NinePSharp.Fog.Server.Tests.csproj"
     ],
     "mutate": [
-      "LocalDrive.cs"
+      "LocalDrive.cs",
+      "DriveFidTracker.cs"
     ],
     "mutation-level": "Standard",
     "additional-timeout": 300000,
@@ -16,6 +17,6 @@
     },
     "concurrency": 4,
     "coverage-analysis": "all",
-    "test-case-filter": "FullyQualifiedName~LocalDriveTests"
+    "test-case-filter": "FullyQualifiedName~LocalDriveTests|FullyQualifiedName~DriveFidTrackerTests"
   }
 }

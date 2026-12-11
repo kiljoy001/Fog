@@ -2,6 +2,7 @@ using System.Text;
 using NinePSharp.Constants;
 using NinePSharp.Fog.Kernel;
 using NinePSharp.Fog.Server;
+using NinePSharp.Messages;
 using Xunit;
 
 namespace NinePSharp.Fog.Server.Tests;
@@ -146,6 +147,7 @@ public sealed class LocalDriveTests
     {
         Process process = await BootWithDriveAsync();
         await WriteAsync(process, Drive + "/one", "one");
+        await process.CreateAsync(Drive + "/dir", NinePConstants.OREAD, 0x800001FFU);
         await WriteAsync(process, Drive + "/dir/two", "two");
         IReadOnlyList<DriveEntry> entries = await LocalDrive.SnapshotAsync(process, Root);
         Assert.Equal(2, entries.Count);
@@ -166,7 +168,7 @@ public sealed class LocalDriveTests
         Process process = await BootWithDriveAsync();
         await WriteAsync(process, Drive + "/export", "payload");
         string json = await LocalDrive.ExportAsync(process, Root);
-        Assert.Contains("payload", json, StringComparison.Ordinal);
+        Assert.Contains(Convert.ToBase64String("payload"u8.ToArray()), json, StringComparison.Ordinal);
 
         Process reloaded = await BootWithDriveAsync();
         await LocalDrive.ImportAsync(reloaded, Root, json);
@@ -179,6 +181,134 @@ public sealed class LocalDriveTests
         Process process = await BootWithDriveAsync();
         await Assert.ThrowsAsync<ArgumentException>(() => LocalDrive.RestoreAsync(
             process, Root, [new DriveEntry("../escape", "x"u8.ToArray())]));
+    }
+
+    [Fact]
+    public async Task SnapshotReturnsNestedPaths()
+    {
+        Process process = await BootWithDriveAsync();
+        await process.CreateAsync(Drive + "/dir", NinePConstants.OREAD, 0x800001FFU);
+        await WriteAsync(process, Drive + "/dir/two", "two");
+        IReadOnlyList<DriveEntry> entries = await LocalDrive.SnapshotAsync(process, Root);
+        Assert.Contains(entries, entry => entry.Path == "dir/two" && Encoding.UTF8.GetString(entry.Data) == "two");
+    }
+
+    [Fact]
+    public async Task RestoreClearsStaleFiles()
+    {
+        Process process = await BootWithDriveAsync();
+        await WriteAsync(process, Drive + "/stale", "old");
+        await LocalDrive.RestoreAsync(process, Root, [new DriveEntry("fresh", "new"u8.ToArray())]);
+        await Assert.ThrowsAsync<SyscallException>(() => process.StatAsync(Drive + "/stale").AsTask());
+        Assert.Equal("new", await ReadTextAsync(process, Drive + "/fresh", 0, 16));
+    }
+
+    [Fact]
+    public async Task RestoreCreatesTheDriveRoot()
+    {
+        Process process = await BootWithDriveAsync();
+        await process.RemoveAsync(Drive);
+        await LocalDrive.RestoreAsync(process, Root, [new DriveEntry("one", "1"u8.ToArray())]);
+        Assert.Equal("1", await ReadTextAsync(process, Drive + "/one", 0, 16));
+    }
+
+    [Fact]
+    public async Task RestoreRefusesAFileAtTheDriveRoot()
+    {
+        Process process = await BootWithDriveAsync();
+        await process.RemoveAsync(Drive);
+        int fd = await process.CreateAsync(Drive, NinePConstants.OWRITE, 0b110_100_100);
+        await process.CloseAsync(fd);
+        ArgumentException error = await Assert.ThrowsAsync<ArgumentException>(() => LocalDrive.RestoreAsync(
+            process, Root, [new DriveEntry("one", "1"u8.ToArray())]));
+        Assert.Contains("drive path is a file", error.Message, StringComparison.Ordinal);
+    }
+
+    [Fact]
+    public async Task RestoreTruncatesAnExistingFile()
+    {
+        Process process = await BootWithDriveAsync();
+        await WriteAsync(process, Drive + "/file", "longer");
+        await LocalDrive.RestoreAsync(process, Root, [new DriveEntry("file", "x"u8.ToArray())]);
+        Assert.Equal("x", await ReadTextAsync(process, Drive + "/file", 0, 16));
+    }
+
+    [Theory]
+    [InlineData("/absolute")]
+    [InlineData("a//b")]
+    [InlineData(".")]
+    [InlineData("a/./b")]
+    [InlineData("..")]
+    [InlineData("a/../b")]
+    public async Task RestoreRejectsPathsOutsideTheDrive(string path)
+    {
+        Process process = await BootWithDriveAsync();
+        ArgumentException error = await Assert.ThrowsAsync<ArgumentException>(() => LocalDrive.RestoreAsync(
+            process, Root, [new DriveEntry(path, "x"u8.ToArray())]));
+        Assert.Contains("drive path escapes the drive", error.Message, StringComparison.Ordinal);
+    }
+
+    [Fact]
+    public async Task ImportRejectsANullArchive()
+    {
+        Process process = await BootWithDriveAsync();
+        ArgumentException error = await Assert.ThrowsAsync<ArgumentException>(
+            () => LocalDrive.ImportAsync(process, Root, "null"));
+        Assert.Contains("drive archive has no entries", error.Message, StringComparison.Ordinal);
+    }
+
+    [Fact]
+    public async Task RestoreClearsNestedStaleDirectories()
+    {
+        Process process = await BootWithDriveAsync();
+        await process.CreateAsync(Drive + "/dir", NinePConstants.OREAD, 0x800001FFU);
+        await WriteAsync(process, Drive + "/dir/old", "old");
+        await LocalDrive.RestoreAsync(process, Root, [new DriveEntry("fresh", "new"u8.ToArray())]);
+        await Assert.ThrowsAsync<SyscallException>(() => process.StatAsync(Drive + "/dir").AsTask());
+    }
+
+    [Fact]
+    public async Task RestoreRejectsAnEmptyPath()
+    {
+        Process process = await BootWithDriveAsync();
+        ArgumentException error = await Assert.ThrowsAsync<ArgumentException>(() => LocalDrive.RestoreAsync(
+            process, Root, [new DriveEntry(string.Empty, "x"u8.ToArray())]));
+        Assert.Contains("drive path is empty", error.Message, StringComparison.Ordinal);
+    }
+
+    [Fact]
+    public async Task WriteAllTruncatesAnExistingFile()
+    {
+        Process process = await BootWithDriveAsync();
+        await WriteAsync(process, Drive + "/file", "longer");
+        await LocalDrive.WriteAllAsync(process, Drive + "/file", "x"u8.ToArray(), default);
+        Assert.Equal("x", await ReadTextAsync(process, Drive + "/file", 0, 16));
+    }
+
+    [Fact]
+    public void CombineBuildsRelativeAndRootedPaths()
+    {
+        Assert.Equal("a", LocalDrive.Combine(string.Empty, "a"));
+        Assert.Equal("a", LocalDrive.Combine(string.Empty, "/a/"));
+        Assert.Equal("/root/a", LocalDrive.Combine("/root", "a"));
+        Assert.Equal("/root/a", LocalDrive.Combine("/root", "/a/"));
+    }
+
+    [Fact]
+    public async Task PersistPropagatesAStoreFailure()
+    {
+        Process process = await BootWithDriveAsync();
+        await WriteAsync(process, Drive + "/one", "one");
+        await Assert.ThrowsAsync<IOException>(
+            () => LocalDrive.PersistAsync(process, Root, new ThrowingDriveStore()));
+    }
+
+    [Fact]
+    public void PersistFailureIsAnRerrorTheGuestCanRead()
+    {
+        Rerror error = LocalDrive.PersistFailure(42, new IOException("opfs down"));
+        Assert.Equal((ushort)42, error.Tag);
+        Assert.Contains("drive persist failed: opfs down", error.Ename, StringComparison.Ordinal);
     }
 
     private static async Task<Process> BootWithDriveAsync()
@@ -245,5 +375,14 @@ public sealed class LocalDriveTests
             entries = value.Select(entry => new DriveEntry(entry.Path, entry.Data.ToArray())).ToArray();
             return Task.CompletedTask;
         }
+    }
+
+    private sealed class ThrowingDriveStore : IDriveStore
+    {
+        public Task<IReadOnlyList<DriveEntry>> ListAsync(CancellationToken cancellationToken = default)
+            => Task.FromResult<IReadOnlyList<DriveEntry>>([]);
+
+        public Task ReplaceAsync(IReadOnlyList<DriveEntry> entries, CancellationToken cancellationToken = default)
+            => throw new IOException("opfs down");
     }
 }

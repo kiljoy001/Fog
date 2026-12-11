@@ -46,10 +46,10 @@ echo first > /n/local/m1
 echo second >> /n/local/m1
 cat /n/local/m1 > /n/local/m1.evidence
 dd -if /n/local/m1 -of /n/local/range -bs 1 -skip 6 -count 6
-dd -if /n/local/m1 -of /n/local/write -bs 1 -skip 0 -count 6
-dd -if /n/local/write -of /n/local/m1 -bs 1 -seek 0 -count 2
+echo XX > /n/local/mark
+dd -if /n/local/mark -of /n/local/m1 -bs 1 -seek 0 -count 2 -trunc 0
 cat /n/local/m1 > /n/local/m1.offset
-rm /n/local/m1 /n/local/range /n/local/write
+rm /n/local/m1
 echo done > /n/local/drive.done
 """ + "\n";
 
@@ -58,7 +58,7 @@ echo done > /n/local/drive.done
         "host", "host/clip", "host/downloads", "host/fetch", "host/fido",
         "host/ipfs", "host/ipfs/out", "host/net", "host/uploads", "host/usb",
         "host/app", "n", "n/host", "ram", "ram/home", "ram/tmp", "ram/var",
-        "ram/n", "ram/n/host", "ram/n/ttf", "ram/n/vp98", "ram/n/o9irc",
+        "ram/n", "ram/n/host", "ram/n/local", "ram/n/ttf", "ram/n/vp98", "ram/n/o9irc",
         "ram/n/devices",
     ];
 
@@ -67,7 +67,7 @@ echo done > /n/local/drive.done
         "host/clock", "host/time", "host/net/status", "host/notice", "host/usb/devices",
         "host/clip/text", "host/clip/inbox.new", "host/downloads/ctl",
         "host/uploads/ctl", "host/fetch/ctl", "host/ready", "n/host/ready",
-        "ready", "host/ram-tree-test.rc", "host/drive-test.rc",
+        "ready", "host/ram-tree-test.rc", "host/drive",
     ];
 
     private static readonly string[] WritableTrees = ["home", "tmp", "var", "n"];
@@ -93,7 +93,7 @@ echo done > /n/local/drive.done
                 "host/net/status" => "online\n"u8.ToArray(),
                 "host/notice" => Encoding.UTF8.GetBytes(Notice),
                 "host/ram-tree-test.rc" => Encoding.UTF8.GetBytes(RamTreeTestScript),
-                "host/drive-test.rc" => Encoding.UTF8.GetBytes(DriveTestScript),
+                "host/drive" => Encoding.UTF8.GetBytes(DriveTestScript),
                 _ => [],
             };
             await WriteFile(process, Combine(root, file), content);

@@ -61,7 +61,7 @@ public sealed class VpsTreesTests
             "host", "host/clip", "host/downloads", "host/fetch", "host/fido",
             "host/ipfs", "host/ipfs/out", "host/net", "host/uploads", "host/usb",
             "host/app", "n", "n/host", "ram", "ram/home", "ram/tmp", "ram/var",
-            "ram/n", "ram/n/host", "ram/n/ttf", "ram/n/vp98", "ram/n/o9irc",
+            "ram/n", "ram/n/host", "ram/n/local", "ram/n/ttf", "ram/n/vp98", "ram/n/o9irc",
             "ram/n/devices",
         ];
         foreach (string directory in expected)
@@ -96,6 +96,22 @@ public sealed class VpsTreesTests
             Assert.Contains($"cat /{tree}/m1 > /{tree}/m1.evidence", text, StringComparison.Ordinal);
             Assert.Contains($"rm /{tree}/m1", text, StringComparison.Ordinal);
         }
+    }
+
+    [Fact]
+    public async Task DriveTestFixtureIsStaged()
+    {
+        Process process = await BootWithTreesAsync();
+        string text = await ReadTextAsync(process, $"{Root}/host/drive", 0, 4096);
+        Assert.Equal(VpsTrees.DriveTestScript, text);
+        Assert.EndsWith("\n", VpsTrees.DriveTestScript, StringComparison.Ordinal);
+        Assert.EndsWith("\n", text, StringComparison.Ordinal);
+        Assert.Contains("echo first > /n/local/m1", text, StringComparison.Ordinal);
+        Assert.Contains("echo second >> /n/local/m1", text, StringComparison.Ordinal);
+        Assert.Contains("cat /n/local/m1 > /n/local/m1.evidence", text, StringComparison.Ordinal);
+        Assert.Contains("dd -if /n/local/m1 -of /n/local/range", text, StringComparison.Ordinal);
+        Assert.Contains("dd -if /n/local/mark -of /n/local/m1", text, StringComparison.Ordinal);
+        Assert.Contains("rm /n/local/m1", text, StringComparison.Ordinal);
     }
 
     [Fact]

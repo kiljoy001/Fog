@@ -32,6 +32,67 @@ function fromBase64(value) {
   return bytes;
 }
 
+// The page drive is a private OPFS folder outside the tree served over 9P.
+// The guest sees it only at /n/local; the keyfile stays in another folder.
+const DRIVE_FOLDER = 'halatha-drive';
+
+async function driveDirectory() {
+  if (navigator.storage?.persist) {
+    try { await navigator.storage.persist(); } catch (_) { /* best effort */ }
+  }
+  const root = await navigator.storage.getDirectory();
+  return root.getDirectoryHandle(DRIVE_FOLDER, { create: true });
+}
+
+async function driveList() {
+  const directory = await driveDirectory();
+  const files = [];
+  const walk = async (handle, prefix) => {
+    for await (const [name, child] of handle.entries()) {
+      const path = prefix ? `${prefix}/${name}` : name;
+      if (child.kind === 'file') {
+        const file = await child.getFile();
+        files.push({ path, data: toBase64(new Uint8Array(await file.arrayBuffer())) });
+      } else {
+        await walk(child, path);
+      }
+    }
+  };
+  await walk(directory, '');
+  return files;
+}
+
+async function driveReplace(json) {
+  const rows = JSON.parse(json);
+  for (const row of rows) {
+    if (!row.path || row.path.startsWith('/') ||
+        row.path.split('/').some((part) => !part || part === '.' || part === '..')) {
+      throw new Error(`invalid drive path: ${row.path}`);
+    }
+  }
+
+  const root = await navigator.storage.getDirectory();
+  await root.removeEntry(DRIVE_FOLDER, { recursive: true }).catch(() => {});
+  const directory = await root.getDirectoryHandle(DRIVE_FOLDER, { create: true });
+  for (const row of rows) {
+    const parts = row.path.split('/');
+    let current = directory;
+    for (const part of parts.slice(0, -1)) {
+      current = await current.getDirectoryHandle(part, { create: true });
+    }
+    const file = await current.getFileHandle(parts[parts.length - 1], { create: true });
+    const writable = await file.createWritable();
+    await writable.write(fromBase64(row.data));
+    await writable.close();
+  }
+  return true;
+}
+
+window.halathaDrive = {
+  async list() { return JSON.stringify(await driveList()); },
+  replace: driveReplace,
+};
+
 const fog = {
   ready: false,
   bootMs: null,

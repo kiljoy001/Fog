@@ -71,7 +71,8 @@ async function waitText(path, expected, label) {
     await page.waitForTimeout(250);
   }
 
-  throw new Error(`${label}: ${path} did not become ${JSON.stringify(expected)}\n${await serialTail()}`);
+  const actual = await read(path).catch(() => null);
+  throw new Error(`${label}: ${path} did not become ${JSON.stringify(expected)} (got ${JSON.stringify(actual)})\n${await serialTail()}`);
 }
 
 async function waitMissing(path, label) {
@@ -88,7 +89,7 @@ try {
   await boot();
   await focusShell();
 
-  const fixture = await read('n/host/drive-test.rc');
+  const fixture = await read('n/host/drive');
   if (!fixture.includes('echo first > /n/local/m1')) {
     throw new Error('drive test fixture is missing from /n/host');
   }
@@ -96,8 +97,8 @@ try {
   let started = false;
   for (let attempt = 0; attempt < 8 && !started; attempt++) {
     await page.evaluate(() => window.emulator.keyboard_send_scancodes([0x01, 0x81]));
-    await page.waitForTimeout(300);
-    await page.evaluate(() => window.fogVps.key(' rc /n/host/drive-test.rc\n'));
+    await page.waitForTimeout(800);
+    await page.evaluate(() => window.fogVps.key(' '.repeat(20) + 'rc /n/host/drive\n'));
     for (let poll = 0; poll < 40; poll++) {
       if ((await stat('ram/n/local/drive.done')).missing !== true) {
         started = true;
@@ -113,7 +114,7 @@ try {
     }
   }
 
-  if (!started) throw new Error(`guest did not run /n/host/drive-test.rc\n${await serialTail()}`);
+  if (!started) throw new Error(`guest did not run /n/host/drive\n${await serialTail()}`);
 
   await waitText('ram/n/local/m1.evidence', 'first\nsecond\n', 'append/read');
   await waitText('ram/n/local/range', 'second', 'range read');
