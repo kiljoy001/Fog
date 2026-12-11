@@ -41,6 +41,9 @@ public static class FogProcessStateCodec
         writer.Write(state.StateVersion);
         WriteList(writer, state.Argv);
         WriteList(writer, state.Notes);
+        WriteString(writer, state.RootProvider);
+        WriteString(writer, state.RootDevice);
+        writer.Write(state.RootPath);
 
         // Stryker disable once Statement : MemoryStream's Flush is a no-op
         writer.Flush();
@@ -97,6 +100,9 @@ public static class FogProcessStateCodec
                 StateVersion = reader.ReadInt32(),
                 Argv = ReadList(reader),
                 Notes = ReadList(reader),
+                RootProvider = ReadRequiredString(reader),
+                RootDevice = ReadRequiredString(reader),
+                RootPath = reader.ReadUInt64(),
             };
             if (state.StateVersion != StateVersion)
             {

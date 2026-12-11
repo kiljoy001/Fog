@@ -7,7 +7,19 @@ namespace NinePSharp.Fog.Dis;
 // context until its last Prog ends; the end is the process's status as Inferno's sh reads it.
 internal static class DisProgram
 {
-    public static async Task RunAsync(Process process, DisModule module, IReadOnlyList<string> argv)
+    /// <summary>Runs the module until its last Prog ends.</summary>
+    public static Task RunAsync(Process process, DisModule module, IReadOnlyList<string> argv)
+        => RunAsync(process, module, argv, CancellationToken.None);
+
+    /// <summary>
+    /// Runs the module until its last Prog ends or the token is cancelled; cancellation kills the
+    /// VM, including a Prog parked in a kernel call.
+    /// </summary>
+    public static async Task RunAsync(
+        Process process,
+        DisModule module,
+        IReadOnlyList<string> argv,
+        CancellationToken cancellationToken)
     {
         var vm = new DisVm(module.WordSize) { EndWithLastProg = true };
         vm.RegisterNativeModule(DisSys.Create(process));
@@ -16,6 +28,12 @@ internal static class DisProgram
         vm.RegisterNativeModule(CryptNative.Create());
         vm.RegisterNativeModule(KeyringNative.Create());
 
+        if (cancellationToken.IsCancellationRequested)
+        {
+            process.Exits("kill");
+        }
+
+        using CancellationTokenRegistration registration = cancellationToken.Register(() => vm.Kill("kill"));
         string status;
         try
         {
@@ -25,6 +43,15 @@ internal static class DisProgram
         {
             // A fault the VM does not raise as a Dis exception ends the process with its text.
             status = error.Message;
+        }
+        catch (OperationCanceledException) when (cancellationToken.IsCancellationRequested)
+        {
+            status = "kill";
+        }
+
+        if (cancellationToken.IsCancellationRequested)
+        {
+            status = "kill";
         }
 
         process.Exits(status);

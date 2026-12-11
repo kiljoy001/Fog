@@ -43,4 +43,16 @@ public sealed class FogProcessSpawnModel
     /// <summary>Gets or sets the machine-bound resource key, or null.</summary>
     [Id(8)]
     public string? Affinity { get; set; }
+
+    /// <summary>Gets or sets the namespace root provider.</summary>
+    [Id(9)]
+    public string RootProvider { get; set; } = string.Empty;
+
+    /// <summary>Gets or sets the namespace root device.</summary>
+    [Id(10)]
+    public string RootDevice { get; set; } = string.Empty;
+
+    /// <summary>Gets or sets the namespace root path.</summary>
+    [Id(11)]
+    public ulong RootPath { get; set; }
 }

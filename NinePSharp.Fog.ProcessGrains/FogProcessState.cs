@@ -77,4 +77,16 @@ public sealed class FogProcessState
     /// <summary>Gets or sets the notes waiting for a handler.</summary>
     [Id(17)]
     public List<string> Notes { get; set; } = [];
+
+    /// <summary>Gets or sets the namespace root provider.</summary>
+    [Id(18)]
+    public string RootProvider { get; set; } = string.Empty;
+
+    /// <summary>Gets or sets the namespace root device.</summary>
+    [Id(19)]
+    public string RootDevice { get; set; } = string.Empty;
+
+    /// <summary>Gets or sets the namespace root path.</summary>
+    [Id(20)]
+    public ulong RootPath { get; set; }
 }

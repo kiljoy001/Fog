@@ -2,26 +2,14 @@ using NinePSharp.Namespaces;
 
 namespace NinePSharp.Fog.Kernel;
 
-internal sealed class ProcessDevices(Process caller, IResourceDataOperations files, PipeDevice pipes, RootDevice slash, MountDevice mounts, StreamDevice streams, ProcDevice procs, IpDevice ip, SrvDevice srv, CapDevice cap)
+internal sealed class ProcessDevices(Process caller, IResourceDataOperations files, PipeDevice pipes, RootDevice slash, MountDevice mounts, StreamDevice streams, ProcDevice procs, IpDevice ip, SrvDevice srv, CapDevice cap, IPipeHost? pipeHost)
     : IResourceDataOperations, IResourceOpenStatOperations, IResourceWStatOperations
 {
     // Each kernel device by its provider, found the first time one is asked for, when the process's
     // own devices are made. Calls racing to make it each may, and one's is kept: no lock is held
     // while it is made, as one a task waits on there would stall every task waiting behind it.
     private readonly Lazy<Dictionary<string, IResourceDataOperations>> byProvider = new(
-        () => new()
-        {
-            [PipeDevice.Provider] = pipes,
-            [RootDevice.Provider] = slash,
-            [MountDevice.Provider] = mounts,
-            [StreamDevice.Provider] = streams,
-            [ProcDevice.Provider] = procs,
-            [IpDevice.Provider] = ip,
-            [SrvDevice.Provider] = srv,
-            [CapDevice.Provider] = cap,
-            [DupDevice.Provider] = caller.Dup,
-            [ConsDevice.Provider] = caller.Cons,
-        },
+        () => Build(caller, pipes, slash, mounts, streams, procs, ip, srv, cap, pipeHost),
         LazyThreadSafetyMode.PublicationOnly);
 
     public async ValueTask<ResourceHandle?> WalkAsync(ResourceHandle directory, string name, CancellationToken cancellationToken)
@@ -71,6 +59,43 @@ internal sealed class ProcessDevices(Process caller, IResourceDataOperations fil
         => byProvider.Value.TryGetValue(handle.Identity.Provider, out IResourceDataOperations? device) ? device
         : handle.Identity.Provider == caller.Environment.Provider ? caller.Environment
         : files;
+
+    // Whether one of the kernel's own devices serves a provider, so a process with the group's
+    // namespace keeps that device in this activation.
+    internal bool Handles(string provider) => byProvider.Value.ContainsKey(provider);
+
+    private static Dictionary<string, IResourceDataOperations> Build(
+        Process caller,
+        PipeDevice pipes,
+        RootDevice slash,
+        MountDevice mounts,
+        StreamDevice streams,
+        ProcDevice procs,
+        IpDevice ip,
+        SrvDevice srv,
+        CapDevice cap,
+        IPipeHost? pipeHost)
+    {
+        var map = new Dictionary<string, IResourceDataOperations>
+        {
+            [PipeDevice.Provider] = pipes,
+            [RootDevice.Provider] = slash,
+            [MountDevice.Provider] = mounts,
+            [StreamDevice.Provider] = streams,
+            [ProcDevice.Provider] = procs,
+            [IpDevice.Provider] = ip,
+            [SrvDevice.Provider] = srv,
+            [CapDevice.Provider] = cap,
+            [DupDevice.Provider] = caller.Dup,
+            [ConsDevice.Provider] = caller.Cons,
+        };
+        if (pipeHost is not null)
+        {
+            map[pipeHost.Provider] = pipeHost.Operations;
+        }
+
+        return map;
+    }
 
     // devwstat: a device that does not change entries refuses with Eperm.
     private IResourceWStatOperations Updates(ResourceHandle resource)

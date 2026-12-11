@@ -15,6 +15,8 @@ public sealed class FogProcessStateTests
         Assert.Equal(string.Empty, state.EnvironmentGroupId);
         Assert.Equal(string.Empty, state.User);
         Assert.Equal(string.Empty, state.Text);
+        Assert.Equal(string.Empty, state.RootProvider);
+        Assert.Equal(string.Empty, state.RootDevice);
         Assert.Empty(state.Argv);
         Assert.Empty(state.Notes);
         Assert.Equal(1, state.StateVersion);

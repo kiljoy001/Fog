@@ -1,6 +1,8 @@
 using System.Globalization;
 using System.Text;
+using Microsoft.Extensions.DependencyInjection;
 using NinePSharp.Constants;
+using NinePSharp.Fog.Dis;
 using NinePSharp.Fog.Kernel;
 using NinePSharp.Fog.Namespaces;
 using NinePSharp.Fog.Namespaces.Tests.Support;
@@ -77,11 +79,23 @@ public sealed class FogProcessCluster
             throw new FileNotFoundException(path);
         }
 
-        await Grain(pid).StartAsync(path, image, argv);
+        FogStartResultModel result = await Grain(pid).StartAsync(path, image, argv);
+        if (!result.Started)
+        {
+            throw new SyscallException(result.Error);
+        }
     }
 
     /// <summary>Reads the standard output the process has written.</summary>
     public Task<string> StdoutAsync(long pid) => Grain(pid).ReadStdoutAsync();
+
+    /// <summary>Opens a parent-namespace file, reads the bytes, and leaves the descriptor at fd.</summary>
+    public Task<bool> OpenAtAsync(long pid, string path, int bytes, int fd)
+        => Grain(pid).OpenAtAsync(path, bytes, fd);
+
+    /// <summary>Reports whether a path exists in the process's namespace.</summary>
+    public Task<bool> FileExistsAsync(long pid, string path)
+        => Grain(pid).ExistsAsync(path);
 
     /// <summary>Waits for one child of the parent.</summary>
     public async Task<Waitmsg> WaitAsync(long parentPid)
@@ -205,6 +219,9 @@ public sealed class FogProcessCluster
                 DescriptorGroupId = groups.DescriptorGroupId,
                 EnvironmentGroupId = groups.EnvironmentGroupId,
                 NoteGroupId = groups.NoteGroupId,
+                RootProvider = "fog-root",
+                RootDevice = "root",
+                RootPath = 1,
             });
         }
         finally
@@ -219,6 +236,7 @@ public sealed class FogProcessCluster
     {
         string namespaces = Next("ns");
         await Group(namespaces).InitializeEmptyAsync();
+        await MountWorkspaceAsync(namespaces);
         return new ProcessGroupIds(namespaces, Next("fd"), Next("env"), NextId());
     }
 
@@ -237,7 +255,18 @@ public sealed class FogProcessCluster
         else if ((flags & RforkFlags.Cnameg) != 0 || child.NamespaceGroupId != parent.NamespaceGroupId)
         {
             await Group(child.NamespaceGroupId).InitializeEmptyAsync();
+            await MountWorkspaceAsync(child.NamespaceGroupId);
         }
+    }
+
+    private async Task MountWorkspaceAsync(string namespaceGroupId)
+    {
+        ResourceHandleModel target = await root.CreateEntryAsync("/tmp", directory: true);
+        var workspaceRoot = new ResourceHandleModel(
+            new ResourceIdentityModel(TestWorkspaceGrain.Provider, "#w1", 1),
+            QidType.QTDIR,
+            0);
+        await Group(namespaceGroupId).MountAsync(workspaceRoot, target, MountFlags.Replace | MountFlags.Create, string.Empty);
     }
 
     private string Next(string prefix) => $"{prefix}-{Interlocked.Increment(ref nextGroupId)}";
@@ -252,6 +281,17 @@ public sealed class FogProcessCluster
         {
             siloBuilder.AddMemoryGrainStorageAsDefault();
             siloBuilder.AddPlacementDirector<FogProcessPlacementStrategy, FogProcessPlacementDirector>();
+            siloBuilder.ConfigureServices(services =>
+            {
+                services.AddSingleton<IResourceOperations>(provider => new OrleansResourceOperations(
+                    new RegisteredMountableResourceResolver(provider.GetRequiredService<IGrainFactory>(), new[]
+                    {
+                        ResourceProviderRegistration.For<ITestApplicationGrain>(TestApplicationGrain.Provider),
+                        ResourceProviderRegistration.For<ITestWorkspaceGrain>(TestWorkspaceGrain.Provider),
+                        ResourceProviderRegistration.For<IFogRootGrain>("fog-root"),
+                    })));
+                services.AddSingleton<ExecLoader>(new DisLoader().LoadAsync);
+            });
         }
     }
 }

@@ -80,12 +80,12 @@ public sealed class ProcessHostTests
     public async Task LoadVisitsTheLoadersInOrder()
     {
         var seen = new List<string>();
-        ExecLoader first = (_, _, _) =>
+        ExecLoader first = (_, _, _, _) =>
         {
             seen.Add("first");
             return ValueTask.FromResult<ProgramMain?>(null);
         };
-        ExecLoader second = (_, _, _) =>
+        ExecLoader second = (_, _, _, _) =>
         {
             seen.Add("second");
             return ValueTask.FromResult<ProgramMain?>((_, _) => Task.CompletedTask);

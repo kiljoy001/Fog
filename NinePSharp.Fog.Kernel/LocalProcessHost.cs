@@ -84,7 +84,7 @@ public sealed class LocalProcessHost : IProcessHost
         foreach (ExecLoader loader in loaders)
         {
             cancellationToken.ThrowIfCancellationRequested();
-            if (await loader(process, path, header).ConfigureAwait(false) is { } program)
+            if (await loader(process, path, header, cancellationToken).ConfigureAwait(false) is { } program)
             {
                 return program;
             }

@@ -85,4 +85,36 @@ public sealed class DescriptorGroupStateTests
 
         Assert.True(slot.CloseOnExec);
     }
+
+    [Fact]
+    public void InstallAtRejectsANegativeDescriptor()
+    {
+        var group = new DescriptorGroupState();
+
+        Assert.Throws<ArgumentOutOfRangeException>(() => group.InstallAt(-1, "/tmp/a", 0, 0));
+    }
+
+    [Fact]
+    public void InstallAtWithNoPathKeepsAnEmptyHandle()
+    {
+        var group = new DescriptorGroupState();
+
+        group.InstallAt(3, null, 1, 7);
+
+        DescriptorSlotModel slot = group.Get(3)!;
+        Assert.Equal(string.Empty, slot.Handle);
+        Assert.Null(slot.Path);
+        Assert.Equal(1, slot.Mode);
+        Assert.Equal(7, slot.Offset);
+    }
+
+    [Fact]
+    public void InstallAtWithAPathKeepsThePathAsItsHandle()
+    {
+        var group = new DescriptorGroupState();
+
+        group.InstallAt(4, "/tmp/a", 0, 0);
+
+        Assert.Equal("/tmp/a", group.Get(4)!.Handle);
+    }
 }

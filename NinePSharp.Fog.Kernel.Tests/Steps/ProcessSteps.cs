@@ -471,7 +471,7 @@ public sealed class ProcessSteps
     private async Task WaitFailsAsync()
         => failure = (await Assert.ThrowsAsync<SyscallException>(() => init!.WaitAsync().WaitAsync(Bound))).Message;
 
-    private async ValueTask<ProgramMain?> LoadImageAsync(Process process, string path, ReadOnlyMemory<byte> header)
+    private async ValueTask<ProgramMain?> LoadImageAsync(Process process, string path, ReadOnlyMemory<byte> header, CancellationToken cancellationToken)
     {
         if (!header.Span.StartsWith("\0img "u8))
         {

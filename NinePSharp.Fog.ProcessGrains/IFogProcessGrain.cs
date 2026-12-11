@@ -8,7 +8,7 @@ public interface IFogProcessGrain : IGrainWithStringKey
     /// <summary>Reserves the PID and creates the process at the rfork boundary.</summary>
     Task<FogProcessState> SpawnAsync(FogProcessSpawnModel request);
 
-    /// <summary>Commits an exec image and runs it.</summary>
+    /// <summary>Commits an exec image by name.</summary>
     Task<FogProcessState> ExecAsync(string path, string[] argv);
 
     /// <summary>Waits for one child and returns its terminal message.</summary>
@@ -35,9 +35,18 @@ public interface IFogProcessGrain : IGrainWithStringKey
     /// <summary>Gets the silo this activation is running on.</summary>
     Task<string> GetHostAsync();
 
-    /// <summary>Starts a Dis image on the activation's local kernel and returns when it is running.</summary>
-    Task StartAsync(string path, byte[] image, string[] argv);
+    /// <summary>Starts an executable image on this activation's process and returns when it is running.</summary>
+    Task<FogStartResultModel> StartAsync(string path, byte[] image, string[] argv);
 
     /// <summary>Reads the standard output the running program has written.</summary>
     Task<string> ReadStdoutAsync();
+
+    /// <summary>Gets a value indicating whether the local run has ended.</summary>
+    Task<bool> IsRunCompleteAsync();
+
+    /// <summary>Opens a file in this process's namespace, reads it, and leaves the descriptor at fd.</summary>
+    Task<bool> OpenAtAsync(string path, int bytes, int fd);
+
+    /// <summary>Reports whether a path exists in this process's namespace.</summary>
+    Task<bool> ExistsAsync(string path);
 }

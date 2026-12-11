@@ -16,7 +16,19 @@ public sealed class DisLoader
     // init: fn(ctxt: ref Draw->Context, argv: list of string), as limbo signs Command's init.
     internal const int CommandInit = 0x4244b354;
 
-    public async ValueTask<ProgramMain?> LoadAsync(Process process, string path, ReadOnlyMemory<byte> header)
+    /// <summary>Loads a Dis image for exec, leaving an invalid image as exec's error.</summary>
+    public ValueTask<ProgramMain?> LoadAsync(Process process, string path, ReadOnlyMemory<byte> header)
+        => LoadAsync(process, path, header, CancellationToken.None);
+
+    /// <summary>
+    /// Loads a Dis image whose program ends when the token is cancelled, killing the VM and every
+    /// Prog in it.
+    /// </summary>
+    public async ValueTask<ProgramMain?> LoadAsync(
+        Process process,
+        string path,
+        ReadOnlyMemory<byte> header,
+        CancellationToken cancellationToken)
     {
         if (!IsDis(header.Span))
         {
@@ -24,7 +36,7 @@ public sealed class DisLoader
         }
 
         DisModule module = Parse(await process.ReadImageAsync(path, ImageLimit), path);
-        return (running, argv) => DisProgram.RunAsync(running, module, argv);
+        return (running, argv) => DisProgram.RunAsync(running, module, argv, cancellationToken);
     }
 
     // The word size exec reads an image as: DisModule.DetectWordSize reads it from the image. This

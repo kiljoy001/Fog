@@ -58,6 +58,23 @@ public sealed class FogProcessClusterTests
     }
 
     [Fact]
+    public async Task OpeningOrCheckingAnUnspawnedProcessIsRefused()
+    {
+        FogProcessCluster cluster = await FogProcessCluster.StartAsync();
+        long pid = await cluster.ReservePidAsync();
+        IFogProcessGrain grain = cluster.GrainFactory.GetGrain<IFogProcessGrain>(pid.ToString(CultureInfo.InvariantCulture));
+
+        InvalidOperationException open = await Assert.ThrowsAsync<InvalidOperationException>(
+            () => grain.OpenAtAsync("/tmp/x", 1, 0));
+        InvalidOperationException exists = await Assert.ThrowsAsync<InvalidOperationException>(
+            () => grain.ExistsAsync("/tmp/x"));
+
+        Assert.Equal("the process has not been spawned", open.Message);
+        Assert.Equal("the process has not been spawned", exists.Message);
+        await cluster.StopAsync();
+    }
+
+    [Fact]
     public async Task ExitWithoutAParentIsSafe()
     {
         FogProcessCluster cluster = await FogProcessCluster.StartAsync();

@@ -16,6 +16,24 @@ public sealed class DescriptorGroupGrain : Grain, IDescriptorGroupGrain
         => Task.FromResult(group.Install(handle, closeOnExec));
 
     /// <inheritdoc/>
+    public Task<DescriptorSlotModel> InstallAtAsync(int fd, string? path, int mode, long offset, bool closeOnExec)
+        => Task.FromResult(group.InstallAt(fd, path, mode, offset, closeOnExec));
+
+    /// <inheritdoc/>
+    public Task SetOffsetAsync(int fd, long offset)
+    {
+        group.SetOffset(fd, offset);
+        return Task.CompletedTask;
+    }
+
+    /// <inheritdoc/>
+    public Task RenumberAsync(int source, int destination)
+    {
+        group.Renumber(source, destination);
+        return Task.CompletedTask;
+    }
+
+    /// <inheritdoc/>
     public Task<DescriptorSlotModel?> GetAsync(int fd)
         => Task.FromResult(group.Get(fd));
 

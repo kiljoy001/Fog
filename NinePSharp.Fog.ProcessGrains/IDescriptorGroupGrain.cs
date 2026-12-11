@@ -11,6 +11,15 @@ public interface IDescriptorGroupGrain : IGrainWithStringKey
     /// <summary>Installs a handle in the lowest free slot.</summary>
     Task<DescriptorSlotModel> InstallAsync(string handle, bool closeOnExec);
 
+    /// <summary>Installs a handle at a given slot number, replacing any slot there.</summary>
+    Task<DescriptorSlotModel> InstallAtAsync(int fd, string? path, int mode, long offset, bool closeOnExec);
+
+    /// <summary>Sets the shared implicit offset of one slot.</summary>
+    Task SetOffsetAsync(int fd, long offset);
+
+    /// <summary>Moves one slot to another number.</summary>
+    Task RenumberAsync(int source, int destination);
+
     /// <summary>Gets the slot at a descriptor number, or null.</summary>
     Task<DescriptorSlotModel?> GetAsync(int fd);
 

@@ -1,23 +1,47 @@
 using System.Globalization;
+using System.Text;
+using NinePSharp.Constants;
 using NinePSharp.Fog.Kernel;
+using NinePSharp.Namespaces;
+using NinePSharp.Namespaces.Orleans;
 using Orleans;
+using Orleans.Concurrency;
 using Orleans.Runtime;
 
 namespace NinePSharp.Fog.ProcessGrains;
 
-/// <summary>The Orleans activation wrapper over <see cref="FogProcess"/>.</summary>
+/// <summary>The Orleans activation wrapper over one Fog process and its shared groups.</summary>
+[Reentrant]
 [FogProcessPlacement]
 public sealed class FogProcessGrain : Grain, IFogProcessGrain
 {
     private readonly IPersistentState<FogProcessState> state;
     private readonly IGrainContext context;
+    private readonly IReadOnlyList<ExecLoader> loaders;
+    private readonly IResourceOperations resources;
+    private readonly object stdoutGate = new();
     private FogProcess? process;
+    private GrainPipeHost? pipeHost;
+    private GrainDescriptorSink? descriptorSink;
+    private Process? activation;
+    private CancellationTokenSource? runCancellation;
+    private Task? run;
 
-    /// <summary>Creates the grain over its durable process state.</summary>
-    public FogProcessGrain([PersistentState("fog-process")] IPersistentState<FogProcessState> state, IGrainContext context)
+    // Stryker disable once String : only read after StartAsync assigns the pipe it just made
+    private string stdoutPipe = string.Empty;
+    private string stdout = string.Empty;
+
+    /// <summary>Creates the grain over its durable process state and the host's loader chain.</summary>
+    public FogProcessGrain(
+        [PersistentState("fog-process")] IPersistentState<FogProcessState> state,
+        IGrainContext context,
+        IEnumerable<ExecLoader> loaders,
+        IResourceOperations resources)
     {
         this.state = state;
         this.context = context;
+        this.loaders = loaders.ToArray();
+        this.resources = resources;
     }
 
     private FogProcess Process => process ??= new FogProcess(state.State);
@@ -48,6 +72,9 @@ public sealed class FogProcessGrain : Grain, IFogProcessGrain
         state.State.NoteGroupId = request.NoteGroupId;
         state.State.User = request.User;
         state.State.Text = request.Text;
+        state.State.RootProvider = request.RootProvider;
+        state.State.RootDevice = request.RootDevice;
+        state.State.RootPath = request.RootPath;
         state.State.ExecEpoch = 0;
         state.State.ChildCount = 0;
         state.State.DescriptorCount = 0;
@@ -55,6 +82,7 @@ public sealed class FogProcessGrain : Grain, IFogProcessGrain
         state.State.Argv = [];
         state.State.Notes = [];
         process = new FogProcess(state.State);
+        await ActivateAsync();
         await state.WriteStateAsync();
         if (request.ParentPid > 0)
         {
@@ -91,6 +119,18 @@ public sealed class FogProcessGrain : Grain, IFogProcessGrain
     public async Task<FogWaitmsgModel> KillAsync(string note)
     {
         RequireSpawned();
+        if (Terminal())
+        {
+            return new FogWaitmsgModel { Pid = state.State.Pid, Message = Message() };
+        }
+
+        if (note == "kill" && runCancellation is not null && run is not null)
+        {
+            runCancellation.Cancel();
+            await run;
+            return new FogWaitmsgModel { Pid = state.State.Pid, Message = Message() };
+        }
+
         Process.PostNote(note);
         await state.WriteStateAsync();
         if (Terminal())
@@ -150,16 +190,134 @@ public sealed class FogProcessGrain : Grain, IFogProcessGrain
         => Task.FromResult(context.Address.SiloAddress?.ToString() ?? string.Empty);
 
     /// <inheritdoc/>
-    public Task StartAsync(string path, byte[] image, string[] argv)
-        => throw new NotImplementedException();
+    public async Task<FogStartResultModel> StartAsync(string path, byte[] image, string[] argv)
+    {
+        if (state.State.Pid == 0)
+        {
+            return new FogStartResultModel { Error = "the process has not been spawned" };
+        }
+
+        if (string.IsNullOrWhiteSpace(path) || image is null || argv is null)
+        {
+            return new FogStartResultModel { Error = "bad argument" };
+        }
+
+        if (run is not null)
+        {
+            return new FogStartResultModel { Error = "the process has already started" };
+        }
+
+        if (Terminal())
+        {
+            return new FogStartResultModel { Error = "the process has ended" };
+        }
+
+        if (activation is null)
+        {
+            return new FogStartResultModel { Error = "the process has not been activated" };
+        }
+
+        string element = path[(path.LastIndexOf('/') + 1)..];
+        string imagePath = $"/tmp/{element}-{state.State.Pid}";
+        runCancellation = new CancellationTokenSource();
+        ProgramMain? program;
+        try
+        {
+            activation.ExecCancellation = runCancellation.Token;
+            await SyncDescriptorsAsync();
+            int fd = await activation.CreateAsync(imagePath, NinePConstants.OWRITE, 0b111_111_111);
+            await activation.WriteAsync(fd, image);
+            await activation.CloseAsync(fd);
+            program = await activation.LoadProgramAsync(imagePath);
+        }
+        catch (SyscallException error)
+        {
+            return new FogStartResultModel { Error = error.Message };
+        }
+
+        if (program is null)
+        {
+            return new FogStartResultModel { Error = "exec header invalid" };
+        }
+
+        if (!Process.CommitExec(path, argv))
+        {
+            return new FogStartResultModel { Error = "the process has ended" };
+        }
+
+        // Stryker disable once Statement : a silo lost mid-exec must still find the committed exec;
+        // the in-memory test cluster has no crash between this write and the run's own final write
+        await state.WriteStateAsync();
+
+        // fd 0 reads the console end of a pipe with no writer, so a program reading input parks.
+        int stdinRead = await activation.InstallPipeReaderAsync();
+        await activation.RenumberAsync(stdinRead, 0);
+
+        // fd 1 writes the grain pipe; the grain reads its queue by identity.
+        (int outWrite, string readId) = await activation.InstallWritingPipeAsync();
+        stdoutPipe = readId;
+        await activation.RenumberAsync(outWrite, 1);
+
+        run = RunProgramAsync(program, imagePath, argv, runCancellation.Token);
+        return new FogStartResultModel { Started = true };
+    }
 
     /// <inheritdoc/>
     public Task<string> ReadStdoutAsync()
-        => throw new NotImplementedException();
+    {
+        lock (stdoutGate)
+        {
+            return Task.FromResult(stdout);
+        }
+    }
+
+    /// <inheritdoc/>
+    public Task<bool> IsRunCompleteAsync() => Task.FromResult(run?.IsCompleted ?? true);
+
+    /// <inheritdoc/>
+    public async Task<bool> OpenAtAsync(string path, int bytes, int fd)
+    {
+        RequireActivation();
+        try
+        {
+            int opened = await activation!.OpenAsync(path, NinePConstants.OREAD);
+            ReadOnlyMemory<byte> data = await activation.ReadAsync(opened, bytes);
+            if (opened != fd)
+            {
+                await activation.DupAsync(opened, fd);
+                await activation.CloseAsync(opened);
+            }
+
+            return data.Length == bytes;
+        }
+        catch (SyscallException)
+        {
+            return false;
+        }
+    }
+
+    /// <inheritdoc/>
+    public async Task<bool> ExistsAsync(string path)
+    {
+        RequireActivation();
+        try
+        {
+            await activation!.StatAsync(path);
+            return true;
+        }
+        catch (SyscallException)
+        {
+            return false;
+        }
+    }
 
     /// <inheritdoc/>
     public override async Task OnDeactivateAsync(DeactivationReason reason, CancellationToken cancellationToken)
     {
+        // Stryker disable once Statement : deactivation tears the activation down before the run's
+        // continuation can write, so this only stops the VM touching it afterwards, which the
+        // in-memory cluster cannot observe
+        runCancellation?.Cancel();
         if (process?.Phase == ProcessPhase.Running)
         {
             process.OnDeactivated();
@@ -168,6 +326,130 @@ public sealed class FogProcessGrain : Grain, IFogProcessGrain
 
         // Stryker disable once Statement : the base deactivation has no work of its own
         await base.OnDeactivateAsync(reason, cancellationToken);
+    }
+
+    private async Task ActivateAsync()
+    {
+        var plane = new DistributedNamespaceDataPlane(
+            state.State.NamespaceGroupId,
+            new DistributedNamespaceOperations(GrainFactory, resources));
+        var rootHandle = new ResourceHandle(
+            new ResourceIdentity(state.State.RootProvider, state.State.RootDevice, state.State.RootPath),
+            QidType.QTDIR);
+        NamespaceChannel root = await plane.AttachAsync(rootHandle, CancellationToken.None);
+        var group = new VProcessGroup(state.State.Pid, new MountTable());
+        var descriptors = new DescriptorGroup();
+        FogKernel kernel = FogKernel.InMemory(
+            new Dictionary<string, ProgramMain>(),
+            user: state.State.User,
+            namespaceDataPlane: plane,
+            descriptorSink: descriptorSink = new GrainDescriptorSink(GrainFactory, state.State.DescriptorGroupId),
+            pipeHost: pipeHost = new GrainPipeHost(GrainFactory),
+            loaders: [.. loaders]);
+
+        // Stryker disable once all : the activation's Process has no parent object, so only a
+        // proc(3) reader would see this parent id, and this stage does not serve /proc
+        long? parentId = state.State.ParentPid > 0 ? state.State.ParentPid : null;
+        var vprocess = new VProcess(
+            state.State.Pid,
+            parentId,
+            group,
+            root,
+            root.Clone(),
+            descriptors);
+        activation = kernel.CreateProcess(vprocess, null, state.State.Text, state.State.User, state.State.NoteGroupId);
+    }
+
+    // The activation is a cache of the group's file descriptors: it is filled before any program
+    // runs, so what a shared or inherited table holds is what the new program sees.
+    private async Task SyncDescriptorsAsync()
+    {
+        foreach (DescriptorSlotInfo slot in await descriptorSink!.SnapshotAsync())
+        {
+            if (string.IsNullOrEmpty(slot.Path))
+            {
+                continue;
+            }
+
+            await activation!.ImportDescriptorAsync(slot.Number, slot.Path, slot.Mode, slot.Offset);
+        }
+    }
+
+    private async Task RunProgramAsync(ProgramMain program, string imagePath, string[] argv, CancellationToken cancellationToken)
+    {
+        Process local = activation!;
+        Task<string> output = ReadAllAsync(stdoutPipe);
+        try
+        {
+            Task running = Task.Run(() => local.RunExecAsync(program, imagePath, argv));
+            string status;
+            try
+            {
+                status = await local.WaitForExitAsync(cancellationToken);
+            }
+            catch (OperationCanceledException)
+            {
+                // Stryker disable once Statement : the VM ignores no kill it is sent, but only the
+                // ordering of its last descriptor use against this cleanup is at stake here
+                await running;
+                throw;
+            }
+            finally
+            {
+                await local.CloseDescriptorsAsync();
+            }
+
+            string text = await output;
+            lock (stdoutGate)
+            {
+                stdout = text;
+            }
+
+            Process.Exit(status);
+        }
+        catch (Exception error) when (error is SyscallException or IOException or OperationCanceledException)
+        {
+            if (cancellationToken.IsCancellationRequested)
+            {
+                Process.Kill();
+            }
+            else
+            {
+                Process.Fail("sys: " + error.Message);
+            }
+        }
+
+        await state.WriteStateAsync();
+        await NotifyParentAsync();
+    }
+
+    private async Task<string> ReadAllAsync(string pipeId)
+    {
+        var text = new StringBuilder();
+        if (pipeId.Length == 0)
+        {
+            return string.Empty;
+        }
+
+        IPipeGrain pipe = GrainFactory.GetGrain<IPipeGrain>(pipeId);
+        while (true)
+        {
+            byte[] data = await pipe.ReadAsync(8192);
+            if (data.Length > 0)
+            {
+                text.Append(Encoding.UTF8.GetString(data));
+            }
+            else if ((await pipe.ReadinessAsync()).HungUp)
+            {
+                return text.ToString();
+            }
+
+            // Stryker disable once all : this delay only paces the poll; the bytes read are the same with or without it, so its removal changes load, not results
+            else
+            {
+                await Task.Delay(10);
+            }
+        }
     }
 
     private IFogProcessGrain Parent(long parentPid)
@@ -201,6 +483,15 @@ public sealed class FogProcessGrain : Grain, IFogProcessGrain
         if (state.State.Pid == 0)
         {
             throw new InvalidOperationException("the process has not been spawned");
+        }
+    }
+
+    private void RequireActivation()
+    {
+        RequireSpawned();
+        if (activation is null)
+        {
+            throw new InvalidOperationException("the process has not been activated");
         }
     }
 }

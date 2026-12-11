@@ -109,6 +109,13 @@ public sealed class FogKernel
 
     public IProcessHost ProcessHost { get; init; }
 
+    // The namespace, descriptor and pipe state that the activation shares with its group grains.
+    public INamespaceDataPlane? NamespaceDataPlane { get; init; }
+
+    public IDescriptorGroupSink? DescriptorSink { get; init; }
+
+    public IPipeHost? PipeHost { get; init; }
+
     internal long Booted { get; private set; } = TimeProvider.System.GetTimestamp();
 
     // devcons's sysname, empty until it is written.
@@ -169,11 +176,27 @@ public sealed class FogKernel
         HostNetwork? host = null,
         HostConsole? console = null,
         HostNvram? nvram = null,
+        INamespaceDataPlane? namespaceDataPlane = null,
+        IDescriptorGroupSink? descriptorSink = null,
+        IPipeHost? pipeHost = null,
         params IReadOnlyList<ExecLoader> loaders)
     {
         var files = new RamFs("ram", "#R", user, clock: clock);
-        return new FogKernel(programs, files, files.Root, user, loaders) { Clock = clock ?? TimeProvider.System, Host = host ?? HostNetwork.System, Console = console ?? HostConsole.System, Nvram = nvram ?? HostNvram.None };
+        return new FogKernel(programs, files, files.Root, user, loaders)
+        {
+            Clock = clock ?? TimeProvider.System,
+            Host = host ?? HostNetwork.System,
+            Console = console ?? HostConsole.System,
+            Nvram = nvram ?? HostNvram.None,
+            NamespaceDataPlane = namespaceDataPlane,
+            DescriptorSink = descriptorSink,
+            PipeHost = pipeHost,
+        };
     }
+
+    /// <summary>Creates and registers one activation-local process over its virtual process.</summary>
+    public Process CreateProcess(VProcess process, Process? parent, string text, string user, long noteId)
+        => new(this, process, parent, NewEnvironment(), text, user, noteId);
 
     // The store may hold what an earlier boot left: its directories are kept, and each program's file
     // is written again. The namespace is then built as bootrc and /lib/namespace build it, with the

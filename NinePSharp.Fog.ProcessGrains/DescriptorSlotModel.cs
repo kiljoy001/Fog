@@ -14,6 +14,14 @@ public sealed class DescriptorSlotModel
     [Id(1)]
     public string Handle { get; set; } = string.Empty;
 
+    /// <summary>Gets or sets the namespace path that names an open file, or null for a pipe.</summary>
+    [Id(4)]
+    public string? Path { get; set; }
+
+    /// <summary>Gets or sets the open mode.</summary>
+    [Id(5)]
+    public int Mode { get; set; }
+
     /// <summary>Gets or sets a value indicating whether exec closes the slot.</summary>
     [Id(2)]
     public bool CloseOnExec { get; set; }

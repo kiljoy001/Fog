@@ -26,6 +26,45 @@ public sealed class DescriptorGroupState
         return slot;
     }
 
+    /// <summary>Installs a handle at a given slot number, replacing any slot there.</summary>
+    public DescriptorSlotModel InstallAt(int fd, string? path, int mode, long offset, bool closeOnExec = false)
+    {
+        ArgumentOutOfRangeException.ThrowIfNegative(fd);
+        var slot = new DescriptorSlotModel
+        {
+            Number = fd,
+            Handle = path ?? string.Empty,
+            Path = path,
+            Mode = mode,
+            Offset = offset,
+            CloseOnExec = closeOnExec,
+        };
+        slots[fd] = slot;
+        return slot;
+    }
+
+    /// <summary>Sets the shared implicit offset of one slot.</summary>
+    public void SetOffset(int fd, long offset)
+    {
+        if (slots.TryGetValue(fd, out DescriptorSlotModel? slot))
+        {
+            slot.Offset = offset;
+        }
+    }
+
+    /// <summary>Moves one slot to another number, closing any displaced slot.</summary>
+    public void Renumber(int source, int destination)
+    {
+        if (!slots.Remove(source, out DescriptorSlotModel? slot))
+        {
+            throw new SyscallException("bad file descriptor");
+        }
+
+        slots.Remove(destination, out _);
+        slot.Number = destination;
+        slots[destination] = slot;
+    }
+
     /// <summary>Gets the slot at a descriptor number, or null.</summary>
     public DescriptorSlotModel? Get(int fd) => slots.GetValueOrDefault(fd);
 
@@ -45,6 +84,8 @@ public sealed class DescriptorGroupState
         {
             Number = number,
             Handle = source.Handle,
+            Path = source.Path,
+            Mode = source.Mode,
             Offset = source.Offset,
         };
         return number;
@@ -54,6 +95,8 @@ public sealed class DescriptorGroupState
     {
         Number = slot.Number,
         Handle = slot.Handle,
+        Path = slot.Path,
+        Mode = slot.Mode,
         CloseOnExec = slot.CloseOnExec,
         Offset = slot.Offset,
     };
