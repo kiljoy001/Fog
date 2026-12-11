@@ -1,0 +1,57 @@
+using Xunit;
+
+namespace NinePSharp.Fog.ProcessGrains.Tests;
+
+/// <summary>PG-023: the descriptor group is shared, copied or emptied by rfork.</summary>
+public sealed class DescriptorGroupStateTests
+{
+    [Fact]
+    public void InstallAssignsTheLowestFreeNumber()
+    {
+        var group = new DescriptorGroupState();
+
+        DescriptorSlotModel first = group.Install("file:/tmp/a");
+        DescriptorSlotModel second = group.Install("file:/tmp/b");
+
+        Assert.Equal(0, first.Number);
+        Assert.Equal(1, second.Number);
+        Assert.Equal("file:/tmp/a", first.Handle);
+    }
+
+    [Fact]
+    public void DuplicateSharesTheHandleAndOffset()
+    {
+        var group = new DescriptorGroupState();
+        DescriptorSlotModel first = group.Install("file:/tmp/a");
+        first.Offset = 7;
+
+        int duplicate = group.Duplicate(first.Number, -1);
+        DescriptorSlotModel copy = group.Get(duplicate)!;
+
+        Assert.NotEqual(first.Number, copy.Number);
+        Assert.Equal(first.Handle, copy.Handle);
+        Assert.Equal(first.Offset, copy.Offset);
+    }
+
+    [Fact]
+    public void CloseRemovesTheSlot()
+    {
+        var group = new DescriptorGroupState();
+        DescriptorSlotModel slot = group.Install("file:/tmp/a");
+
+        group.Close(slot.Number);
+
+        Assert.Null(group.Get(slot.Number));
+    }
+
+    [Fact]
+    public void SnapshotReportsCloseOnExec()
+    {
+        var group = new DescriptorGroupState();
+        group.Install("file:/tmp/a", closeOnExec: true);
+
+        DescriptorSlotModel slot = Assert.Single(group.Snapshot());
+
+        Assert.True(slot.CloseOnExec);
+    }
+}
