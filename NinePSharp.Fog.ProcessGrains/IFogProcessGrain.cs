@@ -34,4 +34,10 @@ public interface IFogProcessGrain : IGrainWithStringKey
 
     /// <summary>Gets the silo this activation is running on.</summary>
     Task<string> GetHostAsync();
+
+    /// <summary>Starts a Dis image on the activation's local kernel and returns when it is running.</summary>
+    Task StartAsync(string path, byte[] image, string[] argv);
+
+    /// <summary>Reads the standard output the running program has written.</summary>
+    Task<string> ReadStdoutAsync();
 }

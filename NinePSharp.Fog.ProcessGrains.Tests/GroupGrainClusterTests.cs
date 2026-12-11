@@ -54,7 +54,7 @@ public sealed class GroupGrainClusterTests
         long parent = await cluster.SpawnAsync(0, RforkFlags.Proc, TestSilo.One);
         long child = await cluster.SpawnAsync(parent, RforkFlags.Fdg, TestSilo.Two);
         IFogProcessGrain grain = cluster.GrainFactory.GetGrain<IFogProcessGrain>(child.ToString(CultureInfo.InvariantCulture));
-        await cluster.ExecAsync(child, "/bin/sleep", ["sleep"]);
+        await grain.ExecAsync("/bin/sleep", ["sleep"]);
 
         await grain.PostNoteAsync("alarm");
         FogProcessState noted = await grain.GetStateAsync();
@@ -101,7 +101,8 @@ public sealed class GroupGrainClusterTests
         long parent = await cluster.SpawnAsync(0, RforkFlags.Proc, TestSilo.One);
         long child = await cluster.SpawnAsync(parent, RforkFlags.Fdg, TestSilo.Two);
         IFogProcessGrain grain = Grain(cluster, child);
-        await cluster.ExecAsync(child, "/bin/true", ["true"]);
+        await grain.ExecAsync("/bin/true", ["true"]);
+        await grain.ExitAsync(string.Empty);
 
         await grain.ExecAsync("/bin/sleep", ["sleep"]);
 
@@ -158,7 +159,8 @@ public sealed class GroupGrainClusterTests
         Assert.Contains("alarm", afterNote.Notes);
 
         long exited = await cluster.SpawnAsync(parent, RforkFlags.Fdg, TestSilo.Two);
-        await cluster.ExecAsync(exited, "/bin/true", ["true"]);
+        await Grain(cluster, exited).ExecAsync("/bin/true", ["true"]);
+        await Grain(cluster, exited).ExitAsync(string.Empty);
         await cluster.DeactivateAsync(exited);
         FogProcessState afterExit = await Grain(cluster, exited).GetStateAsync();
         Assert.Equal(ProcessPhase.Exited, afterExit.Phase);
@@ -258,7 +260,9 @@ public sealed class GroupGrainClusterTests
         FogProcessCluster cluster = await FogProcessCluster.StartAsync();
         long parent = await cluster.SpawnAsync(0, RforkFlags.Proc, TestSilo.One);
         long child = await cluster.SpawnAsync(parent, RforkFlags.Fdg, TestSilo.Two);
-        await cluster.ExecAsync(child, "/bin/true", ["true"]);
+        IFogProcessGrain childGrain = Grain(cluster, child);
+        await childGrain.ExecAsync("/bin/true", ["true"]);
+        await childGrain.ExitAsync(string.Empty);
         Waitmsg first = await cluster.WaitAsync(parent);
         Assert.Equal(child, first.Pid);
 

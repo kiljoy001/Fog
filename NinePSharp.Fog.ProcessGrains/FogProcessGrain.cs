@@ -150,6 +150,14 @@ public sealed class FogProcessGrain : Grain, IFogProcessGrain
         => Task.FromResult(context.Address.SiloAddress?.ToString() ?? string.Empty);
 
     /// <inheritdoc/>
+    public Task StartAsync(string path, byte[] image, string[] argv)
+        => throw new NotImplementedException();
+
+    /// <inheritdoc/>
+    public Task<string> ReadStdoutAsync()
+        => throw new NotImplementedException();
+
+    /// <inheritdoc/>
     public override async Task OnDeactivateAsync(DeactivationReason reason, CancellationToken cancellationToken)
     {
         if (process?.Phase == ProcessPhase.Running)

@@ -33,7 +33,8 @@ public sealed class FogProcessClusterTests
         Assert.False(spawned.Pinned);
         Assert.Null(spawned.HostSilo);
 
-        await cluster.ExecAsync(child, "/bin/true", ["true"]);
+        await childGrain.ExecAsync("/bin/true", ["true"]);
+        await childGrain.ExitAsync(string.Empty);
         Waitmsg message = await cluster.WaitAsync(parent);
 
         Assert.Equal(TestSilo.Two, await cluster.SiloOf(child));
@@ -61,12 +62,11 @@ public sealed class FogProcessClusterTests
     {
         FogProcessCluster cluster = await FogProcessCluster.StartAsync();
         long parent = await cluster.SpawnAsync(0, RforkFlags.Proc, TestSilo.One);
+        IFogProcessGrain parentGrain = cluster.GrainFactory.GetGrain<IFogProcessGrain>(parent.ToString(CultureInfo.InvariantCulture));
+        await parentGrain.ExecAsync("/bin/true", ["true"]);
+        await parentGrain.ExitAsync(string.Empty);
 
-        await cluster.ExecAsync(parent, "/bin/true", ["true"]);
-
-        FogProcessState state = await cluster.GrainFactory
-            .GetGrain<IFogProcessGrain>(parent.ToString(CultureInfo.InvariantCulture))
-            .GetStateAsync();
+        FogProcessState state = await parentGrain.GetStateAsync();
         Assert.Equal(ProcessPhase.Exited, state.Phase);
         Assert.Equal(string.Empty, state.TerminalStatus);
         await cluster.StopAsync();

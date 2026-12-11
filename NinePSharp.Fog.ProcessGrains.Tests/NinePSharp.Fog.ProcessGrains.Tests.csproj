@@ -27,4 +27,11 @@
     <Compile Include="..\NinePSharp.Fog.Namespaces.Tests\Support\TestApplicationGrain.cs" Link="Support\TestApplicationGrain.cs" />
   </ItemGroup>
 
+  <ItemGroup>
+    <None Include="..\NinePSharp.Fog.Dis.Tests\Fixtures\echo.dis" Link="Fixtures\echo.dis" CopyToOutputDirectory="PreserveNewest" />
+    <None Include="..\NinePSharp.Fog.Dis.Tests\Fixtures\status.dis" Link="Fixtures\status.dis" CopyToOutputDirectory="PreserveNewest" />
+    <None Include="..\NinePSharp.Fog.Dis.Tests\Fixtures\cat.dis" Link="Fixtures\cat.dis" CopyToOutputDirectory="PreserveNewest" />
+    <None Include="..\NinePSharp.Fog.Dis.Tests\Fixtures\syspark.64.dis" Link="Fixtures\syspark.dis" CopyToOutputDirectory="PreserveNewest" />
+  </ItemGroup>
+
 </Project>

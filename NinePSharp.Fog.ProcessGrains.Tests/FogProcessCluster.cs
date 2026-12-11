@@ -25,6 +25,7 @@ public sealed class FogProcessCluster
     private readonly IPidAllocatorGrain pids;
     private readonly ITestApplicationGrain application;
     private readonly IFogRootGrain root;
+    private readonly Dictionary<(long Pid, string Path), byte[]> images = new();
     private long nextGroupId;
 
     private FogProcessCluster(TestCluster cluster)
@@ -61,21 +62,26 @@ public sealed class FogProcessCluster
     public Task<long> SpawnUnplacedAsync(long parentPid, RforkFlags flags)
         => SpawnCoreAsync(parentPid, flags, null);
 
-    /// <summary>Runs an exec image on a child grain.</summary>
+    /// <summary>Installs a Dis image at a path for a process.</summary>
+    public Task InstallAsync(long pid, string path, byte[] image)
+    {
+        images[(pid, path)] = image;
+        return Task.CompletedTask;
+    }
+
+    /// <summary>Runs a Dis image through the process grain's real exec path.</summary>
     public async Task ExecAsync(long pid, string path, string[] argv)
     {
-        await Grain(pid).ExecAsync(path, argv);
-        switch (path)
+        if (!images.TryGetValue((pid, path), out byte[]? image))
         {
-            case "/bin/true":
-                await Grain(pid).ExitAsync(string.Empty);
-                break;
-            case "/bin/sleep":
-                break;
-            default:
-                throw new InvalidOperationException($"the Stage 5 cluster has no program {path}");
+            throw new FileNotFoundException(path);
         }
+
+        await Grain(pid).StartAsync(path, image, argv);
     }
+
+    /// <summary>Reads the standard output the process has written.</summary>
+    public Task<string> StdoutAsync(long pid) => Grain(pid).ReadStdoutAsync();
 
     /// <summary>Waits for one child of the parent.</summary>
     public async Task<Waitmsg> WaitAsync(long parentPid)
