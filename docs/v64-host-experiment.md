@@ -834,7 +834,7 @@ implement. Requirements marked *regression* are already green from phase
 | M1 | writable trees | R1, R2 | guest writes/reads/removes in `/home`, `/tmp`, `/var`, `/n`; randomized op sequence matches the model |
 | M2 | user drive and keyfile | R3, R4 | OPFS drive bound at `/n/local`; read-after-write and range-read tests; guest walk finds no keyfile bytes |
 | M3 | public error boundary and attach policy | R5, R6 | fault-injected Plan 9 error strings, `ERRMAX`, no host paths; attach matrix; Tattach panic recorded as a guest bug |
-| M4 | Dis factotum | R7 | guest `rpc` through `/mnt/factotum`; private key absent from the guest; every use logged |
+| M4 | Fog factotum | R7 | guest `rpc` through `/mnt/factotum`; keys held page-side; private key absent from the guest; every use logged |
 | M5 | login-gated Wisp relay | R8 | no/expired/reused token refused; budget/stream/rate limits; counters survive restart; `wisp://browser` means no network |
 | M6 | browser services | R9 | clipboard both ways, upload and download through `host/*/ctl`; names and contents round-trip |
 | M7 | dropped wanix pieces, performance and public soak | R10, R11, R12 | no wanix runtime/task/WebUSB pipes; boot and pending-age gates; login → relay → factotum → drive → desktop soak |
@@ -969,7 +969,7 @@ property loop.
 **Property.** The keyfile lives in a separate OPFS folder outside the
 tree served over 9P, is never mounted in the guest, is not under
 `/n/host`, and cannot be reached by any bind, symlink or path traversal.
-Only the page side (front site and Dis factotum) reads it.
+Only the page side (front site and Fog's factotum) reads it.
 
 **Red first.** No private OPFS root is declared or enforced today: the
 page has no handle to a folder outside the served tree, and no guest
@@ -1036,26 +1036,30 @@ without touching the tree.
 decision at host and server; fuzz anonymous/name/aname combinations;
 mutation of `BrowserFogAttachPolicy` and `FogNodePolicy` must be killed.
 
-#### R7. Dis factotum at `/mnt/factotum`
+#### R7. Fog's factotum at `/mnt/factotum`
 
-**Property.** The page runs the Dis factotum (EuroFactotum hybrid
-`euro` proto) and exports it over 9P at `/mnt/factotum` via `/n/host`.
-Guest programs authenticate through factotum `rpc` as on Plan 9; private
-key material is never in the guest namespace; every use is logged. The
-keyfile stays in the private OPFS folder (R4).
+**Property.** The page runs Fog's own factotum
+(`NinePSharp.Fog.Commands/Factotum.cs`, the C# port of 9front's
+factotum) and serves it over 9P at `/mnt/factotum` via `/n/host`. It
+opens the keys from the keyfile (R4), holds them page-side, and logs
+every use. Guest programs authenticate through factotum `rpc` as on
+Plan 9; private key material is never in the guest namespace. Inside
+the guest, Harvey's 9front factotum port is separate work and is not
+this requirement.
 
-**Red first.** The Fog page has no Dis runner and no `/mnt/factotum`
-mount; a guest `rpc` fails.
+**Red first.** The Fog page has no `/mnt/factotum` mount; a guest `rpc`
+fails.
 
 **Test.** `dev/test-v64-fog-factotum.mjs`: guest mounts
-`/mnt/factotum`, issues an `rpc`, gets a valid response, and the host log
-records the use; walk `/mnt/factotum` and `/n/host` and scan for key
-markers; stop the factotum and assert a mapped error, not a hang; restart
-and retry.
+`/mnt/factotum`, issues an `rpc`, gets a valid response, and Fog's
+factotum log records the use; walk `/mnt/factotum` and `/n/host` and
+scan for key markers; stop the factotum and assert a mapped error, not
+a hang; restart and retry.
 
 **Coverage.** Property: every accepted rpc is logged and no private key
-bytes cross the boundary; fuzz rpc payloads and attribute lists; mutation
-of the factotum bridge (expose a key file) must fail.
+bytes cross the boundary; fuzz rpc payloads and attribute lists;
+mutation of the factotum bridge or key opening (expose a key file) must
+fail.
 
 #### R8. Login-gated Wisp relay
 

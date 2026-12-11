@@ -1,0 +1,21 @@
+{
+  "stryker-config": {
+    "project": "NinePSharp.Fog.Server.csproj",
+    "test-projects": [
+      "NinePSharp.Fog.Server.Tests.csproj"
+    ],
+    "mutate": [
+      "VpsTrees.cs"
+    ],
+    "mutation-level": "Standard",
+    "additional-timeout": 300000,
+    "thresholds": {
+      "high": 100,
+      "low": 100,
+      "break": 100
+    },
+    "concurrency": 4,
+    "coverage-analysis": "all",
+    "test-case-filter": "FullyQualifiedName~VpsTreesTests"
+  }
+}

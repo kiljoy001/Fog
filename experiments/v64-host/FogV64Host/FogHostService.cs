@@ -33,23 +33,6 @@ public static class FogHostService
         "net", "n", "n/host", "proc", "srv", "mnt", "rc", "rc/lib",
     ];
 
-    private static readonly string[] VpsDirs =
-    [
-        "host", "host/clip", "host/downloads", "host/fetch", "host/fido",
-        "host/ipfs", "host/ipfs/out", "host/net", "host/uploads", "host/usb",
-        "host/app", "n", "n/host", "ram", "ram/home", "ram/tmp", "ram/var",
-        "ram/n", "ram/n/host", "ram/n/ttf", "ram/n/vp98", "ram/n/o9irc",
-        "ram/n/devices",
-    ];
-
-    private static readonly string[] VpsFiles =
-    [
-        "host/clock", "host/time", "host/net/status", "host/notice", "host/usb/devices",
-        "host/clip/text", "host/clip/inbox.new", "host/downloads/ctl",
-        "host/uploads/ctl", "host/fetch/ctl", "host/ready", "n/host/ready",
-        "ready",
-    ];
-
     private static readonly ConcurrentDictionary<long, Pending> Active = new();
     private static HttpClient? http;
     private static Task? initializing;
@@ -229,30 +212,7 @@ public static class FogHostService
         process = await BootKernelAsync();
         await EnsureDirectory(process, "/bin/base");
         rootPath = "/bin/base/vps";
-        await EnsureDirectory(process, rootPath);
-        foreach (var directory in VpsDirs)
-        {
-            await EnsureDirectory(process, Combine(rootPath, directory));
-        }
-
-        foreach (var file in VpsFiles)
-        {
-            byte[] content = file switch
-            {
-                "host/net/status" => "online\n"u8.ToArray(),
-                "host/notice" => "fog-vps-ok\n"u8.ToArray(),
-                _ => [],
-            };
-            await WriteFile(process, Combine(rootPath, file), content);
-        }
-
-        byte[] proof = "fog-vps-ok\n"u8.ToArray();
-        await WriteFile(process, Combine(rootPath, "host/proof"), proof);
-        await WriteFile(process, Combine(rootPath, "proof"), proof);
-        await process.BindAsync(
-            Combine(rootPath, "host"),
-            Combine(rootPath, "n/host"),
-            MountFlags.Replace | MountFlags.Create);
+        await VpsTrees.SetupAsync(process, rootPath);
         UseProcess();
     }
 
