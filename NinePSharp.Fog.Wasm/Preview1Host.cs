@@ -37,6 +37,20 @@ internal sealed class Preview1Host(Process process, TimeProvider clock, WasmLimi
     // lib9p's, which ramfs serves, for removing a directory that is not empty.
     private const string NotEmpty = "has children";
     private static readonly Encoding Utf8 = Encoding.GetEncoding("utf-8", EncoderFallback.ExceptionFallback, DecoderFallback.ExceptionFallback);
+
+    // The whole-string kernel errors as Preview 1 errnos, as Wasm.md tabulates them.
+    private static readonly Dictionary<string, Errno> ExactErrors = new(StringComparer.Ordinal)
+    {
+        [Errors.BadFd] = Errno.Badf,
+        [Errors.NotSupported] = Errno.Notsup,
+        [Errors.IsDirectory] = Errno.Isdir,
+        [Errors.NegativeOffset] = Errno.Inval,
+        [Errors.TooLong] = Errno.Nametoolong,
+        [Errors.BlankName] = Errno.Inval,
+        [Errors.NoSpace] = Errno.Nospc,
+        [NotEmpty] = Errno.Notempty,
+    };
+
     private readonly Dictionary<int, (Rights Base, Rights Inheriting)> rights = [];
     private readonly Dictionary<int, int> flags = [];
 
@@ -65,24 +79,20 @@ internal sealed class Preview1Host(Process process, TimeProvider clock, WasmLimi
         => Functions().TryGetValue(name, out Delegate? function) ? function : Preview1.Unsupported(Preview1.Unprovided[name]);
 
     // The kernel's error strings as Preview 1 errnos, as Wasm.md tabulates them.
-    internal static Errno Map(string error) => error switch
-    {
-        Errors.BadFd => Errno.Badf,
-        Errors.NotSupported => Errno.Notsup,
-        Errors.IsDirectory => Errno.Isdir,
-        Errors.NegativeOffset => Errno.Inval,
-        Errors.TooLong => Errno.Nametoolong,
-        Errors.BlankName => Errno.Inval,
-        Errors.NoSpace => Errno.Nospc,
-        _ when error.StartsWith(Errors.BadChar, StringComparison.Ordinal) => Errno.Inval,
-        _ when error.StartsWith(Errors.NoCreate, StringComparison.Ordinal) => Errno.Rofs,
-        _ when error.StartsWith(Errors.NotExist, StringComparison.Ordinal) => Errno.Noent,
-        _ when error.StartsWith(Errors.NotDirectory, StringComparison.Ordinal) => Errno.Notdir,
-        _ when error.StartsWith(AlreadyExists, StringComparison.Ordinal) => Errno.Exist,
-        _ when error.StartsWith(Errors.Permission, StringComparison.Ordinal) => Errno.Acces,
-        NotEmpty => Errno.Notempty,
-        _ => Errno.Io,
-    };
+    internal static Errno Map(string error) => Exact(error) ?? Prefix(error) ?? Errno.Io;
+
+    // The whole-string errors, as Wasm.md names them.
+    private static Errno? Exact(string error) => ExactErrors.TryGetValue(error, out Errno errno) ? errno : null;
+
+    // The kernel names the file a prefixed error to do with, so these match the prefix.
+    private static Errno? Prefix(string error) =>
+        error.StartsWith(Errors.BadChar, StringComparison.Ordinal) ? Errno.Inval
+        : error.StartsWith(Errors.NoCreate, StringComparison.Ordinal) ? Errno.Rofs
+        : error.StartsWith(Errors.NotExist, StringComparison.Ordinal) ? Errno.Noent
+        : error.StartsWith(Errors.NotDirectory, StringComparison.Ordinal) ? Errno.Notdir
+        : error.StartsWith(AlreadyExists, StringComparison.Ordinal) ? Errno.Exist
+        : error.StartsWith(Errors.Permission, StringComparison.Ordinal) ? Errno.Acces
+        : null;
 
     private int Call(Func<Errno> call)
     {

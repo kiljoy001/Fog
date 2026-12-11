@@ -24,8 +24,10 @@ public static class SrvCommand
         }
 
         var arguments = new Arguments(argv);
-        (MountFlags flag, bool domount, bool reallymount, bool doexec, bool asnone, bool noauth, int sleeptime) =
-            await FlagsAsync(process, arguments);
+        Options options = await FlagsAsync(process, arguments);
+        MountFlags flag = options.Flag;
+        bool domount = options.Domount, reallymount = options.Reallymount, doexec = options.Doexec, asnone = options.Asnone, noauth = options.Noauth;
+        int sleeptime = options.Sleeptime;
         IReadOnlyList<string> rest = arguments.Rest();
         if (rest.Count is < 1 or > 3
             || (flag & (MountFlags.After | MountFlags.Before)) == (MountFlags.After | MountFlags.Before))
@@ -144,24 +146,12 @@ public static class SrvCommand
         }
     }
 
-    // 9fs's generic case: 9fs host is srv -m host, and 9fs host mtpt is srv -m host host mtpt.
-    private static IReadOnlyList<string> Ninefs(IReadOnlyList<string> argv)
-    {
-        IReadOnlyList<string> rest = argv.Skip(1).ToArray();
-        return rest.Count switch
-        {
-            1 => ["srv", "-m", rest[0]],
-            2 => ["srv", "-m", rest[0], rest[0], rest[1]],
-            _ => argv,
-        };
-    }
-
-    private static async Task<(MountFlags Flag, bool Domount, bool Reallymount, bool Doexec, bool Asnone, bool Noauth, int Sleeptime)> FlagsAsync(
-        Process process,
-        Arguments arguments)
+    // ARGBEGIN's flags: the mount flags set their own order, -m mounts, -q mounts what it posted
+    // without mounting, -e runs the address as a command, -N is -n as none, and -s sleeps.
+    internal static Options ParseFlags(Arguments arguments)
     {
         MountFlags flag = MountFlags.Replace;
-        bool domount = false, reallymount = false, doexec = false, asnone = false, noauth = false;
+        bool domount = false, reallymount = false, doexec = false, asnone = false, noauth = false, usage = false;
         int sleeptime = 0;
         foreach (char c in arguments.Flags())
         {
@@ -196,7 +186,8 @@ public static class SrvCommand
                     break;
                 case 'N':
                     asnone = true;
-                    goto case 'n';
+                    noauth = true;
+                    break;
                 case 'n':
                     noauth = true;
                     break;
@@ -207,16 +198,47 @@ public static class SrvCommand
                 case 'r':
                     break;
                 case 's':
-                    string seconds = arguments.Value() ?? await UsageAsync(process, false);
-                    _ = int.TryParse(seconds, NumberStyles.Integer, CultureInfo.InvariantCulture, out sleeptime);
+                    string? seconds = arguments.Value();
+                    if (seconds is null)
+                    {
+                        usage = true;
+                    }
+                    else
+                    {
+                        _ = int.TryParse(seconds, NumberStyles.Integer, CultureInfo.InvariantCulture, out sleeptime);
+                    }
+
                     break;
                 default:
-                    await UsageAsync(process, false);
+                    usage = true;
                     break;
             }
         }
 
-        return (flag, domount, reallymount, doexec, asnone, noauth, sleeptime);
+        return new Options(flag, domount, reallymount, doexec, asnone, noauth, sleeptime, usage);
+    }
+
+    // 9fs's generic case: 9fs host is srv -m host, and 9fs host mtpt is srv -m host host mtpt.
+    private static IReadOnlyList<string> Ninefs(IReadOnlyList<string> argv)
+    {
+        IReadOnlyList<string> rest = argv.Skip(1).ToArray();
+        return rest.Count switch
+        {
+            1 => ["srv", "-m", rest[0]],
+            2 => ["srv", "-m", rest[0], rest[0], rest[1]],
+            _ => argv,
+        };
+    }
+
+    private static async Task<Options> FlagsAsync(Process process, Arguments arguments)
+    {
+        Options options = ParseFlags(arguments);
+        if (options.Usage)
+        {
+            await UsageAsync(process, false);
+        }
+
+        return options;
     }
 
     // amount: fauth, and if the server gave an auth file, factotum proxied through it as the
@@ -368,4 +390,14 @@ public static class SrvCommand
         process.Exits("usage");
         return default!;
     }
+
+    internal readonly record struct Options(
+        MountFlags Flag,
+        bool Domount,
+        bool Reallymount,
+        bool Doexec,
+        bool Asnone,
+        bool Noauth,
+        int Sleeptime,
+        bool Usage);
 }

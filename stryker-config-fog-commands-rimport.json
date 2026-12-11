@@ -5,7 +5,8 @@
       "NinePSharp.Fog.Rc.Tests.csproj"
     ],
     "mutate": [
-      "**/Rimport.cs"
+      "**/Rimport.cs",
+      "**/Rimport.Arguments.cs"
     ],
     "mutation-level": "Standard",
     "additional-timeout": 300000,

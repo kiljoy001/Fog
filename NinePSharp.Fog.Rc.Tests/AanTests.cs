@@ -126,6 +126,46 @@ public sealed class AanTests : IAsyncLifetime
         Assert.Equal("back\n", await ReadExactAsync(init, clientOutRead, 5));
     }
 
+    [Fact]
+    public void TheFlagsChooseTheSideTheDebugAndTheMaximumTimeout()
+    {
+        Aan.Options options = Aan.Parse(["aan", "-c", "-d", "-m", "10", "tcp!host!564"]);
+
+        Assert.True(options.Client);
+        Assert.True(options.Debug);
+        Assert.Equal(10, options.MaxTo);
+        Assert.Equal("tcp!host!564", options.Address);
+        Assert.False(options.Usage);
+    }
+
+    [Fact]
+    public void NoMaximumTimeoutKeepsTheDay()
+    {
+        Aan.Options options = Aan.Parse(["aan", "netdir"]);
+
+        Assert.False(options.Client);
+        Assert.False(options.Debug);
+        Assert.Equal(24 * 3600, options.MaxTo);
+        Assert.Equal("netdir", options.Address);
+        Assert.False(options.Usage);
+    }
+
+    [Fact]
+    public void ANonNumberMaximumTimeoutIsZeroAsAtoiGivesIt()
+    {
+        Aan.Options options = Aan.Parse(["aan", "-m", "x", "netdir"]);
+
+        Assert.Equal(0, options.MaxTo);
+        Assert.False(options.Usage);
+    }
+
+    [Theory]
+    [InlineData("aan")]
+    [InlineData("aan", "one", "two")]
+    [InlineData("aan", "-z", "netdir")]
+    [InlineData("aan", "-m")]
+    public void BadFlagsOrArgumentsAreUsage(params string[] argv) => Assert.True(Aan.Parse(argv).Usage);
+
     private static async Task<string> ReadExactAsync(Process process, int fd, int count)
     {
         var data = new List<byte>();

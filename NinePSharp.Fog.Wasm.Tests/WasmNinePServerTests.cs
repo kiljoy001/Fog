@@ -1,3 +1,4 @@
+using System.Buffers.Binary;
 using System.Net.Sockets;
 using System.Runtime.InteropServices;
 using NinePSharp.Client;
@@ -119,6 +120,66 @@ public sealed class WasmNinePServerTests
         await Assert.ThrowsAsync<NinePException>(async () => await client.WalkAsync(root, 100, ["tmp"]));
         client.Dispose();
         await serving.WaitAsync(TimeSpan.FromSeconds(1));
+    }
+
+    [Fact]
+    public async Task StatReportsASpecAStreamAnOpenFileAndAWalkedPath()
+    {
+        Process init = await FogKernel.InMemory(new Dictionary<string, ProgramMain>()).BootAsync();
+        int zero = await init.CreateAsync("/tmp/zero", NinePConstants.ORDWR, 0b110_110_110);
+        if (zero != 0)
+        {
+            await init.DupAsync(zero, 0);
+            await init.CloseAsync(zero);
+        }
+
+        await init.CloseAsync(await init.CreateAsync("/tmp/f", NinePConstants.ORDWR, 0b110_110_110));
+        (NinePClient client, Task serving) = await ConnectAsync(init, "one");
+        uint root = client.GetNextFid();
+        await client.AttachAsync(root, NinePConstants.NoFid, "none", "one");
+
+        uint spec = client.GetNextFid();
+        await client.WalkAsync(root, spec, ["spec"]);
+        Assert.Equal("spec", (await client.StatAsync(spec)).Stat.Name);
+
+        uint stdin = client.GetNextFid();
+        await client.WalkAsync(root, stdin, ["stdin"]);
+        Assert.Equal("zero", (await client.StatAsync(stdin)).Stat.Name);
+
+        uint directory = client.GetNextFid();
+        await client.WalkAsync(root, directory, ["tmp"]);
+        Assert.Equal("tmp", (await client.StatAsync(directory)).Stat.Name);
+
+        uint file = client.GetNextFid();
+        await client.WalkAsync(root, file, ["tmp", "f"]);
+        await client.OpenAsync(file, NinePConstants.ORDWR);
+        Assert.Equal("f", (await client.StatAsync(file)).Stat.Name);
+
+        Stat none = Process.NullDir;
+        await client.WstatAsync(file, new Stat(0, none.Type, none.Dev, none.Qid, none.Mode, none.Atime, none.Mtime, none.Length, "f", none.Uid, none.Gid, none.Muid));
+        await client.FlushAsync(0xFFFF);
+        await Assert.ThrowsAsync<NinePException>(async () => await client.StatAsync(999));
+        client.Dispose();
+        await serving.WaitAsync(TimeSpan.FromSeconds(1));
+    }
+
+    [Fact]
+    public async Task DispatchRefusesAnUnknownMessageAndAMalformedStat()
+    {
+        Process init = await FogKernel.InMemory(new Dictionary<string, ProgramMain>()).BootAsync();
+        var server = new WasmNinePServer(init, [], "one");
+
+        Assert.IsType<Rerror>(await server.DispatchForFuzz(Frame(0x7f)));
+        Assert.IsType<Rerror>(await server.DispatchForFuzz(Frame((byte)MessageTypes.Tstat)));
+    }
+
+    private static byte[] Frame(byte type)
+    {
+        byte[] frame = new byte[7];
+        BinaryPrimitives.WriteUInt32LittleEndian(frame, 7);
+        frame[4] = type;
+        BinaryPrimitives.WriteUInt16LittleEndian(frame.AsSpan(5), 1);
+        return frame;
     }
 
     private static async Task<int> OpenDescriptorsAsync(Process init)

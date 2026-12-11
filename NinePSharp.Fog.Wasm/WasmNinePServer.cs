@@ -106,28 +106,33 @@ internal sealed class WasmNinePServer(Process process, byte[] spec, string token
         try
         {
             meter.Call();
-            return (MessageTypes)frame[4] switch
-            {
-                MessageTypes.Tversion => Version(new Tversion(frame)),
-                MessageTypes.Tattach => Attach(new Tattach(frame)),
-                MessageTypes.Twalk => await WalkAsync(new Twalk(frame)),
-                MessageTypes.Topen => await OpenAsync(new Topen(frame)),
-                MessageTypes.Tcreate => await CreateAsync(new Tcreate(frame)),
-                MessageTypes.Tread => await ReadAsync(new Tread(frame)),
-                MessageTypes.Twrite => await WriteAsync(new Twrite(frame)),
-                MessageTypes.Tclunk => await ClunkAsync(new Tclunk(frame)),
-                MessageTypes.Tremove => await RemoveAsync(new Tremove(frame)),
-                MessageTypes.Tstat => await StatAsync(new Tstat(frame)),
-                MessageTypes.Twstat => await WstatAsync(new Twstat(frame)),
-                MessageTypes.Tflush => new Rflush(tag),
-                _ => new Rerror(tag, "unsupported message"),
-            };
+            return await DispatchMessageAsync(frame, tag);
         }
         catch (Exception error)
         {
             return new Rerror(tag, error.Message);
         }
     }
+
+    // The one thing DispatchAsync routes to: the message's own handler, or the error for one this
+    // server does not speak.
+    private async Task<IMessage> DispatchMessageAsync(byte[] frame, ushort tag)
+        => (MessageTypes)frame[4] switch
+        {
+            MessageTypes.Tversion => Version(new Tversion(frame)),
+            MessageTypes.Tattach => Attach(new Tattach(frame)),
+            MessageTypes.Twalk => await WalkAsync(new Twalk(frame)),
+            MessageTypes.Topen => await OpenAsync(new Topen(frame)),
+            MessageTypes.Tcreate => await CreateAsync(new Tcreate(frame)),
+            MessageTypes.Tread => await ReadAsync(new Tread(frame)),
+            MessageTypes.Twrite => await WriteAsync(new Twrite(frame)),
+            MessageTypes.Tclunk => await ClunkAsync(new Tclunk(frame)),
+            MessageTypes.Tremove => await RemoveAsync(new Tremove(frame)),
+            MessageTypes.Tstat => await StatAsync(new Tstat(frame)),
+            MessageTypes.Twstat => await WstatAsync(new Twstat(frame)),
+            MessageTypes.Tflush => new Rflush(tag),
+            _ => new Rerror(tag, "unsupported message"),
+        };
 
     private IMessage Version(Tversion request)
     {
@@ -147,6 +152,34 @@ internal sealed class WasmNinePServer(Process process, byte[] spec, string token
         return new Rattach(request.Tag, root.Qid);
     }
 
+    // The root's spec and standard streams, which the helper's private 9P names and the namespace
+    // does not hold. A walk from another path, or of another name, is false and goes to the namespace.
+    private bool WalkSpecial(WalkState walk, string name, List<Qid> qids)
+    {
+        if (walk.Path != "/")
+        {
+            return false;
+        }
+
+        if (name == "spec")
+        {
+            walk.Spec = true;
+            walk.Path = "/spec";
+            qids.Add(new Qid(QidType.QTFILE, 0, 1));
+            return true;
+        }
+
+        if (name is not ("stdin" or "stdout" or "stderr"))
+        {
+            return false;
+        }
+
+        walk.Special = name == "stdin" ? 0 : name == "stdout" ? 1 : 2;
+        walk.Path = "/" + name;
+        qids.Add(new Qid(QidType.QTFILE, 0, (ulong)(100 + walk.Special)));
+        return true;
+    }
+
     private async Task<IMessage> WalkAsync(Twalk request)
     {
         if (!fids.TryGetValue(request.Fid, out Fid? from))
@@ -155,38 +188,24 @@ internal sealed class WasmNinePServer(Process process, byte[] spec, string token
         }
 
         var qids = new List<Qid>();
-        string path = from.Path;
-        bool spec = from.Spec;
-        int? special = from.Special;
+        var walk = new WalkState(from.Path, from.Spec, from.Special);
         foreach (string name in request.Wname)
         {
-            if (spec || special is not null)
+            if (walk.Spec || walk.Special is not null)
             {
                 return new Rerror(request.Tag, "not a directory");
             }
 
-            if (path == "/" && name == "spec")
+            if (WalkSpecial(walk, name, qids))
             {
-                spec = true;
-                path = "/spec";
-                qids.Add(new Qid(QidType.QTFILE, 0, 1));
                 continue;
             }
 
-            if (path == "/" && name is "stdin" or "stdout" or "stderr")
-            {
-                special = name == "stdin" ? 0 : name == "stdout" ? 1 : 2;
-                path = "/" + name;
-                qids.Add(new Qid(QidType.QTFILE, 0, (ulong)(100 + special)));
-                continue;
-            }
-
-            path = path.TrimEnd('/') + "/" + name;
-            Stat stat = await process.StatAsync(path);
-            qids.Add(stat.Qid);
+            walk.Path = walk.Path.TrimEnd('/') + "/" + name;
+            qids.Add((await process.StatAsync(walk.Path)).Qid);
         }
 
-        fids[request.NewFid] = new Fid(path, qids.Count > 0 ? qids[^1] : from.Qid, spec) { Special = special };
+        fids[request.NewFid] = new Fid(walk.Path, qids.Count > 0 ? qids[^1] : from.Qid, walk.Spec) { Special = walk.Special };
         return new Rwalk(request.Tag, [.. qids]);
     }
 
@@ -298,10 +317,24 @@ internal sealed class WasmNinePServer(Process process, byte[] spec, string token
             return new Rerror(request.Tag, "bad fid");
         }
 
-        Stat stat = fid.Spec ? new Stat(0, 0, 0, new Qid(QidType.QTFILE, 0, 1), 0, 0, 0, 0, "spec", "none", "none", "none") : fid.Special is { } special
-            ? await process.FStatAsync(special)
-            : fid.Fd is { } fd ? await process.FStatAsync(fd) : await process.StatAsync(fid.Path);
-        return new Rstat(request.Tag, stat);
+        return new Rstat(request.Tag, await StatOfAsync(fid));
+    }
+
+    // A spec or standard-stream fid is stat'ed without the namespace; an open fid by its descriptor;
+    // and a walked one by its path.
+    private async Task<Stat> StatOfAsync(Fid fid)
+    {
+        if (fid.Spec)
+        {
+            return new Stat(0, 0, 0, new Qid(QidType.QTFILE, 0, 1), 0, 0, 0, 0, "spec", "none", "none", "none");
+        }
+
+        if (fid.Special is { } special)
+        {
+            return await process.FStatAsync(special);
+        }
+
+        return fid.Fd is { } fd ? await process.FStatAsync(fd) : await process.StatAsync(fid.Path);
     }
 
     private async Task<IMessage> WstatAsync(Twstat request)
@@ -321,6 +354,15 @@ internal sealed class WasmNinePServer(Process process, byte[] spec, string token
         {
             await process.CloseAsync(fd);
         }
+    }
+
+    private sealed class WalkState(string path, bool spec, int? special)
+    {
+        public string Path { get; set; } = path;
+
+        public bool Spec { get; set; } = spec;
+
+        public int? Special { get; set; } = special;
     }
 
     private sealed class Fid(string path, Qid qid, bool spec)

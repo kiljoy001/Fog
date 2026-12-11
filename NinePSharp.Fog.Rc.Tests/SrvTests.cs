@@ -2,8 +2,10 @@ using System.Net;
 using System.Net.Sockets;
 using System.Text;
 using Microsoft.Extensions.Logging.Abstractions;
+using NinePSharp.Fog.Commands;
 using NinePSharp.Fog.Kernel;
 using NinePSharp.Fog.Rc.Tests.Support;
+using NinePSharp.Namespaces;
 using NinePSharp.Parser;
 using NinePSharp.Server;
 using NinePSharp.Server.FileSystem;
@@ -189,6 +191,62 @@ public sealed class SrvTests : IAsyncLifetime
             Assert.Equal($"race {i}\n", await ReadAsync($"/n/r{i}/race{i}"));
         }
     }
+
+    [Fact]
+    public void EveryMountFlagSetsItsOrderAndMounts()
+    {
+        SrvCommand.Options options = SrvCommand.ParseFlags(new Arguments(["srv", "-abcCm", "host"]));
+
+        Assert.Equal(MountFlags.Replace | MountFlags.After | MountFlags.Before | MountFlags.Create | MountFlags.Cache, options.Flag);
+        Assert.True(options.Domount);
+        Assert.True(options.Reallymount);
+        Assert.False(options.Usage);
+    }
+
+    [Fact]
+    public void TheOtherFlagsChooseTheExecTheNoneTheNoauthAndTheSleep()
+    {
+        SrvCommand.Options options = SrvCommand.ParseFlags(new Arguments(["srv", "-eNrs", "5", "host"]));
+
+        Assert.True(options.Doexec);
+        Assert.True(options.Asnone);
+        Assert.True(options.Noauth);
+        Assert.Equal(5, options.Sleeptime);
+        Assert.False(options.Usage);
+    }
+
+    [Fact]
+    public void QuietMountsWhatItPostsWithoutTheMount()
+    {
+        SrvCommand.Options options = SrvCommand.ParseFlags(new Arguments(["srv", "-mq", "host"]));
+
+        Assert.True(options.Domount);
+        Assert.False(options.Reallymount);
+    }
+
+    [Fact]
+    public void APlainNIsNoauthAndRDoesNothing()
+    {
+        SrvCommand.Options options = SrvCommand.ParseFlags(new Arguments(["srv", "-nr", "host"]));
+
+        Assert.True(options.Noauth);
+        Assert.False(options.Asnone);
+        Assert.False(options.Usage);
+    }
+
+    [Fact]
+    public void ANonNumberSleepIsZeroAsAtoiGivesIt()
+    {
+        SrvCommand.Options options = SrvCommand.ParseFlags(new Arguments(["srv", "-s", "x", "host"]));
+
+        Assert.Equal(0, options.Sleeptime);
+        Assert.False(options.Usage);
+    }
+
+    [Theory]
+    [InlineData("srv", "-z", "host")]
+    [InlineData("srv", "-s")]
+    public void BadFlagsAreUsage(params string[] argv) => Assert.True(SrvCommand.ParseFlags(new Arguments(argv)).Usage);
 
     private async Task<string> ReadAsync(string path)
     {

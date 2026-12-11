@@ -10,172 +10,216 @@ namespace NinePSharp.Fog.Commands;
 // rconnect's protocol, send it a script that runs exportfs on the tree, and mount the
 // resulting 9P conversation.  The mount is unauthenticated: tlssrv authenticated the
 // call and exportfs serves as the user it became.
-public static class Rimport
+public static partial class Rimport
 {
     private const string Usage = "usage: rimport [-abcCnq] [-s name] [-u user] [-k keypattern] [-p] [-t timeout] host tree [mountpoint]\n";
 
-    public static async Task MainAsync(Process process, IReadOnlyList<string> argv)
+    internal interface IRimportTransport
     {
-        var arguments = new Arguments(argv);
-        MountFlags flag = MountFlags.Replace;
-        bool qflag = false, aan = false;
-        string sname = string.Empty, user = string.Empty, keyspec = string.Empty;
-        int timeout = 0;
-        foreach (char c in arguments.Flags())
+        Task<int> DialAsync(Process process, string address);
+
+        Task<AuthInfo> AuthenticateAsync(Process process, int data, string keys);
+
+        Task<Stream> StartTlsAsync(Process process, int data, Process holder, byte[] secret, CancellationToken cancellationToken);
+
+        Task MountAsync(Process process, int fd, string mountPoint, MountFlags flags);
+    }
+
+    public static Task MainAsync(Process process, IReadOnlyList<string> argv)
+        => MainAsync(process, argv, RealTransport.Instance);
+
+    // The command with its connection steps injected, so a test drives the whole of it without a
+    // network or a factotum.
+    internal static async Task MainAsync(Process process, IReadOnlyList<string> argv, IRimportTransport transport)
+    {
+        Options options = Parse(argv);
+        if (!await CheckAsync(process, options))
         {
-            switch (c)
-            {
-                case 'a':
-                    flag |= MountFlags.After;
-                    break;
-                case 'b':
-                    flag |= MountFlags.Before;
-                    break;
-                case 'c':
-                    flag |= MountFlags.Create;
-                    break;
-                case 'C':
-                    flag |= MountFlags.Cache;
-                    break;
-                case 'n':
-                    break;
-                case 'q':
-                    qflag = true;
-                    break;
-                case 's':
-                    string service = arguments.Value() ?? await UsageAsync(process);
-                    int slash = service.LastIndexOf('/');
-                    sname = slash < 0 ? service : service[(slash + 1)..];
-                    break;
-                case 'u':
-                    user = arguments.Value() ?? await UsageAsync(process);
-                    break;
-                case 'k':
-                    keyspec = arguments.Value() ?? await UsageAsync(process);
-                    break;
-                case 'p':
-                    aan = true;
-                    break;
-                case 't':
-                    _ = int.TryParse(arguments.Value() ?? await UsageAsync(process), out timeout);
-                    break;
-                default:
-                    await UsageAsync(process);
-                    break;
-            }
+            return;
         }
 
-        IReadOnlyList<string> rest = arguments.Rest();
-        if (rest.Count is not (2 or 3)
-            || (flag & (MountFlags.After | MountFlags.Before)) == (MountFlags.After | MountFlags.Before))
+        using var deadline = options.Timeout > 0 ? new CancellationTokenSource(TimeSpan.FromSeconds(options.Timeout)) : new CancellationTokenSource();
+        Session? session = await ConnectAsync(process, options, transport, deadline.Token);
+        if (session is not null)
+        {
+            await ServeAsync(process, options, session, transport, deadline.Token);
+        }
+
+        process.Exits(null);
+    }
+
+    // Usage and -p end the command before any connection; both exit, so this only returns true for
+    // a command that can go on.
+    private static async Task<bool> CheckAsync(Process process, Options options)
+    {
+        if (options.Usage)
         {
             await UsageAsync(process);
         }
 
-        if (aan)
+        if (options.Aan)
         {
-            await FailAsync(process, qflag, "rimport: -p: aan is not in this Fog", "aan");
+            await FailAsync(process, options.Quiet, "rimport: -p: aan is not in this Fog", "aan");
         }
 
-        string host = rest[0];
-        string tree = rest[1];
-        string mountPoint = rest.Count == 3 ? rest[2] : tree;
+        return true;
+    }
 
-        using var deadline = timeout > 0 ? new CancellationTokenSource(TimeSpan.FromSeconds(timeout)) : new CancellationTokenSource();
-        CancellationToken cancellationToken = deadline.Token;
-
-        int data;
-        try
+    // Dial, authenticate through factotum, and start TLS on the connection; null when one of the
+    // three failed and has already printed rimport's message.
+    private static async Task<Session?> ConnectAsync(
+        Process process,
+        Options options,
+        IRimportTransport transport,
+        CancellationToken cancellationToken)
+    {
+        int data = await DialAsync(process, options, transport);
+        if (data < 0)
         {
-            data = await Net.DialAsync(process, Net.Netmkaddr(host, "tcp", "rcpu"));
-        }
-        catch (SyscallException error)
-        {
-            await FailAsync(process, qflag, $"rimport: dial {host}: {error.Message}", $"dial: {error.Message}");
-            return;
-        }
-
-        string keys = "proto=p9any role=client";
-        if (user.Length != 0)
-        {
-            keys += $" user={user}";
+            return null;
         }
 
-        if (keyspec.Length != 0)
+        AuthInfo? ai = await AuthenticateAsync(process, options, data, transport);
+        if (ai is null)
         {
-            keys += $" {keyspec}";
-        }
-
-        AuthInfo ai;
-        try
-        {
-            ai = await Libauth.AuthProxyAsync(process, data, null, keys);
-        }
-        catch (SyscallException error)
-        {
-            await process.CloseAsync(data);
-            await FailAsync(process, qflag, $"rimport: auth_proxy: {error.Message}", "auth_proxy");
-            return;
+            return null;
         }
 
         Process holder = process.ForkProcess(
             RforkFlags.Proc | RforkFlags.Fdg | RforkFlags.Nameg,
-            child => Task.Delay(Timeout.Infinite));
-        var transport = new Fdstream(process, data) { Reader = holder, Writer = holder };
-        Stream conversation;
+            child => Task.Delay(System.Threading.Timeout.Infinite));
+        Stream? conversation = await StartTlsAsync(process, options, data, holder, ai.Secret, transport, cancellationToken);
+        return conversation is null ? null : new Session(holder, data, conversation);
+    }
+
+    private static async Task<int> DialAsync(Process process, Options options, IRimportTransport transport)
+    {
         try
         {
-            conversation = await P9PskTls.ConnectAsync(transport, ai.Secret, cancellationToken);
-        }
-        catch (Exception error) when (error is IOException or Org.BouncyCastle.Tls.TlsException or OperationCanceledException)
-        {
-            holder.Kill();
-            await process.CloseAsync(data);
-            await FailAsync(process, qflag, $"rimport: tls: {error.Message}", "tls");
-            return;
-        }
-
-        string script = $"exec /bin/exportfs -r {Quote(tree)}\n";
-        byte[] bytes = Encoding.UTF8.GetBytes(script);
-        try
-        {
-            await conversation.WriteAsync(Encoding.UTF8.GetBytes($"{bytes.Length,7}\n"), cancellationToken);
-            await conversation.WriteAsync(bytes, cancellationToken);
-            await conversation.FlushAsync(cancellationToken);
-        }
-        catch (Exception error) when (error is IOException or OperationCanceledException)
-        {
-            await process.CloseAsync(data);
-            await FailAsync(process, qflag, $"rimport: sendscript: {error.Message}", "sendscript");
-            return;
-        }
-
-        int sfd = process.InstallStream(conversation);
-        if (sname.Length != 0)
-        {
-            try
-            {
-                await PostAsync(process, $"/srv/{sname}", sfd);
-            }
-            catch (SyscallException error)
-            {
-                holder.Kill();
-                await process.CloseAsync(sfd);
-                await FailAsync(process, qflag, $"rimport: {error.Message}", "srv");
-                return;
-            }
-        }
-
-        try
-        {
-            await process.MountAsync(sfd, -1, mountPoint, flag, string.Empty);
+            return await transport.DialAsync(process, Net.Netmkaddr(options.Host, "tcp", "rcpu"));
         }
         catch (SyscallException error)
         {
-            await FailAsync(process, qflag, $"rimport {host} {tree}: mount failed: {error.Message}", "mount");
+            await FailAsync(process, options.Quiet, $"rimport: dial {options.Host}: {error.Message}", $"dial: {error.Message}");
+            return -1;
+        }
+    }
+
+    private static async Task<AuthInfo?> AuthenticateAsync(Process process, Options options, int data, IRimportTransport transport)
+    {
+        try
+        {
+            return await transport.AuthenticateAsync(process, data, Keys(options.User, options.Keyspec));
+        }
+        catch (SyscallException error)
+        {
+            await process.CloseAsync(data);
+            await FailAsync(process, options.Quiet, $"rimport: auth_proxy: {error.Message}", "auth_proxy");
+            return null;
+        }
+    }
+
+    private static async Task<Stream?> StartTlsAsync(
+        Process process,
+        Options options,
+        int data,
+        Process holder,
+        byte[] secret,
+        IRimportTransport transport,
+        CancellationToken cancellationToken)
+    {
+        try
+        {
+            return await transport.StartTlsAsync(process, data, holder, secret, cancellationToken);
+        }
+        catch (Exception error) when (TlsFailure(error))
+        {
+            holder.Kill();
+            await process.CloseAsync(data);
+            await FailAsync(process, options.Quiet, $"rimport: tls: {error.Message}", "tls");
+            return null;
+        }
+    }
+
+    private static bool TlsFailure(Exception error)
+        => error is IOException or OperationCanceledException or Org.BouncyCastle.Tls.TlsException;
+
+    // The script, the /srv post and the mount, in rimport's order; a failed step has printed its
+    // message and ends the command.
+    private static async Task ServeAsync(
+        Process process,
+        Options options,
+        Session session,
+        IRimportTransport transport,
+        CancellationToken cancellationToken)
+    {
+        if (!await SendScriptAsync(process, options, session, cancellationToken))
+        {
+            return;
         }
 
-        process.Exits(null);
+        int sfd = process.InstallStream(session.Conversation);
+        if (!await PostServiceAsync(process, options, session, sfd))
+        {
+            return;
+        }
+
+        await MountAsync(process, options, sfd, transport);
+    }
+
+    private static async Task<bool> SendScriptAsync(Process process, Options options, Session session, CancellationToken cancellationToken)
+    {
+        byte[] bytes = Encoding.UTF8.GetBytes(Script(options.Tree));
+        try
+        {
+            await session.Conversation.WriteAsync(Encoding.UTF8.GetBytes($"{bytes.Length,7}\n"), cancellationToken);
+            await session.Conversation.WriteAsync(bytes, cancellationToken);
+            await session.Conversation.FlushAsync(cancellationToken);
+            return true;
+        }
+        catch (Exception error) when (error is IOException or OperationCanceledException)
+        {
+            await process.CloseAsync(session.Data);
+            await FailAsync(process, options.Quiet, $"rimport: sendscript: {error.Message}", "sendscript");
+            return false;
+        }
+    }
+
+    private static async Task<bool> PostServiceAsync(Process process, Options options, Session session, int sfd)
+    {
+        if (options.Service.Length == 0)
+        {
+            return true;
+        }
+
+        try
+        {
+            await PostAsync(process, $"/srv/{options.Service}", sfd);
+            return true;
+        }
+        catch (SyscallException error)
+        {
+            session.Holder.Kill();
+            await process.CloseAsync(sfd);
+            await FailAsync(process, options.Quiet, $"rimport: {error.Message}", "srv");
+            return false;
+        }
+    }
+
+    private static async Task MountAsync(Process process, Options options, int sfd, IRimportTransport transport)
+    {
+        try
+        {
+            await transport.MountAsync(process, sfd, options.MountPoint, options.Flag);
+        }
+        catch (SyscallException error)
+        {
+            await FailAsync(
+                process,
+                options.Quiet,
+                $"rimport {options.Host} {options.Tree}: mount failed: {error.Message}",
+                "mount");
+        }
     }
 
     // post: the fd's number written in a new /srv file, as srv's post does.
@@ -199,12 +243,6 @@ public static class Rimport
             await process.CloseAsync(file);
         }
     }
-
-    // rc's own quoting: a word in single quotes, a quote doubled inside.
-    private static string Quote(string word)
-        => word.Length == 0 || word.Any(c => c <= ' ' || "`^#*[]=|\\?${}()'<>&;".Contains(c, StringComparison.Ordinal))
-            ? $"'{word.Replace("'", "''", StringComparison.Ordinal)}'"
-            : word;
 
     private static async Task FailAsync(Process process, bool qflag, string message, string status)
     {
@@ -237,4 +275,44 @@ public static class Rimport
         process.Exits("usage");
         return default!;
     }
+
+    internal readonly record struct Options(
+        MountFlags Flag,
+        bool Quiet,
+        bool Aan,
+        string Service,
+        string User,
+        string Keyspec,
+        int Timeout,
+        string Host,
+        string Tree,
+        string MountPoint,
+        bool Usage);
+
+    // The real rcpu connection: Net's dial, factotum's auth proxy, p9psk TLS, and the kernel's mount.
+    internal sealed class RealTransport : IRimportTransport
+    {
+        public static RealTransport Instance { get; } = new();
+
+        public Task<int> DialAsync(Process process, string address) => Net.DialAsync(process, address);
+
+        public Task<AuthInfo> AuthenticateAsync(Process process, int data, string keys)
+            => Libauth.AuthProxyAsync(process, data, null, keys);
+
+        public async Task<Stream> StartTlsAsync(
+            Process process,
+            int data,
+            Process holder,
+            byte[] secret,
+            CancellationToken cancellationToken)
+        {
+            var stream = new Fdstream(process, data) { Reader = holder, Writer = holder };
+            return await P9PskTls.ConnectAsync(stream, secret, cancellationToken);
+        }
+
+        public async Task MountAsync(Process process, int fd, string mountPoint, MountFlags flags)
+            => await process.MountAsync(fd, -1, mountPoint, flags, string.Empty);
+    }
+
+    private sealed record Session(Process Holder, int Data, Stream Conversation);
 }

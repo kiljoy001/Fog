@@ -21,8 +21,22 @@ public static class Aan
 
     public static async Task MainAsync(Process process, IReadOnlyList<string> argv)
     {
+        Options options = Parse(argv);
+        if (options.Usage)
+        {
+            await UsageAsync(process);
+        }
+
+        var tunnel = new Tunnel(process, options.Address, options.Client, options.MaxTo, options.Debug);
+        await tunnel.RunAsync();
+        process.Exits(null);
+    }
+
+    // ARGBEGIN's flags: -c, -d and -m maxto, and exactly one dialstring or netdir.
+    internal static Options Parse(IReadOnlyList<string> argv)
+    {
         var arguments = new Arguments(argv);
-        bool client = false, debug = false;
+        bool client = false, debug = false, usage = false;
         int maxto = MaxTo;
         foreach (char c in arguments.Flags())
         {
@@ -35,23 +49,25 @@ public static class Aan
                     debug = true;
                     break;
                 case 'm':
-                    _ = int.TryParse(arguments.Value() ?? await UsageAsync(process), out maxto);
+                    string? value = arguments.Value();
+                    if (value is null)
+                    {
+                        usage = true;
+                    }
+                    else
+                    {
+                        _ = int.TryParse(value, out maxto);
+                    }
+
                     break;
                 default:
-                    await UsageAsync(process);
+                    usage = true;
                     break;
             }
         }
 
         IReadOnlyList<string> rest = arguments.Rest();
-        if (rest.Count != 1)
-        {
-            await UsageAsync(process);
-        }
-
-        var tunnel = new Tunnel(process, client ? rest[0] : rest[0], client, maxto, debug);
-        await tunnel.RunAsync();
-        process.Exits(null);
+        return new Options(client, debug, maxto, rest.Count == 1 ? rest[0] : string.Empty, usage || rest.Count != 1);
     }
 
     private static async Task<string> UsageAsync(Process process)
@@ -67,6 +83,8 @@ public static class Aan
         process.Exits("usage");
         return default!;
     }
+
+    internal readonly record struct Options(bool Client, bool Debug, int MaxTo, string Address, bool Usage);
 
     private sealed class Tunnel
     {

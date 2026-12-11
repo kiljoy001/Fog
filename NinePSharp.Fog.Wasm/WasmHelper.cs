@@ -54,22 +54,48 @@ internal static class WasmHelper
         using var stop = new CancellationTokenSource();
         Task serving = server.ServeAsync(stream, stop.Token);
 
-        string[] helperArgs =
+        using var helper = StartHelper(HelperArguments(helperPath, pair[1], token, parentPipe[0]));
+        CloseNative(pair[1]);
+        CloseNative(parentPipe[0]);
+        Running[helper.Id] = helper;
+        SetReaper(process, helper);
+
+        Task<string> errorTask = helper.StandardError.ReadToEndAsync();
+        Task exited = helper.WaitForExitAsync();
+        await AwaitExitAsync(process, exited, limits);
+
+        string error = await errorTask;
+        await exited;
+        Running.TryRemove(helper.Id, out _);
+        CloseNative(parentPipe[1]);
+        stop.Cancel();
+        parent.Dispose();
+        await stream.DisposeAsync();
+        await serving.WaitAsync(TimeSpan.FromSeconds(5));
+        return ClassifyExit(process, helper.ExitCode, error);
+    }
+
+    // The helper's arguments: its 9P socket, the token Attach must name, its pipe back to this
+    // process, and this process's pid.
+    private static string[] HelperArguments(string helperPath, int socket, string token, int parent)
+        =>
         [
-            helperPath, "--fd", pair[1].ToString(System.Globalization.CultureInfo.InvariantCulture),
+            helperPath, "--fd", socket.ToString(System.Globalization.CultureInfo.InvariantCulture),
             "--token", token,
-            "--parent-fd", parentPipe[0].ToString(System.Globalization.CultureInfo.InvariantCulture),
+            "--parent-fd", parent.ToString(System.Globalization.CultureInfo.InvariantCulture),
             "--parent", Environment.ProcessId.ToString(System.Globalization.CultureInfo.InvariantCulture),
         ];
-        using var helper = System.Diagnostics.Process.Start(new ProcessStartInfo("dotnet", helperArgs)
+
+    private static System.Diagnostics.Process StartHelper(string[] arguments)
+        => System.Diagnostics.Process.Start(new ProcessStartInfo("dotnet", arguments)
         {
             UseShellExecute = false,
             RedirectStandardError = true,
         }) ?? throw new SyscallException(Errors.BadExec);
-        CloseNative(pair[1]);
-        CloseNative(parentPipe[0]);
-        Running[helper.Id] = helper;
-        process.SetReaper(async _ =>
+
+    // A kill ends the helper's tree; the reap waits no longer than its bound for the helper to go.
+    private static void SetReaper(KernelProcess process, System.Diagnostics.Process helper)
+        => process.SetReaper(async _ =>
         {
             try
             {
@@ -86,35 +112,30 @@ internal static class WasmHelper
             }
         });
 
-        Task<string> errorTask = helper.StandardError.ReadToEndAsync();
-        Task exited = helper.WaitForExitAsync();
-        if (limits?.WallTime is { } wall)
+    // A wall-time limit reaps the guest if its helper outlives it.
+    private static async Task AwaitExitAsync(KernelProcess process, Task exited, WasmLimits? limits)
+    {
+        if (limits?.WallTime is { } wall && await Task.WhenAny(exited, Task.Delay(wall)) != exited)
         {
-            if (await Task.WhenAny(exited, Task.Delay(wall)) != exited)
-            {
-                await process.ReapAsync("timeout");
-            }
+            await process.ReapAsync("timeout");
         }
+    }
 
-        string error = await errorTask;
-        await exited;
-        Running.TryRemove(helper.Id, out _);
-        CloseNative(parentPipe[1]);
-        stop.Cancel();
-        parent.Dispose();
-        await stream.DisposeAsync();
-        await serving.WaitAsync(TimeSpan.FromSeconds(5));
-        if (helper.ExitCode == 125 && error.StartsWith("wasm-limit: ", StringComparison.Ordinal))
+    // The helper's status as a command's: its limit or trap text, kill if this process was reaped,
+    // an empty status for zero, or wasm-exit and the code.
+    private static string ClassifyExit(KernelProcess process, int exitCode, string error)
+    {
+        if (exitCode == 125 && error.StartsWith("wasm-limit: ", StringComparison.Ordinal))
         {
             return error["wasm-limit: ".Length..].TrimEnd();
         }
 
-        if (helper.ExitCode == 134 && error.StartsWith("wasm-trap: ", StringComparison.Ordinal))
+        if (exitCode == 134 && error.StartsWith("wasm-trap: ", StringComparison.Ordinal))
         {
             return error.TrimEnd();
         }
 
-        return process.IsReaped() ? "kill" : helper.ExitCode == 0 ? string.Empty : $"wasm-exit {helper.ExitCode}";
+        return process.IsReaped() ? "kill" : exitCode == 0 ? string.Empty : $"wasm-exit {exitCode}";
     }
 
     private static async Task<IReadOnlyList<string>> EnvironmentAsync(KernelProcess process)

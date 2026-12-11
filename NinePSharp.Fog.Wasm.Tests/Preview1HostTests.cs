@@ -21,4 +21,16 @@ public sealed class Preview1HostTests
     [Fact]
     public void TheResourceFullErrorIsTheKernelsOwnString()
         => Assert.Equal(Errors.NoSpace, "file system full");
+
+    [Theory]
+    [InlineData(Errors.BadFd, (int)Errno.Badf)]
+    [InlineData(Errors.NotSupported, (int)Errno.Notsup)]
+    [InlineData(Errors.IsDirectory, (int)Errno.Isdir)]
+    [InlineData(Errors.NegativeOffset, (int)Errno.Inval)]
+    [InlineData(Errors.TooLong, (int)Errno.Nametoolong)]
+    [InlineData(Errors.BlankName, (int)Errno.Inval)]
+    [InlineData(Errors.NoSpace, (int)Errno.Nospc)]
+    [InlineData("has children", (int)Errno.Notempty)]
+    public void EveryExactTableEntryMaps(string error, int errno)
+        => Assert.Equal((Errno)errno, Preview1Host.Map(error));
 }
