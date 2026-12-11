@@ -91,6 +91,13 @@ async function driveReplace(json) {
 window.halathaDrive = {
   async list() { return JSON.stringify(await driveList()); },
   replace: driveReplace,
+  async export() { return JSON.stringify(await driveList()); },
+  import: driveReplace,
+  async clear() {
+    const root = await navigator.storage.getDirectory();
+    await root.removeEntry(DRIVE_FOLDER, { recursive: true }).catch(() => {});
+    return true;
+  },
 };
 
 const fog = {

@@ -130,6 +130,19 @@ try {
   }
 
   await waitText('ram/n/local/m1.evidence', 'first\nsecond\n', 'reload persistence');
+
+  const archive = await page.evaluate(() => window.halathaDrive.export());
+  await page.evaluate(() => window.halathaDrive.clear());
+  await page.reload({ waitUntil: 'domcontentloaded', timeout: 60000 });
+  await page.waitForFunction(() => window.fogVps?.ready === true, null, { timeout: 120000 });
+  await waitMissing('ram/n/local/m1.evidence', 'clear drive');
+
+  await page.evaluate((json) => window.halathaDrive.import(json), archive);
+  await page.reload({ waitUntil: 'domcontentloaded', timeout: 60000 });
+  await page.waitForFunction(() => window.fogVps?.ready === true, null, { timeout: 120000 });
+  await waitText('ram/n/local/m1.evidence', 'first\nsecond\n', 'import drive');
+  console.log('DRIVE EXPORT/IMPORT PASS');
+
   const stats = await page.evaluate(() => window.fogHost.stats());
   if (stats.pending !== 0) throw new Error(`pending requests: ${JSON.stringify(stats)}`);
   if (errors.length) throw new Error(errors.join('\n'));
