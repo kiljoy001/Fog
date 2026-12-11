@@ -39,6 +39,20 @@ cat /n/host/proof > /home/nhost.evidence
 echo done > /home/m1.done
 """ + "\n";
 
+    // The user-drive exit test runs this from /n/host; it is a read-only
+    // fixture, not a write API. It assumes the drive already exists.
+    public static readonly string DriveTestScript = """
+echo first > /n/local/m1
+echo second >> /n/local/m1
+cat /n/local/m1 > /n/local/m1.evidence
+dd -if /n/local/m1 -of /n/local/range -bs 1 -skip 6 -count 6
+dd -if /n/local/m1 -of /n/local/write -bs 1 -skip 0 -count 6
+dd -if /n/local/write -of /n/local/m1 -bs 1 -seek 0 -count 2
+cat /n/local/m1 > /n/local/m1.offset
+rm /n/local/m1 /n/local/range /n/local/write
+echo done > /n/local/drive.done
+""" + "\n";
+
     private static readonly string[] Directories =
     [
         "host", "host/clip", "host/downloads", "host/fetch", "host/fido",
@@ -53,7 +67,7 @@ echo done > /home/m1.done
         "host/clock", "host/time", "host/net/status", "host/notice", "host/usb/devices",
         "host/clip/text", "host/clip/inbox.new", "host/downloads/ctl",
         "host/uploads/ctl", "host/fetch/ctl", "host/ready", "n/host/ready",
-        "ready", "host/ram-tree-test.rc",
+        "ready", "host/ram-tree-test.rc", "host/drive-test.rc",
     ];
 
     private static readonly string[] WritableTrees = ["home", "tmp", "var", "n"];
@@ -79,6 +93,7 @@ echo done > /home/m1.done
                 "host/net/status" => "online\n"u8.ToArray(),
                 "host/notice" => Encoding.UTF8.GetBytes(Notice),
                 "host/ram-tree-test.rc" => Encoding.UTF8.GetBytes(RamTreeTestScript),
+                "host/drive-test.rc" => Encoding.UTF8.GetBytes(DriveTestScript),
                 _ => [],
             };
             await WriteFile(process, Combine(root, file), content);
