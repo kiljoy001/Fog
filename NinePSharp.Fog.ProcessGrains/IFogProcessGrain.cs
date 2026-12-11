@@ -12,7 +12,7 @@ public interface IFogProcessGrain : IGrainWithStringKey
     Task<FogProcessState> ExecAsync(string path, string[] argv);
 
     /// <summary>Waits for one child and returns its terminal message.</summary>
-    Task<FogWaitmsgModel> WaitAsync();
+    Task<FogWaitmsgModel> WaitAsync(CancellationToken cancellationToken);
 
     /// <summary>Posts a note, or kills the process when the note is kill.</summary>
     Task<FogWaitmsgModel> KillAsync(string note);
@@ -22,4 +22,16 @@ public interface IFogProcessGrain : IGrainWithStringKey
 
     /// <summary>Gets the durable state.</summary>
     Task<FogProcessState> GetStateAsync();
+
+    /// <summary>Records a child this process will wait for.</summary>
+    Task AdoptAsync(long childPid);
+
+    /// <summary>Delivers one child's terminal message to this process.</summary>
+    Task DeliverWaitAsync(FogWaitmsgModel message);
+
+    /// <summary>Ends the process with a status and notifies its parent.</summary>
+    Task ExitAsync(string status);
+
+    /// <summary>Gets the silo this activation is running on.</summary>
+    Task<string> GetHostAsync();
 }

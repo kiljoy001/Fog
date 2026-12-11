@@ -22,4 +22,9 @@
     <ProjectReference Include="..\NinePSharp.Fog.Kernel\NinePSharp.Fog.Kernel.csproj" />
   </ItemGroup>
 
+  <ItemGroup>
+    <Compile Include="..\NinePSharp.Fog.Namespaces.Tests\Support\ITestApplicationGrain.cs" Link="Support\ITestApplicationGrain.cs" />
+    <Compile Include="..\NinePSharp.Fog.Namespaces.Tests\Support\TestApplicationGrain.cs" Link="Support\TestApplicationGrain.cs" />
+  </ItemGroup>
+
 </Project>

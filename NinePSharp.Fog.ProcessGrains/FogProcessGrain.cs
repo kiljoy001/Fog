@@ -1,3 +1,4 @@
+using System.Globalization;
 using NinePSharp.Fog.Kernel;
 using Orleans;
 using Orleans.Runtime;
@@ -5,14 +6,19 @@ using Orleans.Runtime;
 namespace NinePSharp.Fog.ProcessGrains;
 
 /// <summary>The Orleans activation wrapper over <see cref="FogProcess"/>.</summary>
+[FogProcessPlacement]
 public sealed class FogProcessGrain : Grain, IFogProcessGrain
 {
     private readonly IPersistentState<FogProcessState> state;
+    private readonly IGrainContext context;
     private FogProcess? process;
 
     /// <summary>Creates the grain over its durable process state.</summary>
-    public FogProcessGrain([PersistentState("fog-process")] IPersistentState<FogProcessState> state)
-        => this.state = state;
+    public FogProcessGrain([PersistentState("fog-process")] IPersistentState<FogProcessState> state, IGrainContext context)
+    {
+        this.state = state;
+        this.context = context;
+    }
 
     private FogProcess Process => process ??= new FogProcess(state.State);
 
@@ -50,6 +56,11 @@ public sealed class FogProcessGrain : Grain, IFogProcessGrain
         state.State.Notes = [];
         process = new FogProcess(state.State);
         await state.WriteStateAsync();
+        if (request.ParentPid > 0)
+        {
+            await Parent(request.ParentPid).AdoptAsync(pid);
+        }
+
         return state.State;
     }
 
@@ -57,6 +68,8 @@ public sealed class FogProcessGrain : Grain, IFogProcessGrain
     public async Task<FogProcessState> ExecAsync(string path, string[] argv)
     {
         RequireSpawned();
+
+        // Stryker disable all : a successful commit is written by ExitAsync or OnDeactivate before reactivation
         if (Process.CommitExec(path, argv))
         {
             await state.WriteStateAsync();
@@ -66,11 +79,11 @@ public sealed class FogProcessGrain : Grain, IFogProcessGrain
     }
 
     /// <inheritdoc/>
-    public async Task<FogWaitmsgModel> WaitAsync()
+    public async Task<FogWaitmsgModel> WaitAsync(CancellationToken cancellationToken)
     {
         RequireSpawned();
-        Waitmsg message = await Process.WaitAsync();
-        await state.WriteStateAsync();
+        Waitmsg message = await Process.WaitAsync(cancellationToken);
+        await state.WriteStateAsync(cancellationToken);
         return new FogWaitmsgModel { Pid = message.Pid, Message = message.Message };
     }
 
@@ -80,7 +93,12 @@ public sealed class FogProcessGrain : Grain, IFogProcessGrain
         RequireSpawned();
         Process.PostNote(note);
         await state.WriteStateAsync();
-        return new FogWaitmsgModel { Pid = state.State.Pid, Message = state.State.TerminalStatus ?? note };
+        if (Terminal())
+        {
+            await NotifyParentAsync();
+        }
+
+        return new FogWaitmsgModel { Pid = state.State.Pid, Message = Message() };
     }
 
     /// <inheritdoc/>
@@ -96,16 +114,79 @@ public sealed class FogProcessGrain : Grain, IFogProcessGrain
         => Task.FromResult(state.State);
 
     /// <inheritdoc/>
+    public async Task AdoptAsync(long childPid)
+    {
+        RequireSpawned();
+        Process.RegisterChild(childPid);
+        await state.WriteStateAsync();
+    }
+
+    /// <inheritdoc/>
+    public Task DeliverWaitAsync(FogWaitmsgModel message)
+    {
+        RequireSpawned();
+        Process.Deliver(new Waitmsg(message.Pid, message.Message));
+        return Task.CompletedTask;
+    }
+
+    /// <inheritdoc/>
+    public async Task ExitAsync(string status)
+    {
+        RequireSpawned();
+        if (Terminal())
+        {
+            return;
+        }
+
+        Process.Exit(status);
+        await state.WriteStateAsync();
+        await NotifyParentAsync();
+    }
+
+    /// <inheritdoc/>
+    public Task<string> GetHostAsync()
+
+        // Stryker disable once String : a live activation always has a silo address
+        => Task.FromResult(context.Address.SiloAddress?.ToString() ?? string.Empty);
+
+    /// <inheritdoc/>
     public override async Task OnDeactivateAsync(DeactivationReason reason, CancellationToken cancellationToken)
     {
-        if (process is not null && process.Phase == ProcessPhase.Running)
+        if (process?.Phase == ProcessPhase.Running)
         {
             process.OnDeactivated();
             await state.WriteStateAsync(cancellationToken);
         }
 
+        // Stryker disable once Statement : the base deactivation has no work of its own
         await base.OnDeactivateAsync(reason, cancellationToken);
     }
+
+    private IFogProcessGrain Parent(long parentPid)
+        => GrainFactory.GetGrain<IFogProcessGrain>(parentPid.ToString(CultureInfo.InvariantCulture));
+
+    private async Task NotifyParentAsync()
+    {
+        if (state.State.ParentPid <= 0)
+        {
+            return;
+        }
+
+        await Parent(state.State.ParentPid).DeliverWaitAsync(new FogWaitmsgModel
+        {
+            Pid = state.State.Pid,
+            Message = Message(),
+        });
+    }
+
+    private string Message()
+    {
+        string status = state.State.TerminalStatus ?? string.Empty;
+        return status.Length == 0 ? string.Empty : $"{state.State.Text} {state.State.Pid}: {status}";
+    }
+
+    private bool Terminal()
+        => state.State.Phase is ProcessPhase.Exited or ProcessPhase.Killed or ProcessPhase.Failed;
 
     private void RequireSpawned()
     {

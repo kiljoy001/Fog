@@ -16,6 +16,36 @@ public sealed class ProcessGroupPlannerTests
     }
 
     [Fact]
+    public void PlanRejectsANullParent()
+    {
+        Assert.Throws<ArgumentNullException>(() => ProcessGroupPlanner.Plan(null!, RforkFlags.Proc, () => 1));
+    }
+
+    [Fact]
+    public void PlanRejectsANullIdSource()
+    {
+        Assert.Throws<ArgumentNullException>(() => ProcessGroupPlanner.Plan(Parent, RforkFlags.Proc, null!));
+    }
+
+    [Fact]
+    public void EachPlanGetsFreshIdentities()
+    {
+        const RforkFlags flags = RforkFlags.Nameg | RforkFlags.Fdg | RforkFlags.Envg | RforkFlags.Noteg;
+        long next = 1000;
+
+        ProcessGroupIds first = ProcessGroupPlanner.Plan(Parent, flags, () => ++next);
+        ProcessGroupIds second = ProcessGroupPlanner.Plan(Parent, flags, () => ++next);
+
+        Assert.NotEqual(first.NamespaceGroupId, second.NamespaceGroupId);
+        Assert.NotEqual(first.DescriptorGroupId, second.DescriptorGroupId);
+        Assert.NotEqual(first.EnvironmentGroupId, second.EnvironmentGroupId);
+        Assert.NotEqual(first.NoteGroupId, second.NoteGroupId);
+        Assert.NotEmpty(first.NamespaceGroupId);
+        Assert.NotEmpty(first.DescriptorGroupId);
+        Assert.NotEmpty(first.EnvironmentGroupId);
+    }
+
+    [Fact]
     public void AForkWithoutGroupFlagsSharesEveryGroup()
     {
         ProcessGroupIds child = Plan(RforkFlags.Proc);

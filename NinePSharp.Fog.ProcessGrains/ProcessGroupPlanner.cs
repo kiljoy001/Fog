@@ -11,5 +11,19 @@ public static class ProcessGroupPlanner
     /// the parent.
     /// </summary>
     public static ProcessGroupIds Plan(ProcessGroupIds parent, RforkFlags flags, Func<long> nextId)
-        => throw new NotImplementedException();
+    {
+        ArgumentNullException.ThrowIfNull(parent);
+        ArgumentNullException.ThrowIfNull(nextId);
+        string namespaces = (flags & (RforkFlags.Nameg | RforkFlags.Cnameg)) != 0
+            ? $"ns-{nextId()}"
+            : parent.NamespaceGroupId;
+        string descriptors = (flags & (RforkFlags.Fdg | RforkFlags.Cfdg)) != 0
+            ? $"fd-{nextId()}"
+            : parent.DescriptorGroupId;
+        string environments = (flags & (RforkFlags.Envg | RforkFlags.Cenvg)) != 0
+            ? $"env-{nextId()}"
+            : parent.EnvironmentGroupId;
+        long notes = (flags & RforkFlags.Noteg) != 0 ? nextId() : parent.NoteGroupId;
+        return new ProcessGroupIds(namespaces, descriptors, environments, notes);
+    }
 }

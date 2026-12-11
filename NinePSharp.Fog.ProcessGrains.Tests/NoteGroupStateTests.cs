@@ -6,6 +6,23 @@ namespace NinePSharp.Fog.ProcessGrains.Tests;
 public sealed class NoteGroupStateTests
 {
     [Fact]
+    public void AddRejectsANonPositivePid()
+    {
+        var group = new NoteGroupState();
+
+        Assert.Throws<ArgumentOutOfRangeException>(() => group.Add(0));
+    }
+
+    [Fact]
+    public void PostRejectsABlankNote()
+    {
+        var group = new NoteGroupState();
+        group.Add(1);
+
+        Assert.ThrowsAny<ArgumentException>(() => group.Post(0, " "));
+    }
+
+    [Fact]
     public void PostExcludesTheSender()
     {
         var group = new NoteGroupState();

@@ -29,12 +29,29 @@ public sealed class EnvironmentGroupStateTests
     }
 
     [Fact]
+    public void SetRejectsABlankName()
+    {
+        var group = new EnvironmentGroupState();
+
+        Assert.ThrowsAny<ArgumentException>(() => group.Set(" ", "north"));
+    }
+
+    [Fact]
+    public void SetRejectsANullValue()
+    {
+        var group = new EnvironmentGroupState();
+
+        Assert.Throws<ArgumentNullException>(() => group.Set("region", null!));
+    }
+
+    [Fact]
     public void CopyIsIsolatedFromTheParent()
     {
         var parent = new EnvironmentGroupState();
         parent.Set("region", "north");
 
         EnvironmentGroupState child = parent.Copy();
+        Assert.Equal("north", child.Get("region"));
         child.Set("region", "south");
 
         Assert.Equal("north", parent.Get("region"));

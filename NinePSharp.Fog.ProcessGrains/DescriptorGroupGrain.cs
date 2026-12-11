@@ -5,23 +5,28 @@ namespace NinePSharp.Fog.ProcessGrains;
 /// <summary>The Orleans wrapper over <see cref="DescriptorGroupState"/>.</summary>
 public sealed class DescriptorGroupGrain : Grain, IDescriptorGroupGrain
 {
+    private readonly DescriptorGroupState group = new();
+
     /// <inheritdoc/>
     public Task<DescriptorSlotModel[]> SnapshotAsync()
-        => throw new NotImplementedException();
+        => Task.FromResult(group.Snapshot().ToArray());
 
     /// <inheritdoc/>
     public Task<DescriptorSlotModel> InstallAsync(string handle, bool closeOnExec)
-        => throw new NotImplementedException();
+        => Task.FromResult(group.Install(handle, closeOnExec));
 
     /// <inheritdoc/>
     public Task<DescriptorSlotModel?> GetAsync(int fd)
-        => throw new NotImplementedException();
+        => Task.FromResult(group.Get(fd));
 
     /// <inheritdoc/>
     public Task CloseAsync(int fd)
-        => throw new NotImplementedException();
+    {
+        group.Close(fd);
+        return Task.CompletedTask;
+    }
 
     /// <inheritdoc/>
     public Task<int> DuplicateAsync(int fd, int target)
-        => throw new NotImplementedException();
+        => Task.FromResult(group.Duplicate(fd, target));
 }

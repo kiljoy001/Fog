@@ -1,3 +1,4 @@
+using NinePSharp.Fog.Kernel;
 using Xunit;
 
 namespace NinePSharp.Fog.ProcessGrains.Tests;
@@ -42,6 +43,36 @@ public sealed class DescriptorGroupStateTests
         group.Close(slot.Number);
 
         Assert.Null(group.Get(slot.Number));
+    }
+
+    [Fact]
+    public void InstallRejectsANullHandle()
+    {
+        var group = new DescriptorGroupState();
+
+        Assert.Throws<ArgumentNullException>(() => group.Install(null!));
+    }
+
+    [Fact]
+    public void DuplicateWithTargetZeroUsesZero()
+    {
+        var group = new DescriptorGroupState();
+        DescriptorSlotModel slot = group.Install("file:/tmp/a");
+
+        int duplicate = group.Duplicate(slot.Number, 0);
+
+        Assert.Equal(0, duplicate);
+        Assert.Equal("file:/tmp/a", group.Get(0)!.Handle);
+    }
+
+    [Fact]
+    public void DuplicateOfAClosedDescriptorThrows()
+    {
+        var group = new DescriptorGroupState();
+
+        SyscallException error = Assert.Throws<SyscallException>(() => group.Duplicate(9, -1));
+
+        Assert.Equal("bad file descriptor", error.Message);
     }
 
     [Fact]

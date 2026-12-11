@@ -17,6 +17,35 @@ public sealed class PipeGroupStateTests
     }
 
     [Fact]
+    public void ReadRejectsANegativeCount()
+    {
+        var pipe = new PipeGroupState();
+        pipe.Write(Encoding.UTF8.GetBytes("hello"));
+
+        Assert.Throws<ArgumentOutOfRangeException>(() => pipe.Read(-1));
+    }
+
+    [Fact]
+    public void ReadReturnsOnlyTheBytesAskedFor()
+    {
+        var pipe = new PipeGroupState();
+        pipe.Write(Encoding.UTF8.GetBytes("hello"));
+
+        Assert.Equal("he", Encoding.UTF8.GetString(pipe.Read(2).Span));
+        Assert.Equal(3, pipe.Length);
+    }
+
+    [Fact]
+    public void WriteAfterHangupThrows()
+    {
+        var pipe = new PipeGroupState();
+        pipe.Hangup();
+
+        IOException error = Assert.Throws<IOException>(() => pipe.Write(Encoding.UTF8.GetBytes("hello")));
+        Assert.Equal("i/o on hungup channel", error.Message);
+    }
+
+    [Fact]
     public void ReadinessReportsQueuedBytesWithoutReading()
     {
         var pipe = new PipeGroupState();
