@@ -1,3 +1,4 @@
+using System.Threading.Channels;
 using NinePSharp.Fog.Kernel;
 
 namespace NinePSharp.Fog.ProcessGrains;
@@ -8,6 +9,10 @@ namespace NinePSharp.Fog.ProcessGrains;
 /// </summary>
 public sealed class FogProcess
 {
+    private static readonly PidAllocator DefaultPids = new();
+    private readonly object gate = new();
+    private readonly Channel<Waitmsg> waits = Channel.CreateUnbounded<Waitmsg>();
+
     /// <summary>Creates the lifecycle around durable state.</summary>
     public FogProcess(FogProcessState state)
         => State = state ?? throw new ArgumentNullException(nameof(state));
@@ -51,6 +56,9 @@ public sealed class FogProcess
     /// <summary>Gets the exec generation.</summary>
     public long ExecEpoch => State.ExecEpoch;
 
+    /// <summary>Gets the program committed by the last successful exec, for the activation to run.</summary>
+    public ProgramMain? PendingProgram { get; private set; }
+
     /// <summary>Gets the groups this process joined.</summary>
     public ProcessGroupIds Groups => new(
         State.NamespaceGroupId,
@@ -60,61 +68,249 @@ public sealed class FogProcess
 
     /// <summary>Reserves a PID and creates the process at the rfork boundary.</summary>
     public static FogProcess Spawn(ProcessSpawnRequest request)
-        => throw new NotImplementedException();
+        => Spawn(request, DefaultPids);
 
     /// <summary>Moves the phase forward, or refuses a move that would leave a terminal phase.</summary>
     public bool TryTransition(ProcessPhase next)
-        => throw new NotImplementedException();
+    {
+        lock (gate)
+        {
+            if (Terminal(State.Phase))
+            {
+                return false;
+            }
+
+            bool allowed = (State.Phase, next) switch
+            {
+                (ProcessPhase.Spawned, ProcessPhase.Running) => true,
+                (ProcessPhase.Running, ProcessPhase.Exited) => true,
+                (ProcessPhase.Running, ProcessPhase.Killed) => true,
+                (ProcessPhase.Running, ProcessPhase.Failed) => true,
+                _ => false,
+            };
+            if (allowed)
+            {
+                State.Phase = next;
+            }
+
+            return allowed;
+        }
+    }
 
     /// <summary>Commits an exec image and starts it; a refused loader leaves the process unchanged.</summary>
-    public ValueTask<bool> ExecAsync(
+    public async ValueTask<bool> ExecAsync(
         string path,
         IReadOnlyList<string> argv,
         Func<FogProcess, string, IReadOnlyList<string>, ValueTask<ProgramMain?>> load,
         CancellationToken cancellationToken = default)
-        => throw new NotImplementedException();
+    {
+        ArgumentNullException.ThrowIfNull(load);
+        if (Terminal(State.Phase))
+        {
+            return false;
+        }
+
+        cancellationToken.ThrowIfCancellationRequested();
+        ProgramMain? program = await load(this, path, argv);
+        if (program is null)
+        {
+            return false;
+        }
+
+        if (!CommitExec(path, argv))
+        {
+            return false;
+        }
+
+        PendingProgram = program;
+        return true;
+    }
+
+    /// <summary>Commits the image, arguments and exec generation without running the program.</summary>
+    public bool CommitExec(string path, IReadOnlyList<string> argv)
+    {
+        ArgumentException.ThrowIfNullOrWhiteSpace(path);
+        ArgumentNullException.ThrowIfNull(argv);
+        if (argv.Count == 0)
+        {
+            throw new SyscallException("bad argument");
+        }
+
+        lock (gate)
+        {
+            if (Terminal(State.Phase))
+            {
+                return false;
+            }
+
+            State.Text = path[(path.LastIndexOf('/') + 1)..];
+            State.Argv = [.. argv];
+            State.ExecEpoch++;
+            State.Phase = ProcessPhase.Running;
+            return true;
+        }
+    }
 
     /// <summary>Records a child that this process will wait for.</summary>
     public void RegisterChild(long pid)
-        => throw new NotImplementedException();
+    {
+        ArgumentOutOfRangeException.ThrowIfNegativeOrZero(pid);
+        lock (gate)
+        {
+            State.ChildCount++;
+        }
+    }
 
     /// <summary>Delivers one child's terminal message to the parent.</summary>
     public void Deliver(Waitmsg message)
-        => throw new NotImplementedException();
+    {
+        ArgumentNullException.ThrowIfNull(message);
+        waits.Writer.TryWrite(message);
+    }
 
     /// <summary>Waits for one child, or fails with no child when the count is zero.</summary>
-    public ValueTask<Waitmsg> WaitAsync(CancellationToken cancellationToken = default)
-        => throw new NotImplementedException();
+    public async ValueTask<Waitmsg> WaitAsync(CancellationToken cancellationToken = default)
+    {
+        lock (gate)
+        {
+            if (State.ChildCount == 0)
+            {
+                throw new SyscallException("no child");
+            }
+        }
+
+        Waitmsg message = await waits.Reader.ReadAsync(cancellationToken);
+        lock (gate)
+        {
+            State.ChildCount--;
+        }
+
+        return message;
+    }
 
     /// <summary>Ends the process with its status, written once.</summary>
     public void Exit(string status)
-        => throw new NotImplementedException();
+    {
+        lock (gate)
+        {
+            if (State.Phase is ProcessPhase.Exited or ProcessPhase.Killed or ProcessPhase.Failed)
+            {
+                return;
+            }
+
+            State.Phase = ProcessPhase.Exited;
+            State.TerminalStatus = status ?? string.Empty;
+        }
+    }
 
     /// <summary>Ends the process as failed with an error status, written once.</summary>
     public void Fail(string status)
-        => throw new NotImplementedException();
+    {
+        lock (gate)
+        {
+            if (State.Phase is ProcessPhase.Exited or ProcessPhase.Killed or ProcessPhase.Failed)
+            {
+                return;
+            }
+
+            State.Phase = ProcessPhase.Failed;
+            State.TerminalStatus = status ?? string.Empty;
+        }
+    }
 
     /// <summary>Ends the process with the kill status.</summary>
     public void Kill()
-        => throw new NotImplementedException();
+    {
+        lock (gate)
+        {
+            if (State.Phase is ProcessPhase.Exited or ProcessPhase.Killed or ProcessPhase.Failed)
+            {
+                return;
+            }
+
+            State.Phase = ProcessPhase.Killed;
+            State.TerminalStatus = "kill";
+        }
+    }
 
     /// <summary>Posts a note to the process or its note group.</summary>
     public void PostNote(string note)
-        => throw new NotImplementedException();
+    {
+        ArgumentNullException.ThrowIfNull(note);
+        lock (gate)
+        {
+            if (State.Phase is ProcessPhase.Exited or ProcessPhase.Killed or ProcessPhase.Failed)
+            {
+                return;
+            }
+
+            if (note == "kill")
+            {
+                State.Phase = ProcessPhase.Killed;
+                State.TerminalStatus = "kill";
+                return;
+            }
+
+            State.Notes.Add(note);
+        }
+    }
 
     /// <summary>Pins the activation to the silo recorded at exec.</summary>
     public void Pin(string silo)
-        => throw new NotImplementedException();
+    {
+        ArgumentException.ThrowIfNullOrWhiteSpace(silo);
+        lock (gate)
+        {
+            if (State.Phase is ProcessPhase.Exited or ProcessPhase.Killed or ProcessPhase.Failed)
+            {
+                return;
+            }
+
+            State.Pinned = true;
+            State.HostSilo = silo;
+        }
+    }
 
     /// <summary>Records that the runtime deactivated a running process; that is a failure.</summary>
     public void OnDeactivated()
-        => throw new NotImplementedException();
+    {
+        lock (gate)
+        {
+            if (State.Phase == ProcessPhase.Running)
+            {
+                State.Phase = ProcessPhase.Failed;
+                State.TerminalStatus = "sys: deactivated";
+            }
+        }
+    }
 
     /// <summary>Whether the caller may wait on this process.</summary>
     public bool CanWait(long callerPid, string callerUser)
-        => throw new NotImplementedException();
+        => callerPid == State.ParentPid || callerUser == State.User;
 
     /// <summary>Whether the caller may kill this process.</summary>
     public bool CanKill(long callerPid, string callerUser)
-        => throw new NotImplementedException();
+        => callerPid == State.ParentPid || callerUser == State.User;
+
+    private static FogProcess Spawn(ProcessSpawnRequest request, PidAllocator pids)
+    {
+        ArgumentNullException.ThrowIfNull(request);
+        long pid = pids.Reserve();
+        var state = new FogProcessState
+        {
+            Pid = pid,
+            ParentPid = request.ParentPid,
+            Phase = ProcessPhase.Spawned,
+            User = request.User,
+            Text = request.Text,
+            NamespaceGroupId = request.Groups.NamespaceGroupId,
+            DescriptorGroupId = request.Groups.DescriptorGroupId,
+            EnvironmentGroupId = request.Groups.EnvironmentGroupId,
+            NoteGroupId = request.Groups.NoteGroupId,
+        };
+        return new FogProcess(state);
+    }
+
+    private static bool Terminal(ProcessPhase phase)
+        => phase is ProcessPhase.Exited or ProcessPhase.Killed or ProcessPhase.Failed;
 }

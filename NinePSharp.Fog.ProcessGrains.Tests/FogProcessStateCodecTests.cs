@@ -62,6 +62,175 @@ public sealed class FogProcessStateCodecTests
         var state = new FogProcessState { Pid = 1, StateVersion = 99 };
         byte[] encoded = FogProcessStateCodec.Encode(state);
 
+        FogProcessStateFormatException error = Assert.Throws<FogProcessStateFormatException>(() => FogProcessStateCodec.Decode(encoded));
+        Assert.Equal("unsupported state version", error.Message);
+    }
+
+    [Fact]
+    public void ANewStateRoundTrips()
+    {
+        FogProcessState decoded = FogProcessStateCodec.Decode(FogProcessStateCodec.Encode(new FogProcessState()));
+
+        Assert.Equal(ProcessPhase.Spawned, decoded.Phase);
+        Assert.Empty(decoded.Argv);
+        Assert.Empty(decoded.Notes);
+    }
+
+    [Fact]
+    public void AFailedStateRoundTrips()
+    {
+        var state = new FogProcessState { Pid = 1, Phase = ProcessPhase.Failed, TerminalStatus = "sys: silo lost" };
+
+        FogProcessState decoded = FogProcessStateCodec.Decode(FogProcessStateCodec.Encode(state));
+
+        Assert.Equal(ProcessPhase.Failed, decoded.Phase);
+        Assert.Equal("sys: silo lost", decoded.TerminalStatus);
+    }
+
+    [Fact]
+    public void EncodeRejectsANullState()
+    {
+        Assert.Throws<ArgumentNullException>(() => FogProcessStateCodec.Encode(null!));
+    }
+
+    [Fact]
+    public void DecodeRejectsAnEmptyInput()
+    {
+        Assert.Throws<FogProcessStateFormatException>(() => FogProcessStateCodec.Decode([]));
+    }
+
+    [Fact]
+    public void DecodeRejectsAnotherFormatVersion()
+    {
+        byte[] encoded = FogProcessStateCodec.Encode(new FogProcessState { Pid = 1 });
+        encoded[0] = 2;
+
+        FogProcessStateFormatException error = Assert.Throws<FogProcessStateFormatException>(() => FogProcessStateCodec.Decode(encoded));
+        Assert.Equal("unsupported format", error.Message);
+    }
+
+    [Fact]
+    public void DecodeRejectsInvalidUtf8()
+    {
+        var state = new FogProcessState { Pid = 1, User = "ZZZ" };
+        byte[] encoded = FogProcessStateCodec.Encode(state);
+        int at = Array.IndexOf(encoded, (byte)'Z');
+        encoded[at] = 0xFF;
+
         Assert.Throws<FogProcessStateFormatException>(() => FogProcessStateCodec.Decode(encoded));
+    }
+
+    [Fact]
+    public void DecodeRejectsTrailingBytes()
+    {
+        byte[] encoded = FogProcessStateCodec.Encode(new FogProcessState { Pid = 1 });
+        byte[] longer = [.. encoded, 0];
+
+        FogProcessStateFormatException error = Assert.Throws<FogProcessStateFormatException>(() => FogProcessStateCodec.Decode(longer));
+        Assert.Equal("trailing bytes", error.Message);
+    }
+
+    [Fact]
+    public void DecodeRejectsAHeaderOnlyInput()
+    {
+        FogProcessStateFormatException error = Assert.Throws<FogProcessStateFormatException>(() => FogProcessStateCodec.Decode([1, 0, 0, 0]));
+        Assert.Equal("malformed state", error.Message);
+    }
+
+    [Fact]
+    public void TheLargestStateRoundTrips()
+    {
+        const int full = 1 << 20;
+        const int chunk = 1 << 16;
+        int overhead = FogProcessStateCodec.Encode(new FogProcessState { Pid = 1 }).Length;
+        int remaining = full - overhead;
+        var argv = new List<string>();
+        while (remaining > 4 + chunk)
+        {
+            argv.Add(new string('x', chunk));
+            remaining -= 4 + chunk;
+        }
+
+        argv.Add(new string('x', remaining - 4));
+        var state = new FogProcessState { Pid = 1, Argv = argv };
+
+        byte[] encoded = FogProcessStateCodec.Encode(state);
+        FogProcessState decoded = FogProcessStateCodec.Decode(encoded);
+
+        Assert.Equal(full, encoded.Length);
+        Assert.Equal(state.Argv, decoded.Argv);
+    }
+
+    [Fact]
+    public void TheLargestStringRoundTrips()
+    {
+        var state = new FogProcessState { Pid = 1, Text = new string('x', 1 << 16) };
+
+        FogProcessState decoded = FogProcessStateCodec.Decode(FogProcessStateCodec.Encode(state));
+
+        Assert.Equal(state.Text, decoded.Text);
+    }
+
+    [Fact]
+    public void TheLargestListRoundTrips()
+    {
+        var state = new FogProcessState { Pid = 1, Argv = [.. Enumerable.Repeat("x", 1 << 12)] };
+
+        FogProcessState decoded = FogProcessStateCodec.Decode(FogProcessStateCodec.Encode(state));
+
+        Assert.Equal(state.Argv, decoded.Argv);
+    }
+
+    [Fact]
+    public void EncodeRejectsAnOverlongString()
+    {
+        var state = new FogProcessState { Pid = 1, Text = new string('x', (1 << 16) + 1) };
+
+        FogProcessStateFormatException error = Assert.Throws<FogProcessStateFormatException>(() => FogProcessStateCodec.Encode(state));
+        Assert.Equal("string too long", error.Message);
+    }
+
+    [Fact]
+    public void EncodeRejectsAnOverlongList()
+    {
+        var state = new FogProcessState { Pid = 1, Argv = [.. Enumerable.Repeat("x", (1 << 12) + 1)] };
+
+        FogProcessStateFormatException error = Assert.Throws<FogProcessStateFormatException>(() => FogProcessStateCodec.Encode(state));
+        Assert.Equal("list too long", error.Message);
+    }
+
+    [Fact]
+    public void EncodeRejectsAnOversizedState()
+    {
+        var argv = new List<string>();
+        for (int i = 0; i < 17; i++)
+        {
+            argv.Add(new string('x', 1 << 16));
+        }
+
+        var state = new FogProcessState { Pid = 1, Argv = argv };
+
+        FogProcessStateFormatException error = Assert.Throws<FogProcessStateFormatException>(() => FogProcessStateCodec.Encode(state));
+        Assert.Equal("state too large", error.Message);
+    }
+
+    [Fact]
+    public void DecodeRejectsAMissingRequiredString()
+    {
+        byte[] encoded = FogProcessStateCodec.Encode(new FogProcessState { Pid = 1 });
+        BitConverter.GetBytes(-1).CopyTo(encoded, 33);
+
+        FogProcessStateFormatException error = Assert.Throws<FogProcessStateFormatException>(() => FogProcessStateCodec.Decode(encoded));
+        Assert.Equal("missing string", error.Message);
+    }
+
+    [Fact]
+    public void DecodeRejectsAnInvalidPhase()
+    {
+        var state = new FogProcessState { Pid = 1, Phase = (ProcessPhase)99 };
+        byte[] encoded = FogProcessStateCodec.Encode(state);
+
+        FogProcessStateFormatException error = Assert.Throws<FogProcessStateFormatException>(() => FogProcessStateCodec.Decode(encoded));
+        Assert.Equal("invalid phase", error.Message);
     }
 }

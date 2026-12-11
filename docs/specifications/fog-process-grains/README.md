@@ -796,11 +796,23 @@ every input either loads a program or fails `exec header invalid`; no other exce
 ### 6.7 Mutation and quality
 
 - New `stryker-config-fog-process-grains.json` for `NinePSharp.Fog.ProcessGrains` with
-  `test-projects` `NinePSharp.Fog.ProcessGrains.Tests`, `mutate: ["**/*.cs"]`,
+  `test-projects` `NinePSharp.Fog.ProcessGrains.Tests`,
   `mutation-level: Standard`, and the repository's thresholds (`high`/`low`/`break` at
   100, or the current accepted threshold documented in the file). Use
   `disable-mix-mutants: true` if the project's static code warrants it, as the kernel
   config does.
+- Stage 3's mutation scope is the lifecycle domain: `FogProcess.cs`,
+  `FogProcessState.cs`, `FogProcessStateCodec.cs` and `PidAllocator.cs`. The Orleans
+  activation wrappers (`FogProcessGrain.cs`, `PidAllocatorGrain.cs`) and the model and
+  interface files are deliberately outside that scope because the Stage 3 unit suite
+  does not activate a silo. Stage 5 adds the group grains and the TestCluster, and
+  extends this config's `mutate` list to the wrappers and group grains once their
+  cluster tests exist. The deferral must be recorded here, not left implicit in the
+  config.
+- Equivalent mutants in the codec are disabled at the line with a reason: the UTF-8
+  BOM flag is not read by `GetBytes`, the writer and reader are disposed after the
+  state is built, `MemoryStream.Flush` is a no-op, and the refused length/count paths
+  all end in the same typed format exception.
 - Add `fog-process-grains` to `scripts/run-quality.sh`'s `mutate` case and the
   full-gate loop, and add its coverage test to the `coverage_test` list.
 - Add any new accepted CRAP debt with the exact complexity to

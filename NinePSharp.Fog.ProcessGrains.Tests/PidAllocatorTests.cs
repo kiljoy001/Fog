@@ -18,6 +18,16 @@ public sealed class PidAllocatorTests
     }
 
     [Fact]
+    public void FirstReservationIsTheFirstId()
+    {
+        var allocator = new PidAllocator(7);
+
+        Assert.Equal(7, allocator.First);
+        Assert.Equal(7, allocator.Reserve());
+        Assert.Equal(8, allocator.Reserve());
+    }
+
+    [Fact]
     public void ReserveIsUniqueWhenCalledConcurrently()
     {
         var allocator = new PidAllocator();

@@ -16,6 +16,7 @@ public sealed partial class Process
     private const string Fault = "sys: trap: fault write";
     private static readonly byte[] Managed = "\0fog "u8.ToArray();
     private readonly Channel<Waitmsg> waits = Channel.CreateUnbounded<Waitmsg>();
+    private readonly TaskCompletionSource<string> termination = new(TaskCreationOptions.RunContinuationsAsynchronously);
     private readonly TaskCompletionSource faulted = new(TaskCreationOptions.RunContinuationsAsynchronously);
     private readonly FogKernel kernel;
     private readonly VProcess process;
@@ -1041,7 +1042,17 @@ public sealed partial class Process
         return message;
     }
 
+    // The terminal status, for a host that kills or watches this process directly.
+    internal async Task<string> WaitForExitAsync(CancellationToken cancellationToken = default)
+    {
+        await Waiting.UntilAsync(termination.Task, cancellationToken);
+        return await termination.Task;
+    }
+
     // Rendezvous does not exist yet, so its group needs nothing.
+    // A spawned child, whose terminal message this process will receive.
+    internal void Adopt(long childPid) => Interlocked.Increment(ref children);
+
     // What a pipe end has queued and whether it has hung up, for a program that waits on readiness;
     // null for a descriptor that is not a pipe's end.
     // Whether the process holds the tree: by its root or dot, or, unless that table has been looked
@@ -1542,6 +1553,7 @@ public sealed partial class Process
         }
 
         Exit();
+        termination.TrySetResult(status);
         await kernel.Table.TerminateAsync(Pid);
         parent?.Deliver(new Waitmsg(Pid, status.Length == 0 ? string.Empty : $"{Text} {Pid}: {status}"));
     }

@@ -14,8 +14,9 @@ public sealed class ProcessHostTests
 
         long pid = await kernel.ProcessHost.SpawnAsync(request);
 
+        Process child = kernel.Processes[pid];
         Assert.True(pid > init.Pid);
-        Assert.Equal(request.Groups, kernel.ProcessHost.GroupIds(init));
+        Assert.Equal(request.Groups, kernel.ProcessHost.GroupIds(child));
     }
 
     [Fact]
@@ -27,6 +28,8 @@ public sealed class ProcessHostTests
         long pid = await kernel.ProcessHost.ForkAsync(init, RforkFlags.Proc, _ => Task.CompletedTask);
 
         Assert.True(pid > init.Pid);
+        Waitmsg message = await kernel.ProcessHost.WaitAsync(init);
+        Assert.Equal(pid, message.Pid);
     }
 
     [Fact]
@@ -34,11 +37,12 @@ public sealed class ProcessHostTests
     {
         FogKernel kernel = FogKernel.InMemory(new Dictionary<string, ProgramMain>());
         Process init = await kernel.BootAsync();
+        long pid = await kernel.ProcessHost.ForkAsync(init, RforkFlags.Proc, _ => Task.CompletedTask);
 
         Waitmsg message = await kernel.ProcessHost.WaitAsync(init);
 
-        Assert.Equal(init.Pid + 1, message.Pid);
-        Assert.Equal("child", message.Message);
+        Assert.Equal(pid, message.Pid);
+        Assert.Equal($"{init.Text} {pid}: main", message.Message);
     }
 
     [Fact]
@@ -46,11 +50,13 @@ public sealed class ProcessHostTests
     {
         FogKernel kernel = FogKernel.InMemory(new Dictionary<string, ProgramMain>());
         Process init = await kernel.BootAsync();
+        long pid = await kernel.ProcessHost.ForkAsync(init, RforkFlags.Fdg, async child => await child.SleepAsync(60000));
+        Process target = kernel.Processes[pid];
 
-        Waitmsg message = await kernel.ProcessHost.KillAsync(init, "kill");
+        Waitmsg message = await kernel.ProcessHost.KillAsync(target, "kill");
 
-        Assert.Equal(init.Pid, message.Pid);
-        Assert.Equal("kill", message.Message);
+        Assert.Equal(pid, message.Pid);
+        Assert.Contains("kill", message.Message, StringComparison.Ordinal);
     }
 
     [Fact]
@@ -58,13 +64,16 @@ public sealed class ProcessHostTests
     {
         FogKernel kernel = FogKernel.InMemory(new Dictionary<string, ProgramMain>());
         Process init = await kernel.BootAsync();
+        ProcessGroupIds parentGroups = kernel.ProcessHost.GroupIds(init);
+        var gate = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        long pid = await kernel.ProcessHost.ForkAsync(init, RforkFlags.Proc, async _ => await gate.Task);
+        Process child = kernel.Processes[pid];
 
-        ProcessGroupIds groups = kernel.ProcessHost.GroupIds(init);
+        Assert.Equal(parentGroups, kernel.ProcessHost.GroupIds(child));
 
-        Assert.Equal("ns", groups.NamespaceGroupId);
-        Assert.Equal("fd", groups.DescriptorGroupId);
-        Assert.Equal("env", groups.EnvironmentGroupId);
-        Assert.Equal(init.Pid, groups.NoteGroupId);
+        gate.SetResult();
+        Waitmsg message = await kernel.ProcessHost.WaitAsync(init);
+        Assert.Equal(pid, message.Pid);
     }
 
     [Fact]

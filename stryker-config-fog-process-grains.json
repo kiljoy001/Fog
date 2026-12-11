@@ -5,7 +5,10 @@
       "NinePSharp.Fog.ProcessGrains.Tests.csproj"
     ],
     "mutate": [
-      "**/*.cs"
+      "FogProcess.cs",
+      "FogProcessState.cs",
+      "FogProcessStateCodec.cs",
+      "PidAllocator.cs"
     ],
     "mutation-level": "Standard",
     "additional-timeout": 60000,

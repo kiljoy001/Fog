@@ -113,12 +113,12 @@ public sealed class FogProcessTests
         process.Deliver(new Waitmsg(101, "one"));
         process.Deliver(new Waitmsg(102, "two"));
 
-        Waitmsg first = await process.WaitAsync();
-        Waitmsg second = await process.WaitAsync();
+        Waitmsg first = await process.WaitAsync().AsTask().WaitAsync(TimeSpan.FromSeconds(5));
+        Waitmsg second = await process.WaitAsync().AsTask().WaitAsync(TimeSpan.FromSeconds(5));
 
         Assert.Equal(new long[] { 101, 102 }, new[] { first.Pid, second.Pid });
         Assert.Equal(new[] { "one", "two" }, new[] { first.Message, second.Message });
-        SyscallException none = await Assert.ThrowsAsync<SyscallException>(() => process.WaitAsync().AsTask());
+        SyscallException none = await Assert.ThrowsAsync<SyscallException>(() => process.WaitAsync().AsTask().WaitAsync(TimeSpan.FromSeconds(5)));
         Assert.Equal("no child", none.Message);
     }
 
@@ -204,6 +204,228 @@ public sealed class FogProcessTests
 
         Assert.Equal(ProcessPhase.Failed, process.Phase);
         Assert.False(string.IsNullOrEmpty(process.TerminalStatus));
+    }
+
+    [Theory]
+    [InlineData(ProcessPhase.Exited)]
+    [InlineData(ProcessPhase.Killed)]
+    [InlineData(ProcessPhase.Failed)]
+    public void RunningMovesToEachTerminalPhase(ProcessPhase next)
+    {
+        FogProcess process = New(ProcessPhase.Running);
+
+        Assert.True(process.TryTransition(next));
+        Assert.Equal(next, process.Phase);
+    }
+
+    [Fact]
+    public async Task ExecRefusedAtCommitLeavesTheProcessTerminal()
+    {
+        FogProcess process = New(ProcessPhase.Running);
+        ProgramMain program = (_, _) => Task.CompletedTask;
+
+        bool committed = await process.ExecAsync(
+            "/bin/x",
+            ["x"],
+            (running, _, _) =>
+            {
+                running.Kill();
+                return ValueTask.FromResult<ProgramMain?>(program);
+            });
+
+        Assert.False(committed);
+        Assert.Equal(ProcessPhase.Killed, process.Phase);
+    }
+
+    [Fact]
+    public void CommitExecOnATerminalProcessIsRefused()
+    {
+        FogProcess process = New(ProcessPhase.Exited, "done");
+
+        Assert.False(process.CommitExec("/bin/x", ["x"]));
+        Assert.Equal("done", process.TerminalStatus);
+    }
+
+    [Fact]
+    public void ExitWithNoStatusStoresAnEmptyStatus()
+    {
+        FogProcess process = New(ProcessPhase.Running);
+
+        process.Exit(null!);
+
+        Assert.Equal(string.Empty, process.TerminalStatus);
+    }
+
+    [Fact]
+    public void FailWithNoStatusStoresAnEmptyStatus()
+    {
+        FogProcess process = New(ProcessPhase.Running);
+
+        process.Fail(null!);
+
+        Assert.Equal(string.Empty, process.TerminalStatus);
+    }
+
+    [Theory]
+    [InlineData(ProcessPhase.Exited)]
+    [InlineData(ProcessPhase.Killed)]
+    [InlineData(ProcessPhase.Failed)]
+    public void ExitOnATerminalPhaseKeepsTheFirstStatus(ProcessPhase phase)
+    {
+        FogProcess process = New(phase, "first");
+
+        process.Exit("second");
+
+        Assert.Equal("first", process.TerminalStatus);
+    }
+
+    [Theory]
+    [InlineData(ProcessPhase.Exited)]
+    [InlineData(ProcessPhase.Killed)]
+    [InlineData(ProcessPhase.Failed)]
+    public void FailOnATerminalPhaseKeepsTheFirstStatus(ProcessPhase phase)
+    {
+        FogProcess process = New(phase, "first");
+
+        process.Fail("second");
+
+        Assert.Equal("first", process.TerminalStatus);
+    }
+
+    [Theory]
+    [InlineData(ProcessPhase.Exited)]
+    [InlineData(ProcessPhase.Killed)]
+    [InlineData(ProcessPhase.Failed)]
+    public void KillOnATerminalPhaseKeepsTheFirstStatus(ProcessPhase phase)
+    {
+        FogProcess process = New(phase, "first");
+
+        process.Kill();
+
+        Assert.Equal("first", process.TerminalStatus);
+    }
+
+    [Theory]
+    [InlineData(ProcessPhase.Exited)]
+    [InlineData(ProcessPhase.Killed)]
+    [InlineData(ProcessPhase.Failed)]
+    public void PostNoteOnATerminalPhaseKeepsTheFirstStatus(ProcessPhase phase)
+    {
+        FogProcess process = New(phase, "first");
+
+        process.PostNote("alarm");
+
+        Assert.Equal("first", process.TerminalStatus);
+        Assert.DoesNotContain("alarm", process.PendingNotes);
+    }
+
+    [Theory]
+    [InlineData(ProcessPhase.Exited)]
+    [InlineData(ProcessPhase.Killed)]
+    [InlineData(ProcessPhase.Failed)]
+    public void PinOnATerminalPhaseKeepsTheProcessUnpinned(ProcessPhase phase)
+    {
+        FogProcess process = New(phase, "first");
+
+        process.Pin("silo-1");
+
+        Assert.False(process.Pinned);
+        Assert.Null(process.HostSilo);
+    }
+
+    [Fact]
+    public void PostNoteKillEndsTheProcess()
+    {
+        FogProcess process = New(ProcessPhase.Running);
+
+        process.PostNote("kill");
+
+        Assert.Equal(ProcessPhase.Killed, process.Phase);
+        Assert.Equal("kill", process.TerminalStatus);
+        Assert.DoesNotContain("kill", process.PendingNotes);
+    }
+
+    [Fact]
+    public async Task ExecRejectsANullLoader()
+    {
+        FogProcess process = New(ProcessPhase.Running);
+
+        await Assert.ThrowsAsync<ArgumentNullException>(() => process.ExecAsync("/bin/x", ["x"], null!).AsTask());
+    }
+
+    [Fact]
+    public async Task ExecHonoursCancellationBeforeTheLoaderRuns()
+    {
+        FogProcess process = New(ProcessPhase.Running);
+        using var cancelled = new CancellationTokenSource();
+        cancelled.Cancel();
+        bool called = false;
+
+        await Assert.ThrowsAnyAsync<OperationCanceledException>(() => process.ExecAsync(
+            "/bin/x",
+            ["x"],
+            (_, _, _) =>
+            {
+                called = true;
+                return ValueTask.FromResult<ProgramMain?>(null);
+            },
+            cancelled.Token).AsTask());
+
+        Assert.False(called);
+    }
+
+    [Fact]
+    public void CommitExecRejectsInvalidArguments()
+    {
+        FogProcess process = New(ProcessPhase.Running);
+
+        Assert.Throws<ArgumentException>(() => process.CommitExec(string.Empty, ["x"]));
+        Assert.Throws<ArgumentNullException>(() => process.CommitExec("/bin/x", null!));
+        SyscallException empty = Assert.Throws<SyscallException>(() => process.CommitExec("/bin/x", []));
+        Assert.Equal("bad argument", empty.Message);
+    }
+
+    [Theory]
+    [InlineData(0)]
+    [InlineData(-1)]
+    public void RegisterChildRejectsANonPositivePid(long pid)
+    {
+        FogProcess process = New(ProcessPhase.Running);
+
+        Assert.Throws<ArgumentOutOfRangeException>(() => process.RegisterChild(pid));
+    }
+
+    [Fact]
+    public void DeliverRejectsANullMessage()
+    {
+        FogProcess process = New(ProcessPhase.Running);
+
+        Assert.Throws<ArgumentNullException>(() => process.Deliver(null!));
+    }
+
+    [Fact]
+    public void PostNoteRejectsANullNote()
+    {
+        FogProcess process = New(ProcessPhase.Running);
+
+        Assert.Throws<ArgumentNullException>(() => process.PostNote(null!));
+    }
+
+    [Theory]
+    [InlineData(null)]
+    [InlineData("")]
+    [InlineData(" ")]
+    public void PinRejectsABlankSilo(string? silo)
+    {
+        FogProcess process = New(ProcessPhase.Running);
+
+        Assert.ThrowsAny<ArgumentException>(() => process.Pin(silo!));
+    }
+
+    [Fact]
+    public void SpawnRejectsANullRequest()
+    {
+        Assert.Throws<ArgumentNullException>(() => FogProcess.Spawn(null!));
     }
 
     private static FogProcess New(
