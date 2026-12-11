@@ -834,10 +834,10 @@ implement. Requirements marked *regression* are already green from phase
 | M1 | writable trees | R1, R2 | guest writes/reads/removes in `/home`, `/tmp`, `/var`, `/n`; randomized op sequence matches the model |
 | M2 | user drive and keyfile | R3, R4 | OPFS drive bound at `/n/local`; read-after-write and range-read tests; guest walk finds no keyfile bytes |
 | M3 | public error boundary and attach policy | R5, R6 | fault-injected Plan 9 error strings, `ERRMAX`, no host paths; attach matrix; Tattach panic recorded as a guest bug |
-| M4 | page-side login signing | R7 | signed `halatha-login-v1` challenge accepted and token issued; no `/mnt/factotum` export from Fog; page key never in the guest |
+| M4 | page-side login signing | R7 | signed `halatha-login-v1` challenge accepted and token issued; no `/mnt/factotum` export from Fog; page key never in the guest; Fog dials 9front with dp9ik as itself and binds `/n/{name}`; guest holds no 9front key |
 | M5 | login-gated Wisp relay | R8 | no/expired/reused token refused; budget/stream/rate limits; counters survive restart; `wisp://browser` means no network |
 | M6 | browser services | R9 | clipboard both ways, upload and download through `host/*/ctl`; names and contents round-trip |
-| M7 | dropped wanix pieces, performance and public soak | R10, R11, R12 | no wanix runtime/task/WebUSB pipes; no dev fixtures in the published tree; boot and pending-age gates; login → relay → drive → desktop soak |
+| M7 | dropped wanix pieces, performance and public soak | R10, R11, R12 | no wanix runtime/task/WebUSB pipes; no dev fixtures in the published tree; no published drive clear; import confirms a non-empty drive; drive boot and pending-age gates; login → relay → drive → desktop soak |
 
 M1 and M2 are the first code because every later test needs a writable
 tree. M3 comes before any public relay or login work: a public boundary
@@ -1042,11 +1042,18 @@ mutation of `BrowserFogAttachPolicy` and `FogNodePolicy` must be killed.
 #### R7. Page-side login signing (not a guest factotum)
 
 **Property.** Fog's page side does not serve `/mnt/factotum` to the
-guest. Inside the guest, Harvey's own factotum is `/mnt/factotum` and
-loads its keys from secstore; that is guest-side and separate work. The
-page only signs the `halatha-login-v1` challenge with the key from the
-page keyfile (R4) so the login service can issue a Wisp token. The guest
-never sees that key, and the page exports no factotum namespace.
+guest. Inside the guest, Harvey's own factotum serves `/mnt/factotum`
+from secstore; that is guest-side and separate work. There are no
+passwords and no keyfs: the DID replaces them; the page never holds or
+asks for a password. The page only signs the `halatha-login-v1`
+challenge with the key from the page keyfile (R4) so the login service
+can issue a Wisp token. The guest never sees that key, and the page
+exports no factotum namespace.
+
+**9front interop (owner decision).** Fog dials the 9front machine,
+authenticates with dp9ik as itself, mounts it, and binds the mount into
+the user's instance namespace at `/n/{name}`. The guest holds no 9front
+key.
 
 **Red first.** The page has no login-signing path today, and the relay
 takes no token.
@@ -1119,6 +1126,14 @@ depend on any of the dropped pieces. Test fixtures under `host/`
 the published page. Today `VpsTrees` stages that fixture in every
 build; M7 must gate or strip it.
 
+**Drive publication.** The user's drive will hold the device keyfile,
+the one plaintext secret. `window.halathaDrive.clear` is dev-only and
+must be absent from the published page. Import refuses to replace a
+non-empty drive without explicit user confirmation and keeps or backs
+up the existing keyfile. `clear` must not swallow OPFS errors. The drive
+reload test now includes a guest-side read after reload (`requests=94`),
+so that follow-up is removed.
+
 **Red first.** Run the same scan against the wanix `basic-vm-harvey-vps`
 page: it contains the wanix elements and `host/usbpipe-*`, so the scan
 fails; the Fog page is the green target.
@@ -1128,11 +1143,15 @@ that asserts `window.wanix` is absent, no `wanix-*` element exists, and
 the guest tree has no `usbpipe` endpoints; existing boot/input tests stay
 green. A fixture that imports wanix must fail the scan. A published-tree
 scan asserts `host/ram-tree-test.rc` and every other dev fixture in the
-test manifest are absent from the published page.
+test manifest are absent from the published page. The same scan fails if
+`halathaDrive.clear` is exported. The drive import test covers a
+non-empty drive without confirmation and the keyfile backup; a clear that
+throws is surfaced.
 
 **Coverage.** Negative property only; no fuzz. A mutation that adds a
-wanix import, a `usbpipe` path or a dev fixture to the published tree
-must fail the scan.
+wanix import, a `usbpipe` path, a dev fixture or `halathaDrive.clear` to
+the published tree must fail the scan; mutation of the import
+confirmation or the clear error path must be killed.
 
 #### R11. Performance, transport and diagnostics
 
