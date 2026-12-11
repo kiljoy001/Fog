@@ -25,7 +25,8 @@ README for implemented boundaries, tests and remaining integration work.
 | --- | --- |
 | AAN establishment and resumption | [AanSession.md](AanSession.md): authenticated 9P bootstrap, explicit switch barrier, stock AAN data phase, fresh signed resume intent |
 | Orleans membership | [Membership.md](Membership.md): Orleans 10.3.1 API mapping to a single control-host 9P transaction service |
-| Primary WASM workload | [Wasm.md](Wasm.md): applications as Fog processes, with namespace-backed WASI Preview 1 imports and WASI 0.2 components; slice order in [WASM-PLAN.md](WASM-PLAN.md) |
+| Primary Dis workload | [Dis.md](Dis.md): Dis programs as Fog processes, Progs as threads with Inferno's per-Prog environment, and the Fog kernel as `$Sys`; scenarios in [Dis.feature](Dis.feature) |
+| WASM workload (frozen) | [Wasm.md](Wasm.md): applications as Fog processes, with namespace-backed WASI Preview 1 imports and WASI 0.2 components; slice order in [WASM-PLAN.md](WASM-PLAN.md). Kept as is; no further work |
 | Persistent resources | [Storage.md](Storage.md): optional single-host transactional blob store over 9P, local SQLite WAL/FULL, conditional grain-state writes |
 | Worker coordination and authority | [WorkerControl.md](WorkerControl.md): pull assignments, immutable scopes, timed leases, resource-side scope attaches and fenced completion |
 | Execution-process boundary | [Isolation.md](Isolation.md): Linux process-per-job supervision, cgroup v2, namespaces, seccomp and two private 9P channels |

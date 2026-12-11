@@ -13,6 +13,7 @@
     <ProjectReference Include="..\NinePSharp.Fog\NinePSharp.Fog.csproj" />
     <ProjectReference Include="..\NinePSharp.Fog.Server\NinePSharp.Fog.Server.csproj" />
     <ProjectReference Include="..\NinePSharp.Fog.Wasm\NinePSharp.Fog.Wasm.csproj" />
+    <ProjectReference Include="..\NinePSharp.Fog.Dis\NinePSharp.Fog.Dis.csproj" />
   </ItemGroup>
 
   <ItemGroup>

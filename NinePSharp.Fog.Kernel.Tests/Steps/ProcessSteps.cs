@@ -24,6 +24,8 @@ public sealed class ProcessSteps
     private IReadOnlyList<string>? childListed;
     private TimeSpan slept;
     private Task<string>? sleeping;
+    private int firstMillisec;
+    private int secondMillisec;
 
     [Given(@"^a kernel whose /bin holds the managed programs ""true"", ""false"", ""args"", ""return"", ""crash"" and ""deep""$")]
     public void GivenAKernel() => programs = Programs();
@@ -166,6 +168,20 @@ public sealed class ProcessSteps
 
     [Then("the sleep has returned")]
     public void ThenReturned() => Assert.True(slept < Bound);
+
+    [When(@"^a process reads the clock, sleeps (\d+) milliseconds and reads it again$")]
+    public async Task WhenReadsClock(int milliseconds)
+    {
+        firstMillisec = init!.Millisec();
+        await init.SleepAsync(milliseconds).AsTask().WaitAsync(Bound);
+        secondMillisec = init.Millisec();
+    }
+
+    [Then(@"^the second reading is at least (\d+) greater than the first$")]
+    public void ThenClockAdvanced(int milliseconds) => Assert.True(secondMillisec >= firstMillisec + milliseconds, $"{firstMillisec} then {secondMillisec}");
+
+    [Then("^neither reading is negative$")]
+    public void ThenClockNonNegative() => Assert.True(firstMillisec >= 0 && secondMillisec >= 0);
 
     [When(@"^a child that continues after every note sleeps (\d+) milliseconds$")]
     public async Task WhenChildSleeps(int milliseconds)

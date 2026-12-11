@@ -12,7 +12,8 @@ public static class Program
             "fog-dispatcher" => FogDispatcherFuzz.Run,
             "fog-wasm" => FogWasmFuzz.Run,
             "fog-wasm-9p" => FogWasmNinePFuzz.Run,
-            _ => throw new ArgumentException("usage: NinePSharp.Fog.Fuzzer fog|fog-files|fog-dispatcher|fog-wasm|fog-wasm-9p"),
+            "fog-dis" => FogDisFuzz.Run,
+            _ => throw new ArgumentException("usage: NinePSharp.Fog.Fuzzer fog|fog-files|fog-dispatcher|fog-wasm|fog-wasm-9p|fog-dis"),
         };
         SharpFuzz.Fuzzer.OutOfProcess.Run(target);
     }

@@ -1,0 +1,416 @@
+@fog_dis_exec
+Feature: Exec runs a Dis module's init as a Fog process
+  docs/specifications/fog-v1-profiles/Dis.md, slice 1. A 64-bit Dis module, plain or signed, is
+  recognised by its magic word; its init runs with exec's argv and a nil context, with $Sys on the
+  process's own descriptors, and its end becomes the process's status as Inferno's sh reads it.
+
+  Background:
+    Given a kernel that runs Dis modules
+
+  @FOG_DIS_01
+  Scenario Outline: Exec recognises a Dis module by its magic word
+    Given a module whose first bytes are <bytes> installed at /bin/hello
+    When a process execs /bin/hello with argv "hello world"
+    Then exec loads it as Dis and calls its init with argv "hello world"
+
+    Examples:
+      | bytes       |
+      | c0 0c 80 30 |
+      | c0 0e 17 22 |
+
+  @FOG_DIS_02
+  Scenario Outline: A Dis module exec cannot load leaves the process unchanged
+    Given a file at /bin/broken that <is>
+    When a process with "/tmp/f" open as descriptor 3 and /tmp bound on /usr execs /bin/broken
+    Then exec fails with "exec header invalid"
+    And the process still has descriptor 3 open, /tmp bound on /usr and its own name
+
+    Examples:
+      | is                                                |
+      | starts with c0 0c 80 30 and is truncated after its header |
+      | is a module with no init                          |
+
+  @FOG_DIS_03
+  Scenario: Inferno's echo and cat run under rc
+    Given purgatorio's echo.dis and cat.dis installed at /bin/echo and /bin/cat
+    When rc runs "echo hello | cat; echo $status"
+    Then rc's standard output is "hello\n\n"
+
+  @FOG_DIS_04
+  Scenario Outline: A Dis process's exit status follows Inferno's fail convention
+    Given a Dis command whose init <ends>
+    When its parent waits for it
+    Then the Waitmsg status is "<status>"
+
+    Examples:
+      | ends                        | status             |
+      | returns                     |                    |
+      | raises "fail:usage"         | usage              |
+      | raises "array bounds error" | array bounds error |
+
+  @FOG_DIS_21
+  Scenario: Slice 1's Sys functions meet Inferno's edge cases
+    Given "/tmp/data" holds "abcdefgh" and sysedge.dis is installed at /bin/sysedge
+    When a process execs /bin/sysedge with argv "sysedge"
+    Then it prints, with the kernel's own error texts
+      """
+      fildes nil: <bad fd>
+      open nil: <no such file>
+      read nil fd -1: <bad fd>
+      open nil path: <empty path>
+      read nil fd none -1: <bad fd>
+      write nil fd -1
+      write nil fd none -1
+      fprint nil fd -1
+      read long 4
+      buf abcd
+      read negative 0
+      read nil buf 0
+      read slice 2
+      buf abef
+      reopen nil 1
+      refildes nil 1
+      write negative 0
+      write nil buf 0
+      be write long 2
+      f-7 fprint 3
+
+      """
+
+  @FOG_DIS_22
+  Scenario: The process ends with its last Prog
+    Given spawn.dis installed at /bin/spawn, whose init returns before the Prog it spawned prints
+    When a process execs /bin/spawn with argv "spawn"
+    Then it prints, with the kernel's own error texts
+      """
+      spawned
+
+      """
+
+  @FOG_DIS_23
+  Scenario: The VM's own modules load beside Fog's Sys
+    Given natives.dis installed at /bin/natives
+    When a process execs /bin/natives with argv "natives"
+    Then it prints, with the kernel's own error texts
+      """
+      1 1 1 1
+      4
+
+      """
+
+  # Slice 2: Sys on the process's environment
+
+  @FOG_DIS_05
+  Scenario Outline: Sys reaches the process's own namespace and descriptors
+    Given the <bits>-bit fixture "sysnamespace.b" installed at /bin/sysnamespace
+    When a process execs /bin/sysnamespace with argv "sysnamespace"
+    Then it prints "data\n"
+    And a Fog command in the same namespace reads "data" from /tmp/x
+
+    Examples:
+      | bits |
+      | 64   |
+      | 32   |
+
+  @FOG_DIS_06
+  Scenario Outline: A failing Sys call sets the error string %r formats
+    Given the <bits>-bit fixture "syserror.b" installed at /bin/syserror
+    When a Dis program opens /does/not/exist
+    Then sprint("%r") gives the kernel's error text for that open
+
+    Examples:
+      | bits |
+      | 64   |
+      | 32   |
+
+  @FOG_DIS_07
+  Scenario Outline: A Sys call that waits parks only its own Prog
+    Given the <bits>-bit fixture "syspark.b" installed at /bin/syspark
+    When a process execs /bin/syspark with argv "syspark"
+    Then it prints "written\nread x\n"
+    And "/tmp/park" holds "data"
+
+    Examples:
+      | bits |
+      | 64   |
+      | 32   |
+
+  @FOG_DIS_24
+  Scenario Outline: Slice 2's Sys functions meet inferno.c's edge cases
+    Given the <bits>-bit fixture "sysedge2.b" installed at /bin/sysedge2
+    And "/tmp/data" holds "abcdefgh"
+    When a process execs /bin/sysedge2 with argv "sysedge2"
+    Then it prints, with the kernel's own error texts
+      """
+      create nil: <empty path>
+      seek nil -1: <bad fd>
+      readn nil fd -1: <bad fd>
+      readn nil fd none 0: stale
+      pread nil fd none -1: <bad fd>
+      pwrite nil fd none -1: <bad fd>
+      readn nil buf 0
+      readn negative 0
+      readn long 4
+      pread nil fd -1: <bad fd>
+      pread nil buf 0
+      pread negative 0
+      pread long 4
+      pwrite nil fd -1: <bad fd>
+      pwrite nil buf 0
+      pwrite negative 0
+      pwrite long 4
+      dup nil -1: <bad fd>
+      fd2path nil 1: <bad fd>
+      iounit nil 0: <bad fd>
+      pipe short -1
+      pipe nil -1
+      stat nil -1 0: <empty path>
+      stat missing -1 0: <no such file>
+      fstat nil -1 0: <bad fd>
+      wstat nil -1: <empty path>
+      fwstat nil -1: <bad fd>
+      dirread nil -1: <bad fd>
+      dirread file -1: bad directory format
+      dirread short -1: bad directory format
+      remove nil -1: <empty path>
+      chdir nil -1: <empty path>
+      bind nil -1: <empty path>
+      bind old nil -1: <empty path>
+      mount nil -1: <bad fd>
+      unmount nil -1: <empty path>
+      unmount old nil -1: <empty path>
+      fauth nil 1: <bad fd>
+      fversion -1 1: not supported
+      sleep none 0
+      sleep negative 0
+      millisec nonneg 1
+
+      """
+
+    Examples:
+      | bits |
+      | 64   |
+      | 32   |
+
+  @FOG_DIS_25
+  Scenario Outline: create, seek, readn, pread and pwrite read and write at the offsets asked
+    Given the <bits>-bit fixture "sysfile.b" installed at /bin/sysfile
+    When a process execs /bin/sysfile with argv "sysfile"
+    Then it prints, with the kernel's own error texts
+      """
+      create 1
+      write 8
+      seek 2
+      read 4 cdef
+      readn 3 bcd
+      pread 2 ef
+      pwrite 2
+      after pwrite 2 ef
+      same 2 cd cd
+      readn eof 8
+      seek end 8
+      seek neg -1: negative i/o offset
+
+      """
+
+    Examples:
+      | bits |
+      | 64   |
+      | 32   |
+
+  @FOG_DIS_26
+  Scenario Outline: stat, fstat, wstat, fwstat and dirread carry Dir's fields
+    Given the <bits>-bit fixture "sysmeta.b" installed at /bin/sysmeta
+    And "/tmp/f" holds "hello" with mode 8r644
+    When a process execs /bin/sysmeta with argv "sysmeta"
+    Then it prints, with the kernel's own error texts
+      """
+      fstat 0 f 5 420 0
+      stat 0 f 5 420
+      stat dir 0 1 128
+      stat loop 0 5
+      stat loop -1 0
+      stat loop 0 5
+      fstat loop -1 0
+      fstat loop 0 5
+      fstat loop -1 0
+      wstat 0
+      renamed 0
+      fwstat 0
+      mode 384
+      dirread 2
+      entry a 1
+      entry b 2
+      dirread end 0 1
+      many first ok 1
+      many total 40
+      stat missing -1 0: <no such file>
+      fstat nil -1 0: <bad fd>
+
+      """
+
+    Examples:
+      | bits |
+      | 64   |
+      | 32   |
+
+  @FOG_DIS_27
+  Scenario Outline: remove, chdir, fd2path and dup act on the process's namespace and descriptors
+    Given the <bits>-bit fixture "sysns.b" installed at /bin/sysns
+    When a process execs /bin/sysns with argv "sysns"
+    Then it prints, with the kernel's own error texts
+      """
+      remove 0
+      removed 1
+      remove missing -1: <no such file>
+      chdir 0
+      relative 4 data
+      chdir missing -1: <no such file>
+      fd2path /tmp/d/x
+      dup 7
+      dup read 0
+      dup data 4 data
+      fd2path nil 1: <bad fd>
+
+      """
+
+    Examples:
+      | bits |
+      | 64   |
+      | 32   |
+
+  @FOG_DIS_28
+  Scenario Outline: fauth, mount and unmount use the process's mount driver
+    Given the <bits>-bit fixture "sysmount.b" installed at /bin/sysmount
+    And a 9P file server whose tree holds "notes" with "hello"
+    And the server gives opens an iounit of 4096
+    And the server authenticates
+    And the process has the client end of a 9P connection as descriptor 3
+    When a process execs /bin/sysmount with argv "sysmount"
+    Then it prints, with the kernel's own error texts
+      """
+      fauth 1
+      auth read 6 proof?
+      auth write 6
+      mount 0
+      iounit 4096
+      read 5 hello
+      unmount 0
+      gone 1
+      unmount missing -1: not mounted
+
+      """
+    And the server was asked to authenticate "glenda" for ""
+    And the server was asked to attach "glenda" for ""
+
+    Examples:
+      | bits |
+      | 64   |
+      | 32   |
+
+  @FOG_DIS_29
+  Scenario Outline: bind, unmount, pipe, werrstr and iounit meet their sys.m signatures
+    Given the <bits>-bit fixture "sysdesc.b" installed at /bin/sysdesc
+    When a process execs /bin/sysdesc with argv "sysdesc"
+    Then it prints, with the kernel's own error texts
+      """
+      bind 0
+      bound 5 bound
+      unmount 0
+      unbound 1
+      bind b 0
+      bind c 0
+      union 1 c
+      named unmount 0
+      after named 1 b
+      unmount all 0
+      pipe 0 1 1
+      pipe write 1
+      pipe read 1 y
+      pipe short -1
+      werrstr 0
+      err custom
+      werrstr nil 0
+      err nil error
+      iounit nil 0: <bad fd>
+
+      """
+
+    Examples:
+      | bits |
+      | 64   |
+      | 32   |
+
+  @FOG_DIS_30
+  Scenario Outline: sleep waits on the kernel's clock and millisec reads it
+    Given the <bits>-bit fixture "systime.b" installed at /bin/systime
+    When a process execs /bin/systime with argv "systime"
+    Then it prints "millisec nonneg 1\nsleep none 0\nsleep negative 0\nsleep 30 0\nelapsed 1\nmillisec back 1\n"
+
+    Examples:
+      | bits |
+      | 64   |
+      | 32   |
+
+  @FOG_DIS_31
+  Scenario Outline: fversion fails with an error until a later slice
+    Given the <bits>-bit fixture "sysversion.b" installed at /bin/sysversion
+    When a process execs /bin/sysversion with argv "sysversion"
+    Then it prints "fversion -1 1: not supported\n"
+
+    Examples:
+      | bits |
+      | 64   |
+      | 32   |
+
+  @FOG_DIS_32
+  Scenario Outline: readn keeps what it read before a later read fails
+    Given the <bits>-bit fixture "sysreadn.b" installed at /bin/sysreadn
+    And a 9P file server whose tree holds "notes" with "hello"
+    And the server's tree holds "slow" with "hello"
+    And the server reads at most 2 bytes and refuses its second read of "slow"
+    And the process has the client end of a 9P connection as descriptor 3
+    When a process execs /bin/sysreadn with argv "sysreadn"
+    Then it prints, with the kernel's own error texts
+      """
+      mount nil old -1: <empty path>
+      mount 0
+      readn 2: server read error
+
+      """
+
+    Examples:
+      | bits |
+      | 64   |
+      | 32   |
+
+  @FOG_DIS_33
+  Scenario Outline: readn asks only for the bytes left of its count
+    Given the <bits>-bit fixture "sysreadnpipe.b" installed at /bin/sysreadnpipe
+    When a process execs /bin/sysreadnpipe with argv "sysreadnpipe"
+    Then it prints "readn 4 abcd\n"
+
+    Examples:
+      | bits |
+      | 64   |
+      | 32   |
+
+  @FOG_DIS_34
+  Scenario Outline: a Sys result goes into the variable it already holds
+    Given the <bits>-bit fixture "sysreuse.b" installed at /bin/sysreuse
+    And "/tmp/f" holds "hello"
+    When a process execs /bin/sysreuse with argv "sysreuse"
+    Then it prints, with the kernel's own error texts
+      """
+      pipe bad -1
+      pipe ok 0
+      stat ok 0 5 0
+      stat bad -1 0 1
+      fversion -1 1: not supported
+
+      """
+
+    Examples:
+      | bits |
+      | 64   |
+      | 32   |

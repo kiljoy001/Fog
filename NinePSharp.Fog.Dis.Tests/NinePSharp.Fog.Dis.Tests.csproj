@@ -1,0 +1,39 @@
+<Project Sdk="Microsoft.NET.Sdk">
+
+  <PropertyGroup>
+    <TargetFramework>net10.0</TargetFramework>
+    <ImplicitUsings>enable</ImplicitUsings>
+    <Nullable>enable</Nullable>
+    <IsPackable>false</IsPackable>
+  </PropertyGroup>
+
+  <ItemGroup>
+    <PackageReference Include="coverlet.collector" Version="6.0.4" />
+    <PackageReference Include="FsCheck.Xunit" Version="3.3.2" />
+    <PackageReference Include="Microsoft.NET.Test.Sdk" Version="17.14.1" />
+    <PackageReference Include="NinePSharp.Server" Version="$(NinePSharpVersion)" />
+    <PackageReference Include="Reqnroll.xUnit" Version="2.1.1" />
+    <PackageReference Include="xunit" Version="2.9.3" />
+    <PackageReference Include="xunit.runner.visualstudio" Version="3.1.4" />
+  </ItemGroup>
+
+  <ItemGroup>
+    <ProjectReference Include="..\NinePSharp.Fog.Dis\NinePSharp.Fog.Dis.csproj" />
+    <ProjectReference Include="..\NinePSharp.Fog.Rc\NinePSharp.Fog.Rc.csproj" />
+  </ItemGroup>
+
+  <!-- The kernel's own file-server harness, so a Dis program can mount and authenticate on a 9P
+       connection the way a real server speaks it. -->
+  <ItemGroup>
+    <Compile Include="..\NinePSharp.Fog.Kernel.Tests\Support\DescriptorStream.cs" Link="Support\DescriptorStream.cs" />
+    <Compile Include="..\NinePSharp.Fog.Kernel.Tests\Support\FileServerHarness.cs" Link="Support\FileServerHarness.cs" />
+  </ItemGroup>
+
+
+  <!-- Limbo sources and the 64-bit images purgatorio-64's limbo compiled from them; echo.dis and
+       cat.dis are purgatorio-64's own. -->
+  <ItemGroup>
+    <None Include="Fixtures\*.dis" CopyToOutputDirectory="PreserveNewest" />
+  </ItemGroup>
+
+</Project>
