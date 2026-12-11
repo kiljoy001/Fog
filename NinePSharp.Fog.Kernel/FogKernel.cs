@@ -72,6 +72,8 @@ public sealed class FogKernel
         Files = files;
         this.user = user;
         Loaders = loaders;
+        ProcessFactory = new LocalProcessFactory();
+        ProcessHost = new LocalProcessHost(this, loaders);
         Pipes = new PipeDevice(() => User);
         Slash = new RootDevice(() => User);
         Procs = new ProcDevice(this);
@@ -100,6 +102,12 @@ public sealed class FogKernel
 
     // The host's nvram, which #c/nvram reads and writes.
     public HostNvram Nvram { get; init; } = HostNvram.None;
+
+    // The factory that builds one activation-local process, and the host that places and waits for
+    // it. The local kernel is the default; a grain host replaces these through a silo composition.
+    public IProcessFactory ProcessFactory { get; init; }
+
+    public IProcessHost ProcessHost { get; init; }
 
     internal long Booted { get; private set; } = TimeProvider.System.GetTimestamp();
 
