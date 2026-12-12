@@ -72,7 +72,7 @@ public sealed partial class Process
 
     public string User { get; internal set; }
 
-    // The host's interfaces and resolver.
+    /// <summary>Gets the host's interfaces and resolver.</summary>
     public HostNetwork Host => kernel.Host;
 
     internal FogKernel Kernel => kernel;
@@ -1543,7 +1543,7 @@ public sealed partial class Process
     {
         var local = new LocalNamespaceDataPlane(process.ProcessGroup.MountTable, devices);
         INamespaceDataPlane data = kernel.NamespaceDataPlane is { } group
-            ? new RoutingNamespaceDataPlane(group, local, devices.Handles)
+            ? new DeviceRoutePlane(group, local, devices.Handles)
             : local;
         return (data, new Plan9FileSyscalls(process, data, () => kernel.Context(Pid, User), fileStats: new KernelFileStats(devices), attach: Attach));
     }
@@ -1599,6 +1599,12 @@ public sealed partial class Process
         {
         }
         catch (SyscallException)
+        {
+        }
+        catch (NamespaceFidException)
+        {
+        }
+        catch (IOException)
         {
         }
     }

@@ -12,6 +12,17 @@ public sealed class WasmLoader(TimeProvider clock, WasmLimits? limits = null, st
 
     private readonly WasmAdmission? admission = limits is { } allowed && allowed.ConcurrentProcesses > 0 ? new WasmAdmission(allowed.ConcurrentProcesses) : null;
 
+    /// <summary>
+    /// Loads a WASM image for exec. Cancellation is the host's note to the process: a helper is
+    /// reaped by the process reaper, and the Preview 1 runner has no point at which to notice it.
+    /// </summary>
+    public ValueTask<ProgramMain?> LoadAsync(
+        Process process,
+        string path,
+        ReadOnlyMemory<byte> header,
+        CancellationToken cancellationToken)
+        => LoadAsync(process, path, header);
+
     public async ValueTask<ProgramMain?> LoadAsync(Process process, string path, ReadOnlyMemory<byte> header)
     {
         WasmPreamble.Form form = WasmPreamble.Classify(header.Span);

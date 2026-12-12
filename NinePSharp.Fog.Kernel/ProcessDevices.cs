@@ -88,6 +88,7 @@ internal sealed class ProcessDevices(Process caller, IResourceDataOperations fil
             [CapDevice.Provider] = cap,
             [DupDevice.Provider] = caller.Dup,
             [ConsDevice.Provider] = caller.Cons,
+            [caller.Environment.Provider] = caller.Environment,
         };
         if (pipeHost is not null)
         {

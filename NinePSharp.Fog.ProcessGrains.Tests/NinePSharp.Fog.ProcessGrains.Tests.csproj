@@ -21,6 +21,8 @@
     <ProjectReference Include="..\NinePSharp.Fog.ProcessGrains\NinePSharp.Fog.ProcessGrains.csproj" />
     <ProjectReference Include="..\NinePSharp.Fog.Kernel\NinePSharp.Fog.Kernel.csproj" />
     <ProjectReference Include="..\NinePSharp.Fog.Dis\NinePSharp.Fog.Dis.csproj" />
+    <ProjectReference Include="..\NinePSharp.Fog.Wasm\NinePSharp.Fog.Wasm.csproj" />
+    <ProjectReference Include="..\NinePSharp.Fog.Wasm.Helper\NinePSharp.Fog.Wasm.Helper.csproj" />
   </ItemGroup>
 
   <ItemGroup>
@@ -36,6 +38,10 @@
     <None Include="Fixtures\spin.dis" CopyToOutputDirectory="PreserveNewest" />
     <None Include="Fixtures\readfd3.dis" CopyToOutputDirectory="PreserveNewest" />
     <None Include="Fixtures\orclose.dis" CopyToOutputDirectory="PreserveNewest" />
+    <None Include="..\NinePSharp.Fog.Wasm.Tests\Fixtures\hello.wasm" Link="Fixtures\hello.wasm" CopyToOutputDirectory="PreserveNewest" />
+    <None Include="..\NinePSharp.Fog.Wasm.Tests\Fixtures\spin-ready.wasm" Link="Fixtures\spin-ready.wasm" CopyToOutputDirectory="PreserveNewest" />
+    <None Include="..\NinePSharp.Fog.Wasm.Tests\Fixtures\exit-3.wasm" Link="Fixtures\exit-3.wasm" CopyToOutputDirectory="PreserveNewest" />
+    <None Include="..\NinePSharp.Fog.Wasm.Tests\Fixtures\trap-after-write.wasm" Link="Fixtures\trap-after-write.wasm" CopyToOutputDirectory="PreserveNewest" />
   </ItemGroup>
 
 </Project>

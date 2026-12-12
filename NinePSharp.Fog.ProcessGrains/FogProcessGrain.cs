@@ -126,6 +126,7 @@ public sealed class FogProcessGrain : Grain, IFogProcessGrain
 
         if (note == "kill" && runCancellation is not null && run is not null)
         {
+            activation?.Kill();
             runCancellation.Cancel();
             await run;
             return new FogWaitmsgModel { Pid = state.State.Pid, Message = Message() };
@@ -399,12 +400,7 @@ public sealed class FogProcessGrain : Grain, IFogProcessGrain
                 await local.CloseDescriptorsAsync();
             }
 
-            string text = await output;
-            lock (stdoutGate)
-            {
-                stdout = text;
-            }
-
+            await output;
             Process.Exit(status);
         }
         catch (Exception error) when (error is SyscallException or IOException or OperationCanceledException)
@@ -438,6 +434,10 @@ public sealed class FogProcessGrain : Grain, IFogProcessGrain
             if (data.Length > 0)
             {
                 text.Append(Encoding.UTF8.GetString(data));
+                lock (stdoutGate)
+                {
+                    stdout = text.ToString();
+                }
             }
             else if ((await pipe.ReadinessAsync()).HungUp)
             {

@@ -6,6 +6,7 @@ using NinePSharp.Fog.Dis;
 using NinePSharp.Fog.Kernel;
 using NinePSharp.Fog.Namespaces;
 using NinePSharp.Fog.Namespaces.Tests.Support;
+using NinePSharp.Fog.Wasm;
 using NinePSharp.Namespaces;
 using NinePSharp.Namespaces.Orleans;
 using Orleans;
@@ -22,11 +23,22 @@ namespace NinePSharp.Fog.ProcessGrains.Tests;
 /// </summary>
 public sealed class FogProcessCluster
 {
+    private static readonly (string Name, string Provider, string Device, MountFlags Flags)[] Standard =
+    [
+        ("fd", "dup", "#d", MountFlags.Replace),
+        ("env", "env", "#e", MountFlags.Replace | MountFlags.Create),
+        ("dev", "cons", "#c", MountFlags.Replace),
+        ("proc", "proc", "#p", MountFlags.Replace),
+        ("net", "ip", "#I", MountFlags.Replace),
+        ("srv", "srv", "#s", MountFlags.Replace | MountFlags.Create),
+    ];
+
     private readonly TestCluster cluster;
     private readonly IGrainFactory grains;
     private readonly IPidAllocatorGrain pids;
     private readonly ITestApplicationGrain application;
     private readonly IFogRootGrain root;
+    private readonly Dictionary<string, ResourceHandleModel> standard = new(StringComparer.Ordinal);
     private readonly Dictionary<(long Pid, string Path), byte[]> images = new();
     private long nextGroupId;
 
@@ -43,18 +55,10 @@ public sealed class FogProcessCluster
     public IGrainFactory GrainFactory => grains;
 
     /// <summary>Starts the three in-process silos.</summary>
-    public static async Task<FogProcessCluster> StartAsync()
-    {
-        var builder = new TestClusterBuilder(3);
-        builder.AddSiloBuilderConfigurator<SiloConfigurator>();
-        var cluster = builder.Build();
-        cluster.Deploy();
-        await cluster.WaitForLivenessToStabilizeAsync();
-        var result = new FogProcessCluster(cluster);
-        await result.application.SeedAsync("hello", "from-a");
-        await result.root.InitializeAsync();
-        return result;
-    }
+    public static Task<FogProcessCluster> StartAsync() => StartCoreAsync(wasmHelper: false);
+
+    /// <summary>Starts the three in-process silos with WASM applications run in the host helper.</summary>
+    public static Task<FogProcessCluster> StartWithWasmHelperAsync() => StartCoreAsync(wasmHelper: true);
 
     /// <summary>Spawns a child and forces its grain onto the named silo.</summary>
     public Task<long> SpawnAsync(long parentPid, RforkFlags flags, TestSilo silo)
@@ -188,6 +192,49 @@ public sealed class FogProcessCluster
     private static ResourceHandleModel ApplicationRoot()
         => new(new ResourceIdentityModel(TestApplicationGrain.Provider, "app", 1), QidType.QTDIR, 0);
 
+    private static async Task<FogProcessCluster> StartCoreAsync(bool wasmHelper)
+    {
+        var builder = new TestClusterBuilder(3);
+        if (wasmHelper)
+        {
+            builder.AddSiloBuilderConfigurator<WasmHelperSiloConfigurator>();
+        }
+        else
+        {
+            builder.AddSiloBuilderConfigurator<SiloConfigurator>();
+        }
+
+        var cluster = builder.Build();
+        cluster.Deploy();
+        await cluster.WaitForLivenessToStabilizeAsync();
+        var result = new FogProcessCluster(cluster);
+        await result.application.SeedAsync("hello", "from-a");
+        await result.root.InitializeAsync();
+        await result.InitializeStandardAsync();
+        return result;
+    }
+
+    private static void ConfigureSilo(ISiloBuilder siloBuilder, bool wasmHelper)
+    {
+        siloBuilder.AddMemoryGrainStorageAsDefault();
+        siloBuilder.AddPlacementDirector<FogProcessPlacementStrategy, FogProcessPlacementDirector>();
+        siloBuilder.ConfigureServices(services =>
+        {
+            services.AddSingleton<IResourceOperations>(provider => new OrleansResourceOperations(
+                new RegisteredMountableResourceResolver(provider.GetRequiredService<IGrainFactory>(), new[]
+                {
+                    ResourceProviderRegistration.For<ITestApplicationGrain>(TestApplicationGrain.Provider),
+                    ResourceProviderRegistration.For<ITestWorkspaceGrain>(TestWorkspaceGrain.Provider),
+                    ResourceProviderRegistration.For<IFogRootGrain>("fog-root"),
+                })));
+            services.AddSingleton<ExecLoader>(new DisLoader().LoadAsync);
+            ExecLoader wasm = wasmHelper
+                ? new WasmLoader(TimeProvider.System, helperPath: Path.Combine(AppContext.BaseDirectory, "fog-wasm-helper.dll")).LoadAsync
+                : new WasmLoader(TimeProvider.System).LoadAsync;
+            services.AddSingleton(wasm);
+        });
+    }
+
     private IFogProcessGrain Grain(long pid)
         => grains.GetGrain<IFogProcessGrain>(pid.ToString(CultureInfo.InvariantCulture));
 
@@ -237,6 +284,7 @@ public sealed class FogProcessCluster
         string namespaces = Next("ns");
         await Group(namespaces).InitializeEmptyAsync();
         await MountWorkspaceAsync(namespaces);
+        await MountStandardAsync(namespaces);
         return new ProcessGroupIds(namespaces, Next("fd"), Next("env"), NextId());
     }
 
@@ -256,6 +304,27 @@ public sealed class FogProcessCluster
         {
             await Group(child.NamespaceGroupId).InitializeEmptyAsync();
             await MountWorkspaceAsync(child.NamespaceGroupId);
+            await MountStandardAsync(child.NamespaceGroupId);
+        }
+    }
+
+    private async Task InitializeStandardAsync()
+    {
+        foreach ((string name, _, _, _) in Standard)
+        {
+            standard[name] = await root.CreateEntryAsync("/" + name, directory: true);
+        }
+    }
+
+    private async Task MountStandardAsync(string namespaceGroupId)
+    {
+        foreach ((string name, string provider, string device, MountFlags flags) in Standard)
+        {
+            var source = new ResourceHandleModel(
+                new ResourceIdentityModel(provider, device, 0),
+                QidType.QTDIR,
+                0);
+            await Group(namespaceGroupId).MountAsync(source, standard[name], flags, string.Empty);
         }
     }
 
@@ -277,21 +346,11 @@ public sealed class FogProcessCluster
 
     private sealed class SiloConfigurator : ISiloConfigurator
     {
-        public void Configure(ISiloBuilder siloBuilder)
-        {
-            siloBuilder.AddMemoryGrainStorageAsDefault();
-            siloBuilder.AddPlacementDirector<FogProcessPlacementStrategy, FogProcessPlacementDirector>();
-            siloBuilder.ConfigureServices(services =>
-            {
-                services.AddSingleton<IResourceOperations>(provider => new OrleansResourceOperations(
-                    new RegisteredMountableResourceResolver(provider.GetRequiredService<IGrainFactory>(), new[]
-                    {
-                        ResourceProviderRegistration.For<ITestApplicationGrain>(TestApplicationGrain.Provider),
-                        ResourceProviderRegistration.For<ITestWorkspaceGrain>(TestWorkspaceGrain.Provider),
-                        ResourceProviderRegistration.For<IFogRootGrain>("fog-root"),
-                    })));
-                services.AddSingleton<ExecLoader>(new DisLoader().LoadAsync);
-            });
-        }
+        public void Configure(ISiloBuilder siloBuilder) => ConfigureSilo(siloBuilder, wasmHelper: false);
+    }
+
+    private sealed class WasmHelperSiloConfigurator : ISiloConfigurator
+    {
+        public void Configure(ISiloBuilder siloBuilder) => ConfigureSilo(siloBuilder, wasmHelper: true);
     }
 }
