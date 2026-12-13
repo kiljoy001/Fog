@@ -1,5 +1,12 @@
 # Orleans 10.3.1 membership over 9P
 
+> **Superseded in part by [MembershipDid.md](MembershipDid.md).** The single control host, its
+> ephemeral boot-bound table and the LibTab `fogmemberop-v1` encoding below are replaced by the
+> 9mint-backed, DID-anchored store. The eight `IMembershipTable` methods, the
+> `IGatewayListProvider` contract, the pinned Orleans 10.3.1 field mapping, the enum and time
+> rules, and "conflict is not unavailability" remain the adapter's contract; read them through
+> MembershipDid.md's mapping. This file is kept because that mapping refers to it.
+
 > The [Fog architecture](../fog-architecture/README.md) requires membership to survive the loss of any one machine, which a single control host owning the table does not.
 
 Status: proposed adapter contract, not a new membership algorithm. Orleans retains
