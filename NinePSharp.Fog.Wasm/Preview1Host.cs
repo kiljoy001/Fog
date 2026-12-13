@@ -14,7 +14,7 @@ namespace NinePSharp.Fog.Wasm;
 // outside memory is FAULT. A directory starts with a directory's rights and any other descriptor with
 // every right; fd_fdstat_set_rights only narrows them, and a call needs every right it names, or it
 // is NOTCAPABLE before anything else.
-internal sealed class Preview1Host(Process process, TimeProvider clock)
+internal sealed class Preview1Host(Process process, TimeProvider clock, WasmLimits limits)
 {
     // The most one call copies between guest memory and the kernel; a longer write is short, and a
     // longer vector of buffers or of subscriptions INVAL, or path NAMETOOLONG, once it lies in memory.
@@ -44,6 +44,7 @@ internal sealed class Preview1Host(Process process, TimeProvider clock)
     // the file had once it was set; any change to the file since, by any process, counts in its version.
     private readonly Dictionary<(ushort Type, uint Dev, ulong Path), (uint Version, ulong Set)> times = [];
     private readonly HeldDirectories directories = new(process);
+    private readonly WasmMeter meter = new(limits);
     private GuestMemory memory = null!;
     private IReadOnlyList<string> argv = [];
     private IReadOnlyList<string> environment = [];
@@ -63,8 +64,29 @@ internal sealed class Preview1Host(Process process, TimeProvider clock)
     public Delegate Function(string name)
         => Functions().TryGetValue(name, out Delegate? function) ? function : Preview1.Unsupported(Preview1.Unprovided[name]);
 
-    private static int Call(Func<Errno> call)
+    // The kernel's error strings as Preview 1 errnos, as Wasm.md tabulates them.
+    internal static Errno Map(string error) => error switch
     {
+        Errors.BadFd => Errno.Badf,
+        Errors.NotSupported => Errno.Notsup,
+        Errors.IsDirectory => Errno.Isdir,
+        Errors.NegativeOffset => Errno.Inval,
+        Errors.TooLong => Errno.Nametoolong,
+        Errors.BlankName => Errno.Inval,
+        Errors.NoSpace => Errno.Nospc,
+        _ when error.StartsWith(Errors.BadChar, StringComparison.Ordinal) => Errno.Inval,
+        _ when error.StartsWith(Errors.NoCreate, StringComparison.Ordinal) => Errno.Rofs,
+        _ when error.StartsWith(Errors.NotExist, StringComparison.Ordinal) => Errno.Noent,
+        _ when error.StartsWith(Errors.NotDirectory, StringComparison.Ordinal) => Errno.Notdir,
+        _ when error.StartsWith(AlreadyExists, StringComparison.Ordinal) => Errno.Exist,
+        _ when error.StartsWith(Errors.Permission, StringComparison.Ordinal) => Errno.Acces,
+        NotEmpty => Errno.Notempty,
+        _ => Errno.Io,
+    };
+
+    private int Call(Func<Errno> call)
+    {
+        meter.Call();
         try
         {
             return (int)call();
@@ -103,27 +125,10 @@ internal sealed class Preview1Host(Process process, TimeProvider clock)
         }
     }
 
-    // The kernel's error strings as Preview 1 errnos, as Wasm.md tabulates them.
-    private static Errno Map(string error) => error switch
-    {
-        Errors.BadFd => Errno.Badf,
-        Errors.IsDirectory => Errno.Isdir,
-        Errors.NegativeOffset => Errno.Inval,
-        Errors.TooLong => Errno.Nametoolong,
-        Errors.BlankName => Errno.Inval,
-        _ when error.StartsWith(Errors.BadChar, StringComparison.Ordinal) => Errno.Inval,
-        _ when error.StartsWith(Errors.NotExist, StringComparison.Ordinal) => Errno.Noent,
-        _ when error.StartsWith(Errors.NotDirectory, StringComparison.Ordinal) => Errno.Notdir,
-        _ when error.StartsWith(AlreadyExists, StringComparison.Ordinal) => Errno.Exist,
-        _ when error.StartsWith(Errors.Permission, StringComparison.Ordinal) => Errno.Acces,
-        NotEmpty => Errno.Notempty,
-        _ => Errno.Io,
-    };
-
     // A kernel call made for the guest, on the guest's thread.
-    private static T Wait<T>(ValueTask<T> call) => call.AsTask().GetAwaiter().GetResult();
+    private T Wait<T>(ValueTask<T> call) => call.AsTask().GetAwaiter().GetResult();
 
-    private static Errno Wait(ValueTask call)
+    private Errno Wait(ValueTask call)
     {
         call.AsTask().GetAwaiter().GetResult();
         return Errno.Success;
@@ -131,26 +136,26 @@ internal sealed class Preview1Host(Process process, TimeProvider clock)
 
     // WASI offsets are unsigned; one past the largest signed offset would reach Plan 9's -1, which
     // means the descriptor's own offset.
-    private static long Offset(long offset) => offset >= 0 ? offset : throw new InvalidArgumentException();
+    private long Offset(long offset) => offset >= 0 ? offset : throw new InvalidArgumentException();
 
-    private static byte[] Failed(byte[] happened, Errno errno)
+    private byte[] Failed(byte[] happened, Errno errno)
     {
         BinaryPrimitives.WriteUInt16LittleEndian(happened.AsSpan(8), (ushort)errno);
         return happened;
     }
 
-    private static (ushort Type, uint Dev, ulong Path) Identity(Stat stat) => (stat.Type, stat.Dev, stat.Qid.Path);
+    private (ushort Type, uint Dev, ulong Path) Identity(Stat stat) => (stat.Type, stat.Dev, stat.Qid.Path);
 
     // From the qid and the device: a directory, a pipe (#|), whose kind Preview 1 has no name for, a
     // console device (#c), or a regular file.
-    private static byte Filetype(Stat stat) => (stat.Qid.Type & QidType.QTDIR) != 0 ? (byte)3
+    private byte Filetype(Stat stat) => (stat.Qid.Type & QidType.QTDIR) != 0 ? (byte)3
         : stat.Type == '|' ? (byte)0
         : stat.Type == 'c' ? (byte)2
         : (byte)4;
 
     // A wstat that changes only the length, the modification time or the name, leaving the rest as
     // nulldir does; a size of 0 has the record sized for its name.
-    private static Stat WStat(ulong length = ulong.MaxValue, uint mtime = uint.MaxValue, string name = "")
+    private Stat WStat(ulong length = ulong.MaxValue, uint mtime = uint.MaxValue, string name = "")
     {
         Stat none = Process.NullDir;
         return new Stat(0, none.Type, none.Dev, none.Qid, none.Mode, none.Atime, mtime, length, name, none.Uid, none.Gid, none.Muid);
@@ -170,6 +175,8 @@ internal sealed class Preview1Host(Process process, TimeProvider clock)
         ["fd_seek"] = new Func<int, long, int, int, int>((fd, offset, whence, position) => Call(() => Seek(Require(fd, Rights.FdSeek), offset, whence, (uint)position))),
         ["fd_tell"] = new Func<int, int, int>((fd, position) => Call(() => Seek(Require(fd, Rights.FdTell), 0, 1, (uint)position))),
         ["fd_close"] = new Func<int, int>(fd => Call(() => Close(fd))),
+        ["fd_sync"] = new Func<int, int>(fd => Call(() => Sync(Require(fd, Rights.FdSync)))),
+        ["fd_datasync"] = new Func<int, int>(fd => Call(() => Sync(Require(fd, Rights.FdDatasync)))),
         ["fd_renumber"] = new Func<int, int, int>((fd, to) => Call(() => Renumber(fd, to))),
         ["fd_fdstat_get"] = new Func<int, int, int>((fd, stat) => Call(() => FdStat(fd, (uint)stat))),
         ["fd_fdstat_set_flags"] = new Func<int, int, int>((fd, flags) => Call(() => SetFlags(Require(fd, Rights.FdFdstatSetFlags), flags))),
@@ -182,7 +189,11 @@ internal sealed class Preview1Host(Process process, TimeProvider clock)
         ["clock_res_get"] = new Func<int, int, int>((id, resolution) => Call(() => Clock(id, (uint)resolution, Resolution))),
         ["clock_time_get"] = new Func<int, long, int, int>((id, precision, time) => Call(() => Clock(id, (uint)time, Now))),
         ["random_get"] = new Func<int, int, int>((buffer, length) => Call(() => Random((uint)buffer, (uint)length))),
-        ["sched_yield"] = new Func<int>(() => (int)Errno.Success),
+        ["sched_yield"] = new Func<int>(() =>
+        {
+            meter.Call();
+            return (int)Errno.Success;
+        }),
         ["sock_accept"] = new Func<int, int, int, int>((fd, flags, opened) => Call(() => NotSocket(fd))),
         ["sock_recv"] = new Func<int, int, int, int, int, int, int>((fd, vector, count, flags, read, returned) => Call(() => NotSocket(fd))),
         ["sock_send"] = new Func<int, int, int, int, int, int>((fd, vector, count, flags, written) => Call(() => NotSocket(fd))),
@@ -201,11 +212,27 @@ internal sealed class Preview1Host(Process process, TimeProvider clock)
             => Call(() => FileStat(Wait(process.StatAsync(Path(Require(fd, Rights.PathFilestatGet), (uint)path, (uint)length))), (uint)stat))),
         ["path_filestat_set_times"] = new Func<int, int, int, int, long, long, int, int>((fd, lookup, path, length, atim, mtim, flags)
             => Call(() => SetTimes(Path(Require(fd, Rights.PathFilestatSetTimes), (uint)path, (uint)length), mtim, flags))),
-        ["path_link"] = new Func<int, int, int, int, int, int, int, int>((oldfd, lookup, from, fromLength, newfd, to, toLength) => (int)Errno.Notsup),
-        ["path_symlink"] = new Func<int, int, int, int, int, int>((from, fromLength, fd, to, toLength) => (int)Errno.Notsup),
-        ["path_readlink"] = new Func<int, int, int, int, int, int, int>((fd, path, length, buffer, bufferLength, used) => (int)Errno.Notsup),
+        ["path_link"] = new Func<int, int, int, int, int, int, int, int>((oldfd, lookup, from, fromLength, newfd, to, toLength) =>
+        {
+            meter.Call();
+            return (int)Errno.Notsup;
+        }),
+        ["path_symlink"] = new Func<int, int, int, int, int, int>((from, fromLength, fd, to, toLength) =>
+        {
+            meter.Call();
+            return (int)Errno.Notsup;
+        }),
+        ["path_readlink"] = new Func<int, int, int, int, int, int, int>((fd, path, length, buffer, bufferLength, used) =>
+        {
+            meter.Call();
+            return (int)Errno.Notsup;
+        }),
         ["poll_oneoff"] = new Func<int, int, int, int, int>((subscriptions, events, count, ready) => Call(() => Poll((uint)subscriptions, (uint)events, (uint)count, (uint)ready))),
-        ["proc_exit"] = new Action<int>(code => throw new ProcExitException((uint)code)),
+        ["proc_exit"] = new Action<int>(code =>
+        {
+            meter.Call();
+            throw new ProcExitException((uint)code);
+        }),
     };
 
     private (Rights Base, Rights Inheriting) Held(int fd) => rights.GetValueOrDefault(fd, (directories.Holds(fd) ? Rights.Directory : Rights.All, Rights.All));
@@ -224,6 +251,8 @@ internal sealed class Preview1Host(Process process, TimeProvider clock)
         return Errno.Success;
     }
 
+    private Errno Sync(int fd) => Wait(process.SyncAsync(fd));
+
     private Errno Close(int fd)
     {
         Wait(process.CloseAsync(fd));
@@ -236,6 +265,7 @@ internal sealed class Preview1Host(Process process, TimeProvider clock)
     private string Path(int fd, uint pointer, uint length)
     {
         memory.Check(pointer, length);
+        meter.Bytes(length);
         string path = Utf8.GetString(length <= CopyLimit ? memory.Read(pointer, length) : throw new NameTooLongException());
         string resolved = directories.Resolve(fd, path);
         return path.EndsWith('/') && Existing(resolved) is { } stat && !HeldDirectories.IsDirectory(stat) ? throw new SyscallException(Errors.NotDirectory) : resolved;
@@ -384,6 +414,7 @@ internal sealed class Preview1Host(Process process, TimeProvider clock)
             throw new SyscallException(Errors.NotDirectory);
         }
 
+        meter.Bytes(length);
         Wait(process.SeekAsync(fd, 0, 0));
         var entries = new List<(string Name, ulong Inode, byte Type)> { (".", self.Qid.Path, 3), ("..", 0, 3) };
         entries.AddRange(Wait(process.DirReadAsync(fd)).Select(entry => (entry.Name, entry.Qid.Path, Filetype(entry))));
@@ -557,6 +588,7 @@ internal sealed class Preview1Host(Process process, TimeProvider clock)
     // The host's cryptographic random source, fresh on every call, straight into guest memory.
     private Errno Random(uint buffer, uint length)
     {
+        meter.Bytes(length);
         memory.Fill(buffer, length, RandomNumberGenerator.Fill);
         return Errno.Success;
     }
@@ -709,8 +741,15 @@ internal sealed class Preview1Host(Process process, TimeProvider clock)
     // whose writes come at its end, refuses the seek, as sysseek does, so is not moved.
     private Errno Write(int fd, uint vector, uint count, long offset, uint written)
     {
-        byte[] data = Gather(vector, count);
+        List<(uint Pointer, uint Length)> buffers = Buffers(vector, count);
+        foreach ((uint pointer, uint length) in buffers)
+        {
+            memory.Check(pointer, length);
+        }
+
         memory.Check(written, 4);
+        meter.Bytes((ulong)buffers.Sum(buffer => (long)buffer.Length));
+        byte[] data = Gather(vector, count);
         if (offset < 0 && (flags.GetValueOrDefault(fd) & Append) != 0 && Stat(fd).Type != '|')
         {
             Wait(process.SeekAsync(fd, 0, 2));
@@ -731,6 +770,7 @@ internal sealed class Preview1Host(Process process, TimeProvider clock)
         }
 
         memory.Check(read, 4);
+        meter.Bytes((ulong)buffers.Sum(buffer => (long)buffer.Length));
 
         long room = Math.Min(buffers.Sum(buffer => (long)buffer.Length), CopyLimit);
         ReadOnlyMemory<byte> data = Wait(process.PReadAsync(fd, (int)room, offset));

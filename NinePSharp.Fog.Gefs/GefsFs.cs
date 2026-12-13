@@ -1,5 +1,6 @@
 using System.Buffers.Binary;
 using NinePSharp.Constants;
+using NinePSharp.Fog.Storage;
 using NinePSharp.Namespaces;
 
 namespace NinePSharp.Fog.Gefs;
@@ -7,7 +8,7 @@ namespace NinePSharp.Fog.Gefs;
 // fs.c: a tree a label names, served as files. A directory entry lives under its parent's qid and
 // its name; unlike gefs, every entry also keeps the key of its directory entry under its own qid,
 // so a handle alone finds it. A file's data lives in blocks under its qid and offset.
-public sealed class GefsFs : IResourceDataOperations, IResourceWStatOperations
+public sealed class GefsFs : IResourceDataOperations, IResourceWStatOperations, IDurableStore
 {
     internal const int Read = 4;
     internal const int Write = 2;
@@ -229,6 +230,19 @@ public sealed class GefsFs : IResourceDataOperations, IResourceWStatOperations
 
     // fswstat: every field checked, then every permission, before anything changes. A wstat that
     // names nothing asks for a sync, and commits the store once the writer has run it.
+    // fd_sync and fd_datasync: the store commits what has been written, as its own sync does.
+    public async ValueTask SyncAsync(ResourceOpenHandle handle, ResourceOperationContext context, CancellationToken cancellationToken)
+    {
+        try
+        {
+            await store.Writer.Run(store.Commit);
+        }
+        catch (GefsException error)
+        {
+            throw new IOException(error.Message);
+        }
+    }
+
     public async ValueTask<uint> WStatAsync(ResourceHandle resource, ResourceWStat stat, ResourceOperationContext context, CancellationToken cancellationToken)
     {
         if (await store.Writer.Run(() => WStat(resource, stat, context)) && !store.Broken)

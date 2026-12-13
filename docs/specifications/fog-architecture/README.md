@@ -114,7 +114,6 @@ Still to design:
 - After a partition two activations of one grain can briefly coexist. Saving state with a
   conditional write by qid version ([below](#storage-is-a-9p-file-server-on-each-machine)) means only one of
   them can commit.
-- Containment of a runaway guest (see [Isolation.md](../fog-v1-profiles/Isolation.md) below).
 
 ## What survives the loss of a machine
 
@@ -276,7 +275,7 @@ fuzz and Coyote checks.
 | --- | --- |
 | [Membership.md](../fog-v1-profiles/Membership.md) | One configured control host owns the membership table, recreated empty at each control boot. That host is a single point of failure, so the cluster cannot outlive it; the table belongs in the replicated store. |
 | [Storage.md](../fog-v1-profiles/Storage.md) | Grain state is served over 9P but kept in SQLite on one control host: a database behind a file interface, and a single point of failure. Storage is a 9P file server on each machine whose contents are files, with accounts and cluster state in a replicated store. |
-| [Isolation.md](../fog-v1-profiles/Isolation.md) | A Linux-only supervisor runs one OS process per job. WASM programs run inside the Fog process here, and Fog targets any contemporary machine. Containment of runaway guests (a loop without imports cannot be stopped from inside the process) still needs a design: fuel instrumented into the module, or a supervisor per machine. |
+| [Isolation.md](../fog-v1-profiles/Isolation.md) | A Linux-only supervisor runs one OS process per job. WASM programs run in one helper OS process per guest here, and Fog targets any contemporary machine. Containment of a runaway guest is a Fog REAP system call plus one OS helper process per guest: REAP reaps the virtual process immediately, fences its imports and kills the helper, so a loop without imports dies with it. No fuel counter or per-machine supervisor is used for WASM. |
 | [fog-v1-profiles README](../fog-v1-profiles/README.md), [WorkerControl.md](../fog-v1-profiles/WorkerControl.md) | Written around disposable jobs, worker leases and a control node. Fog has no jobs: it runs long-lived applications as processes or grains, and work is placed by the caller, as `rcpu -h` places it, not pulled by workers. |
 | [fog-foundation README](../fog-foundation/README.md) | One explicitly configured control node. Control-node duties become processes that can run on any machine, with secstore, keys and membership in the replicated store. |
 

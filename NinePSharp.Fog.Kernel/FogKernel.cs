@@ -72,6 +72,8 @@ public sealed class FogKernel
         Files = files;
         this.user = user;
         Loaders = loaders;
+        ProcessFactory = new LocalProcessFactory();
+        ProcessHost = new LocalProcessHost(this, loaders);
         Pipes = new PipeDevice(() => User);
         Slash = new RootDevice(() => User);
         Procs = new ProcDevice(this);
@@ -101,6 +103,19 @@ public sealed class FogKernel
     // The host's nvram, which #c/nvram reads and writes.
     public HostNvram Nvram { get; init; } = HostNvram.None;
 
+    // The factory that builds one activation-local process, and the host that places and waits for
+    // it. The local kernel is the default; a grain host replaces these through a silo composition.
+    public IProcessFactory ProcessFactory { get; init; }
+
+    public IProcessHost ProcessHost { get; init; }
+
+    // The namespace, descriptor and pipe state that the activation shares with its group grains.
+    public INamespaceDataPlane? NamespaceDataPlane { get; init; }
+
+    public IDescriptorGroupSink? DescriptorSink { get; init; }
+
+    public IPipeHost? PipeHost { get; init; }
+
     internal long Booted { get; private set; } = TimeProvider.System.GetTimestamp();
 
     // devcons's sysname, empty until it is written.
@@ -115,6 +130,8 @@ public sealed class FogKernel
     internal RootDevice Slash { get; }
 
     internal MountDevice Mounts { get; } = new();
+
+    internal StreamDevice Streams { get; } = new();
 
     // Told of each call a process begins, and the state it then has, as its status would show it.
     internal Action<Process, string?>? Traced { get; set; }
@@ -159,11 +176,27 @@ public sealed class FogKernel
         HostNetwork? host = null,
         HostConsole? console = null,
         HostNvram? nvram = null,
+        INamespaceDataPlane? namespaceDataPlane = null,
+        IDescriptorGroupSink? descriptorSink = null,
+        IPipeHost? pipeHost = null,
         params IReadOnlyList<ExecLoader> loaders)
     {
         var files = new RamFs("ram", "#R", user, clock: clock);
-        return new FogKernel(programs, files, files.Root, user, loaders) { Clock = clock ?? TimeProvider.System, Host = host ?? HostNetwork.System, Console = console ?? HostConsole.System, Nvram = nvram ?? HostNvram.None };
+        return new FogKernel(programs, files, files.Root, user, loaders)
+        {
+            Clock = clock ?? TimeProvider.System,
+            Host = host ?? HostNetwork.System,
+            Console = console ?? HostConsole.System,
+            Nvram = nvram ?? HostNvram.None,
+            NamespaceDataPlane = namespaceDataPlane,
+            DescriptorSink = descriptorSink,
+            PipeHost = pipeHost,
+        };
     }
+
+    /// <summary>Creates and registers one activation-local process over its virtual process.</summary>
+    public Process CreateProcess(VProcess process, Process? parent, string text, string user, long noteId)
+        => new(this, process, parent, NewEnvironment(), text, user, noteId);
 
     // The store may hold what an earlier boot left: its directories are kept, and each program's file
     // is written again. The namespace is then built as bootrc and /lib/namespace build it, with the
@@ -205,7 +238,7 @@ public sealed class FogKernel
         VProcess first = Table.CreateInitial(new NamespaceNavigator(new MountTable(), Files).Attach(RootDevice.Root));
         MountTable mounts = first.ProcessGroup.MountTable;
         mounts.Mount(store, RootDevice.MountPoint("root"));
-        mounts.Mount(store, RootDevice.Root, MountFlags.After);
+        mounts.Mount(store, RootDevice.Root, MountFlags.After | MountFlags.Create);
         RamFs environment = NewEnvironment();
         mounts.Mount(ConsDevice.Root, RootDevice.MountPoint("dev"));
         mounts.Mount(DupDevice.Root, RootDevice.MountPoint("fd"));

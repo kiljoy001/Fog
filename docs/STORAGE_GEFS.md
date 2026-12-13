@@ -90,3 +90,86 @@ To achieve cluster-wide fault tolerance:
   * A proposed root is accepted only if $2f + 1$ validator nodes sign that they already hold all the underlying blocks.
   * Blocks travel directly between storage nodes over 9P; payload data never clogs the consensus state machine.
   * Byzantine Fault Tolerance: Tolerates $f$ faulty or malicious nodes in a $3f + 1$ cluster.
+
+---
+
+## 6. Universal durable block store
+
+Gefs runs above one host-neutral seam, `NinePSharp.Fog.Storage.IBlockDevice`:
+
+```csharp
+public interface IBlockDevice : IAsyncDisposable
+{
+    int BlockSize { get; }
+    long Blocks { get; }
+    ValueTask ReadAsync(long block, Memory<byte> buffer, CancellationToken cancellationToken);
+    ValueTask WriteAsync(long block, ReadOnlyMemory<byte> buffer, CancellationToken cancellationToken);
+    ValueTask SyncAsync(CancellationToken cancellationToken);
+}
+```
+
+`FileBlockDevice` is the host-file implementation. `BlockDeviceAdapter` in
+`NinePSharp.Fog.Gefs` presents the existing synchronous `Device` to `Store`, so gefs's
+allocator, tree, superblocks and writer are unchanged. `GefsServer.Create/Open` now build
+`FileBlockDevice` and wrap it in that adapter. A browser host supplies the same interface
+over OPFS, IndexedDB or another host store; gefs and the kernel never learn which.
+
+### Preferred application persistence: libtab in a regular file
+
+Applications persist structured state as libtab records in an ordinary file inside the
+kernel store. They create the file, write canonical `.tab` text and sync it with the plain
+Plan 9 file interface through the namespace; the host persists only the file's bytes.
+`IBlockDevice` and its host implementations are the only host-shaped layer. The application
+format stays `.tab` text on every host.
+
+Two shapes are rejected:
+
+- exposing a host storage API (OPFS, IndexedDB or an OS file API) to applications;
+- serving each host storage API as its own 9P server. That is heavier than the problem: a
+  fid/session server per backend exists only to deliver file bytes that libtab already writes
+  through the ordinary namespace.
+
+`IDurableStore` is not an application storage API; it is the descriptor-level durability seam
+that `GefsFs.SyncAsync` uses, and `Process.SyncAsync` reaches it through `IDurableStore`.
+`FileBlockDevice` and `IBlockDevice` are below the store and are not exposed to applications.
+No other storage surface in this tree invites an application to call a host backend directly.
+The kernel-level regression test in `NinePSharp.Fog.Gefs.Tests/LibtabRecordTests.cs` writes a
+libtab-shaped record through `/resume.rec`, syncs the descriptor, reboots over the same
+`FileBlockDevice`/Gefs file, and reads the bytes back identically.
+
+### What a new host must supply
+
+- Fixed-size blocks numbered `0 .. Blocks - 1`, with `BlockSize` fixed for the store's life.
+  Gefs uses 16 KiB blocks.
+- Whole-block reads and writes: a read fills the requested block, and a write accepts one
+  block at that block number. A short read is an I/O failure, not zeros.
+- `SyncAsync` returns only after every write issued before it has reached stable storage.
+  This is the durability barrier `IDurableStore.SyncAsync` reaches: `GefsFs.SyncAsync` commits
+  the store, `Store.Commit` flushes its device, and the adapter calls `IBlockDevice.SyncAsync`.
+- A fixed, preallocated `Blocks` count. The host may refuse a larger store or a different
+  block size; gefs does not resize the device.
+
+### What is explicitly not promised
+
+- Atomic replacement of one block. A forced power loss may tear a block; gefs detects a
+  damaged block by its qid/version and content hash and relies on its duplicated superblock
+  and committed snapshot, not on the host's block write being atomic.
+- Ordering between writes without a `SyncAsync`; only the sync is a durability boundary.
+- Durability of writes not followed by `SyncAsync`, or of anything after a host reports a
+  failed sync. The store becomes read-only after such a failure, as gefs's `rdonly`.
+- Encryption, compression, quotas or remote replication in the block interface. Those are
+  host or higher-layer choices; gefs still owns its hashes and snapshots.
+- Concurrent writers to one store. A host file is opened exclusively; a browser backend must
+  provide the same single-writer guarantee.
+
+The existing host file path is therefore `GefsServer -> BlockDeviceAdapter ->
+FileBlockDevice -> ordinary file`, and the same path can be replaced by a browser backend
+without a gefs fork.
+
+## 7. Queued Dis backport
+
+The next runtime direction is Dis/Limbo programs, proven first in the Online_Resume site
+experiment and then backported here. The queued item is a Fog `ExecLoader` for `.dis`
+modules that runs each as a Fog process, after the site experiment reports its Sys bridge
+table. This is not implemented in the storage task, and the storage interface above makes no
+assumption about the runtime that will use the resulting files.

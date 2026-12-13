@@ -1,4 +1,6 @@
 using NinePSharp.Fog.Kernel;
+using NinePSharp.Fog.Wasm;
+using Reqnroll;
 
 namespace NinePSharp.Fog.Wasm.Tests.Support;
 
@@ -14,4 +16,7 @@ public sealed class WasmDriver
 
     // The store the kernel boots on, which an installation fills before the kernel boots.
     internal RamFs Store { get; set; } = null!;
+
+    [AfterScenario]
+    public void KillHelpers() => WasmHelper.KillAll();
 }

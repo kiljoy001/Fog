@@ -1,0 +1,64 @@
+using System.Text;
+using NinePSharp.Fog.Wasm;
+using Xunit;
+
+namespace NinePSharp.Fog.Wasm.Tests;
+
+public sealed class CanonicalAbiTests
+{
+    [Fact]
+    public void I32RoundTripsInLittleEndian()
+    {
+        byte[] lowered = CanonicalAbi.LowerI32(-7);
+
+        Assert.Equal(new byte[] { 0xf9, 0xff, 0xff, 0xff }, lowered);
+        Assert.Equal(-7, CanonicalAbi.LiftI32(lowered));
+    }
+
+    [Fact]
+    public void Utf8StringsRoundTripAndRejectInvalidSequences()
+    {
+        byte[] lowered = CanonicalAbi.LowerString("héllo");
+
+        Assert.Equal("héllo", CanonicalAbi.LiftString(lowered));
+        Assert.Throws<FormatException>(() => CanonicalAbi.LiftString([0xc3, 0x28]));
+        Assert.Throws<FormatException>(() => CanonicalAbi.LiftString([0xed, 0xa0, 0x80]));
+    }
+
+    [Fact]
+    public void ByteListsRoundTripAndObeyTheListLimit()
+    {
+        byte[] value = [1, 2, 3];
+
+        Assert.Equal(value, CanonicalAbi.LiftList(CanonicalAbi.LowerList(value)));
+        Assert.Throws<FormatException>(() => CanonicalAbi.LiftList(new byte[CanonicalAbi.MaxListBytes + 1]));
+    }
+
+    [Fact]
+    public void AResultLiftsAndLowersItsDiscriminant()
+    {
+        Assert.Equal((true, 0u), CanonicalAbi.LiftResult(CanonicalAbi.LowerResult(true, 0)));
+        Assert.Equal((false, 3u), CanonicalAbi.LiftResult(CanonicalAbi.LowerResult(false, 3)));
+        Assert.Throws<FormatException>(() => CanonicalAbi.LiftResult([2, 0, 0, 0, 0, 0, 0, 0]));
+    }
+
+    [Fact]
+    public void AStreamResultUsesItsCanonicalByteDiscriminant()
+    {
+        Assert.Equal(new byte[] { 0, 0 }, CanonicalAbi.LowerStreamResult(true, 0));
+        Assert.Equal(new byte[] { 1, 1 }, CanonicalAbi.LowerStreamResult(false, 1));
+        Assert.Equal((true, (byte)0), CanonicalAbi.LiftStreamResult([0, 0]));
+        Assert.Equal((false, (byte)1), CanonicalAbi.LiftStreamResult([1, 1]));
+        Assert.Throws<FormatException>(() => CanonicalAbi.LiftStreamResult([2, 0]));
+        Assert.Throws<FormatException>(() => CanonicalAbi.LiftStreamResult([1, 2]));
+    }
+
+    [Fact]
+    public void AStringAtTheMaximumLengthIsRefusedAboveIt()
+    {
+        string maximum = new('a', CanonicalAbi.MaxStringBytes);
+
+        Assert.Equal(maximum, CanonicalAbi.LiftString(Encoding.UTF8.GetBytes(maximum)));
+        Assert.Throws<FormatException>(() => CanonicalAbi.LiftString(Encoding.UTF8.GetBytes(maximum + "a")));
+    }
+}

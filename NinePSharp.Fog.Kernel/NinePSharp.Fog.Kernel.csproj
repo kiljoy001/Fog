@@ -12,7 +12,12 @@
     <InternalsVisibleTo Include="NinePSharp.Fog.Coyote.Tests" />
     <InternalsVisibleTo Include="NinePSharp.Fog.Rc.Tests" />
     <InternalsVisibleTo Include="NinePSharp.Fog.Wasm" />
+    <InternalsVisibleTo Include="NinePSharp.Fog.Dis" />
     <InternalsVisibleTo Include="NinePSharp.Fog.Wasm.Tests" />
+  </ItemGroup>
+
+  <ItemGroup>
+    <ProjectReference Include="..\NinePSharp.Fog.Storage\NinePSharp.Fog.Storage.csproj" />
   </ItemGroup>
 
   <ItemGroup>

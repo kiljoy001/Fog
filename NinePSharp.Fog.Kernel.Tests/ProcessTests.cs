@@ -90,6 +90,7 @@ public sealed class ProcessTests
         NinePSharp.Messages.Stat stat = await init.FStatAsync(fd);
         await init.SeekAsync(fd, 0, 0);
         await init.Fd2PathAsync(fd);
+        await init.IoUnitAsync(fd);
         int dup = await init.DupAsync(fd, -1);
         await init.RenumberAsync(dup, 9);
         await init.CloseAsync(9);
@@ -108,9 +109,10 @@ public sealed class ProcessTests
         await init.WaitAsync().WaitAsync(KernelDriver.Bound);
         await init.SleepAsync(0);
         await init.AlarmAsync(0);
+        init.Millisec();
         await init.HostAsync(_ => Task.FromResult(0)).WaitAsync(KernelDriver.Bound);
         Assert.Equal(
-            "Create Pwrite Pread Fstat Seek Fd2path Dup Dup Close Fwstat Close Stat Wstat Open Close Pipe Chdir Bind Open Close Unmount Remove Rfork Rfork Await Sleep Alarm none",
+            "Create Pwrite Pread Fstat Seek Fd2path Iounit Dup Dup Close Fwstat Close Stat Wstat Open Close Pipe Chdir Bind Open Close Unmount Remove Rfork Rfork Await Sleep Alarm Millisec none",
             string.Join(' ', names.Select(n => n ?? "none")));
     }
 

@@ -414,3 +414,9 @@ Feature: Programs run as Plan 9 processes on Fog's namespace
     When a child that continues after every note sleeps 60000 milliseconds
     And the process posts "alarm" to the child
     Then the child's sleep fails with "interrupted"
+
+  @FOG_KERNEL_083
+  Scenario: millisec reads the whole milliseconds elapsed on the kernel's clock
+    When a process reads the clock, sleeps 20 milliseconds and reads it again
+    Then the second reading is at least 20 greater than the first
+    And neither reading is negative
