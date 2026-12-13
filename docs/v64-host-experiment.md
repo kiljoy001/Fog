@@ -817,7 +817,403 @@ This step ends here. The next steps are the red test and staging script,
 then the Blazor host with Fog's dispatcher/session/tree over virtio and
 the 9ring.
 
-## 9. Fast boot: no NIC means `nonet`
+## 9. Phase 3: Fog replaces wanix on the public page
+
+Status: specification only (2026-12-10). Owner decision: Fog is halatha's
+browser host; wanix is not the target. This section turns §1.4 and §7
+into the acceptance plan. Every requirement is **red first**: add the
+test, run it against the current page, record the failure, then
+implement. Requirements marked *regression* are already green from phase
+1/2 and their new tests must fail if the behaviour regresses.
+
+### 9.1 Milestone order
+
+| # | milestone | requirements | exit test |
+| --- | --- | --- | --- |
+| M0 | 9P boundary and transports (regression) | R0 | existing phase 1/2 tests plus the new transport gate |
+| M1 | writable trees | R1, R2 | guest writes/reads/removes in `/home`, `/tmp`, `/var`, `/n`; randomized op sequence matches the model |
+| M2 | user drive and keyfile | R3, R4 | OPFS drive bound at `/n/local`; read-after-write and range-read tests; guest walk finds no keyfile bytes |
+| M3 | public error boundary and attach policy | R5, R6 | fault-injected Plan 9 error strings, `ERRMAX`, no host paths; attach matrix; Tattach panic recorded as a guest bug |
+| M4 | page-side login signing | R7 | signed `halatha-login-v1` challenge accepted and token issued; no `/mnt/factotum` export from Fog; page key never in the guest; Fog dials 9front with dp9ik as itself and binds `/n/{name}`; guest holds no 9front key |
+| M5 | login-gated Wisp relay | R8 | no/expired/reused token refused; budget/stream/rate limits; counters survive restart; `wisp://browser` means no network |
+| M6 | browser services | R9 | clipboard both ways, upload and download through `host/*/ctl`; names and contents round-trip |
+| M7 | dropped wanix pieces, performance and public soak | R10, R11, R12 | no wanix runtime/task/WebUSB pipes; no dev fixtures in the published tree; no published drive clear; import confirms a non-empty drive; drive boot and pending-age gates; login → relay → drive → desktop soak |
+
+M1 and M2 are the first code because every later test needs a writable
+tree. M3 comes before any public relay or login work: a public boundary
+must not leak host paths. M4 comes before M5 because the relay login is
+what M4 signs. M6 and M7 are the page-level integration.
+
+### 9.2 What §1.4 becomes
+
+| §1.4 row | phase-3 requirement |
+| --- | --- |
+| Task namespace + `p9p.Serve` | R0 (regression: Fog's dispatcher, no wanix task model) |
+| `ramfs/new` at `ram/` and `host/` | R1, R2 (writable `/home`, `/tmp`, `/var`, `/n`) |
+| `#pipe` at `host/usbpipe-*` | R10 (dropped) |
+| `wanix-vm` task/worker | R10 (dropped; plain `libv86.mjs` on the page/worker) |
+| screen MessagePort / input | R0 regression (libv86 screen adapter and direct input) |
+| WISP relay | R8 |
+| `vps-services.js` | R9 |
+| diagnostics | R11 (serial timeline and pending-age stats) |
+
+### 9.3 What §7 becomes
+
+| §7 risk | test that proves it |
+| --- | --- |
+| Blazor ↔ .NET round trip too slow | R11 records boot time, request count, `maxPendingAge`; fails on a pending backlog; the JSExport/worker fallback stays a measured option, not an assumption |
+| async `Process` / `PlatformNotSupportedException` | R5 maps it to a Plan 9 error; R11 fails a stalled request |
+| ring path unproven by virtio | R0 runs both `ring9p` and `virtio-9P` |
+| create/remove/wstat unexercised | R1/R2 include them in the model |
+| large reads through `PReadAsync` | R3 range-read counts and R11 large-file reads |
+| `Tversion`/`Tattach` session reset | R6 mounts twice and checks the session id |
+| empty `/n/host` | R11 asserts the mount diagnostics, not just the shell prompt |
+| pipes/relay/vps-services unproved | R8, R9, R10 |
+
+### 9.4 Requirements
+
+#### R0. 9P host tree over Fog (regression)
+
+**Property.** The guest mounts the Fog `Kernel.Process` tree over both
+`#9/0` (virtio-9P) and `#~/host` (ring); the tree is the same; the page
+does not import or start wanix.
+
+**Red first.** Not applicable: phase 1/2 is green. The new gate is a
+regression test: it fails if either transport stops mounting, if the two
+trees differ, or if a wanix import appears.
+
+**Test.** `dev/test-v64-fog-vps.mjs` and `dev/test-v64-fog-host.mjs`
+already boot both paths; add a transport matrix that reads the same
+`host/notice` over each and compares the bytes. The static import scan is
+R10.
+
+**Coverage.** Fuzz the 9P parser with random T-messages (Coyote/FsCheck in
+`NinePSharp.Fog.Tests`); property: every valid request gets exactly one
+tag-correlated reply; mutation (`stryker-config-fog.json`,
+`stryker-config-fog-host.json`) must kill dispatcher changes.
+
+#### R1. Writable ram trees
+
+**Property.** `/home`, `/tmp`, `/var` and `/n` are writable ram trees in
+the session. Create, write, append, read, stat, remove and directory
+listing work; a second guest process sees the first process's writes;
+the session starts empty and does not touch the read-only GEFS system
+image or any host path.
+
+**Red first.** The experiment writes only one pre-created file (table
+1.4); a guest script that creates a directory and a file in each tree
+fails today.
+
+**Test.** `dev/test-v64-fog-tree.mjs`: guest `rc` creates
+`/home/t`, `/tmp/t`, `/var/t`, `/n/t`, writes a marker, appends, reads it
+back, lists it, removes it, and reports the statuses. A second process
+(`rc -c 'cat ...' &`) reads while the first holds the file open.
+
+**Coverage.** Property: random sequences of create/write/append/remove
+against an in-memory model, replayed in the guest; fuzz file names and
+paths (`.`, `..`, empty, UTF-8, long); mutation of the Fog bind/mount
+table (`NinePSharp.Fog.Namespaces.Tests`, Stryker) and of the page-side
+bind map.
+
+#### R2. Ram tree operations and concurrency
+
+**Property.** Operations are atomic at the 9P level; a read after a write
+returns the written bytes; remove of an open file follows Plan 9 (the
+name disappears, the open handle remains); concurrent writers do not
+corrupt the tree; `wstat`/truncate behave as the guest expects.
+
+**Red first.** No concurrency or `wstat` test exists; the phase-2 test
+only writes one pre-created file.
+
+**Test.** Add to `dev/test-v64-fog-tree.mjs`: two guest writers, one
+reader, truncate and rename (`mv`), `wstat` mode/time, and a
+remove-while-open case. Host side: `NinePSharp.Fog.Namespaces.Tests`
+runs the same operations against the process tree.
+
+**Coverage.** Property: parallel randomized sequences with a
+linearizability check; fuzz partial writes and short reads; mutation of
+the tree node operations.
+
+#### R3. User drive as an OPFS folder at `/n/local`
+
+**Property.** Every boot creates a per-user OPFS folder, served over the
+same 9P host tree and bound at `/n/local` (and `/usr/$user` after login);
+GEFS remains read-only. The drive has normal file semantics per
+halatha-public `dev/PUBLIC-SYSTEM.md` §2: a read after a write returns the
+new bytes **before the file is closed**, and a read of a range reads only
+that range, not the offset-to-end tail. The drive survives a page reload,
+is gone after clearing site data, exports as an archive and imports on a
+fresh profile. `navigator.storage.persist()` is requested and the refusal
+is shown.
+
+**Red first.** The Fog page does not bind `/n/local` today. The current
+`web/fsa` adapter keeps writes in a stream until close and loads a range
+from the offset to the end, so the before-close and range-read assertions
+fail.
+
+**Test.** `dev/test-v64-fog-drive.mjs`: guest writes `/n/local/a` without
+closing, reopens and reads it; writes a 32 MiB pattern, reads 4 KiB at
+offset 16 MiB, and the host records how many bytes it asked the backing
+file for (must equal the request, not offset-to-end); reload and read
+back; export/import on a fresh profile. Instrument `PReadAsync`/the OPFS
+adapter with a `bytesRead` counter for the range assertion.
+
+**Coverage.** Property: arbitrary byte patterns, offsets and lengths
+round-trip; fuzz file sizes around block boundaries, zero-length reads,
+reads past EOF; mutation of the range/stream adapter and of the
+`/n/local` bind. C# mutation via Stryker; JS adapter via a deterministic
+property loop.
+
+#### R4. Keyfile isolation
+
+**Property.** The page-held keyfile (the key the page uses to sign a
+login challenge) lives in a separate OPFS folder outside the tree served
+over 9P, is never mounted in the guest, is not under `/n/host`, and
+cannot be reached by any bind, symlink or path traversal. Only the page
+side (the front site's login signer) reads it. Guest keys are separate:
+Harvey's own factotum is in the guest and loads its keys from secstore;
+they are not in this file.
+
+**Red first.** No private OPFS root is declared or enforced today: the
+page has no handle to a folder outside the served tree, and no guest
+bind, mount or `..` path to it is refused. The test asserts that private
+root exists and that the guest cannot reach it, so it fails before the
+boundary is built.
+
+**Test.** `dev/test-v64-fog-keyfile.mjs`: put a keyfile with known
+salt/nonce/ciphertext in the private OPFS root and a canary with the same
+markers in the served tree (the canary proves the scanner finds markers);
+boot, walk every guest mount, read every file and assert the keyfile
+markers are absent and the canary is present; attempt `bind`, `mount` and
+`..` paths aimed at the private folder; assert the page's login signer
+can still read the keyfile. Export the drive and scan the archive too.
+
+**Coverage.** Property: for every path the guest can name, resolution
+does not reach the private folder; fuzz path components and bind
+targets; mutation: move the keyfile into the served tree (or expose its
+path through the dispatcher) and the test must fail.
+
+#### R5. Before-VPS error-string mapping
+
+**Property.** At the public Fog boundary, a Kernel `SyscallException` is
+mapped to the corresponding Plan 9 error string (`Eperm`, `Enonexist`,
+`Eexist`, `Ebadarg`, ...), not the .NET message that names a host path;
+every other exception becomes a generic `unavailable`/`permission denied`;
+every string is at most `ERRMAX` (128) bytes.
+
+**Red first.** The browser experiment deliberately returns
+`SyscallException.Message` and the raw exception message (§6.3); the
+fault-injection test sees host paths and long messages.
+
+**Test.** `dev/test-v64-fog-errors.mjs` plus dispatcher tests in
+`NinePSharp.Fog.Host.Tests`: force each error class (missing file,
+permission, exists, bad argument, unsupported operation, unknown
+exception) and assert the exact Plan 9 string, the length and the absence
+of `/home`, `/tmp`, stack frames and .NET type names.
+
+**Coverage.** Property: for random exceptions the output is in the
+allowed set and ≤128 bytes; fuzz long/UTF-8/embedded-newline messages;
+mutation of the mapper (Stryker) must be killed.
+
+#### R6. Attach policy and the Harvey Tattach panic
+
+**Property.** Only the permitted local certificate-less
+`glenda`/`harvey`/`none` attach is admitted in the experiment; the public
+policy admits only authenticated users and never weakens to accept every
+attach. Denials are `denied` from the policy, not from a directory open.
+The guest bug in §6.4 is recorded: Harvey panics when `Tattach` gets
+`Rerror`; the e2e denied-attach case is expected to kill the guest until
+the guest is fixed and must not be used as a gate.
+
+**Red first.** Add the denied-attach matrix at the dispatcher/policy
+level; the current experiment admits only local connections but has no
+public-authenticated case and no explicit panic record.
+
+**Test.** `NinePSharp.Fog.Host.Tests` / `NinePSharp.Fog.Server.Tests`
+attach matrix (valid, missing, reused, remote, expired); a marked
+`[Fact(Skip="Harvey Tattach panic, see §6.4")]` e2e that records the
+panic; a dispatcher-level test that a denied attach returns `Rerror`
+without touching the tree.
+
+**Coverage.** Property: every credential in the matrix gets the same
+decision at host and server; fuzz anonymous/name/aname combinations;
+mutation of `BrowserFogAttachPolicy` and `FogNodePolicy` must be killed.
+
+#### R7. Page-side login signing (not a guest factotum)
+
+**Property.** Fog's page side does not serve `/mnt/factotum` to the
+guest. Inside the guest, Harvey's own factotum serves `/mnt/factotum`
+from secstore; that is guest-side and separate work. There are no
+passwords and no keyfs: the DID replaces them; the page never holds or
+asks for a password. The page only signs the `halatha-login-v1`
+challenge with the key from the page keyfile (R4) so the login service
+can issue a Wisp token. The guest never sees that key, and the page
+exports no factotum namespace.
+
+**9front interop (owner decision).** Fog dials the 9front machine,
+authenticates with dp9ik as itself, mounts it, and binds the mount into
+the user's instance namespace at `/n/{name}`. The guest holds no 9front
+key.
+
+**Red first.** The page has no login-signing path today, and the relay
+takes no token.
+
+**Test.** `dev/test-v64-fog-login.mjs`: the page signs a challenge, the
+login service accepts it and issues a token; reused or expired
+challenges are refused; the guest namespace contains no `/mnt/factotum`
+export from Fog; a guest walk and scan finds no page key markers. The
+guest's own `/mnt/factotum` is not this requirement.
+
+**Coverage.** Property: a token is issued only for a valid signature and
+is single-use; fuzz challenge and token bytes; mutation of the signing
+gate (accept an unsigned challenge) must be killed.
+
+#### R8. Login-gated Wisp relay
+
+**Property.** `/net` requires a Wisp token from a login. No token, an
+expired token or a reused token is refused; per-account daily/monthly
+byte budgets close streams and refuse new connects at the limit; open
+stream and connection-rate limits apply; port 25, private ranges,
+loopback and metadata stay refused; usage is logged per account/session
+and counters survive a restart. Without a token the page has no network
+and passes `nonet` (`wisp://browser` is not a network).
+
+**Red first.** The relay takes no token today (§4: "today it takes
+none"); a no-token connect succeeds, so the gate fails.
+
+**Test.** `dev/test-v64-fog-relay.mjs` with a fake relay/token service:
+no token → refused and the page omits the NIC; valid token → connect;
+reuse/expiry → refused; budget reached → streams closed and new connects
+refused; restart → counters retained; private/loopback/metadata targets
+→ refused.
+
+**Coverage.** Property: a token is single-use and a session cannot exceed
+its counters; fuzz token bytes, lengths, expiry and stream counts;
+mutation of the gate and budget checks must be killed.
+
+#### R9. vps-services: clipboard, upload, download
+
+**Property.** The Fog page serves the same `host/` service files as
+`vps-services.js`: `host/clip/text` and `host/clip/inbox.new` carry
+clipboard text both ways; `host/uploads/ctl` with `open` invokes the
+picker and writes `host/uploads/in` and `host/uploads/<name>`;
+`host/downloads/ctl` with `save NAME` writes the picker/download from
+`host/downloads/NAME`; failures appear as `error ...` in the ctl file.
+The service cannot read or write arbitrary host paths.
+
+**Red first.** The Fog page has no `host/clip`, `host/uploads` or
+`host/downloads`; the guest's `cat /dev/snarf` and ctl writes fail.
+
+**Test.** `dev/test-v64-fog-services.mjs`, adapted from halatha-public
+`dev/test-clipboard-e2e.mjs`: host clipboard → guest `/dev/snarf`, guest
+`/dev/snarf` → browser clipboard; upload and download with stubbed
+pickers; empty, unicode, large and multi-line strings; ctl error paths.
+
+**Coverage.** Property: text and bytes round-trip exactly; fuzz file
+names and ctl commands (`open`, `save`, malformed, traversal); mutation
+of the ctl parser and path join must be killed. No arbitrary host path
+may be opened by a crafted name.
+
+#### R10. Dropped: WebUSB pipes and the wanix task model
+
+**Property.** The public page does not import or start wanix, does not
+use `<wanix-*>`, a task/worker runtime or a `#pipe`/`host/usbpipe-*`
+endpoint. v86 runs as a normal module on the page (or a plain Web
+Worker), the screen is libv86's adapter, and input is direct
+`keyboard_send_scancodes`/`bus.send`. Boot, display and input do not
+depend on any of the dropped pieces. Test fixtures under `host/`
+(today `host/ram-tree-test.rc`) are dev-only and must be absent from
+the published page. Today `VpsTrees` stages that fixture in every
+build; M7 must gate or strip it.
+
+**Drive publication.** The user's drive will hold the device keyfile,
+the one plaintext secret. `window.halathaDrive.clear` is dev-only and
+must be absent from the published page. Import refuses to replace a
+non-empty drive without explicit user confirmation and keeps or backs
+up the existing keyfile. `clear` must not swallow OPFS errors. The drive
+reload test now includes a guest-side read after reload (`requests=94`),
+so that follow-up is removed.
+
+**Red first.** Run the same scan against the wanix `basic-vm-harvey-vps`
+page: it contains the wanix elements and `host/usbpipe-*`, so the scan
+fails; the Fog page is the green target.
+
+**Test.** Static import/DOM scan in the page test, plus a Playwright boot
+that asserts `window.wanix` is absent, no `wanix-*` element exists, and
+the guest tree has no `usbpipe` endpoints; existing boot/input tests stay
+green. A fixture that imports wanix must fail the scan. A published-tree
+scan asserts `host/ram-tree-test.rc` and every other dev fixture in the
+test manifest are absent from the published page. The same scan fails if
+`halathaDrive.clear` is exported. The drive import test covers a
+non-empty drive without confirmation and the keyfile backup; a clear that
+throws is surfaced.
+
+**Coverage.** Negative property only; no fuzz. A mutation that adds a
+wanix import, a `usbpipe` path, a dev fixture or `halathaDrive.clear` to
+the published tree must fail the scan; mutation of the import
+confirmation or the clear error path must be killed.
+
+#### R11. Performance, transport and diagnostics
+
+**Property.** Both transports boot the desktop; there is no pending 9P
+backlog at idle; `maxPendingAge` stays under the agreed gate (start with
+1 s, tighten after measurement); boot time, request count and the
+serial/stdio timeline are recorded. Large reads do not copy the tail.
+If the only problem is the Blazor round trip, the JSExport/worker
+fallback is measured, not assumed.
+
+**Red first.** The experiment records the numbers but has no gate; add
+the gate and a large-read case, which the current range adapter fails.
+
+**Test.** Extend `dev/test-v64-fog-vps.mjs` with a pending-age gate, a
+32 MiB read, and a transport matrix; record boot time and request count
+per run. `NinePSharp.Fog.Host.Tests` covers a slow dispatcher and a
+stalled request.
+
+**Coverage.** Property: random concurrent 9P ops leave no pending
+request and no reply mismatch; fuzz message sizes around `msize`; mutation
+of the pending/tag bookkeeping must be killed.
+
+#### R12. Public-page integration and soak
+
+**Property.** The public page sequence works end to end: page loads →
+page-side login signing → relay token → guest boots → writable trees →
+OPFS drive at `/n/local` → clipboard/upload/download. The guest's own
+`/mnt/factotum` and secstore keys are Harvey's, not Fog's; no page key
+material is in the guest; reload keeps the drive; export/import works; a
+long soak leaves no pending requests or leaked streams.
+
+**Red first.** No public sequence exists; the experiment boots without
+login signing, drive or services.
+
+**Test.** `dev/test-v64-fog-public.mjs`: one Playwright flow covering the
+sequence, plus a reload, export/import and a repeated boot/teardown loop.
+Reuse the per-requirement tests as assertions rather than duplicating.
+
+**Coverage.** Property: random session order (login before/after boot,
+drive reload, login key reload) preserves the invariants; fuzz login and
+relay token inputs; mutation of the public policy and the page wiring
+must be killed.
+
+### 9.5 Known guest bug: denied Tattach panics Harvey
+
+§6.4 stands. A denied `Tattach` (`Rerror`) makes Harvey panic instead of
+reporting a mount failure. Until the guest is fixed:
+
+- test the attach policy at the host and server boundary (R6);
+- keep the e2e case skipped with the exact reason and record the panic;
+- never weaken the policy to avoid the panic.
+
+### 9.6 Out of scope
+
+- No GEFS image for user data; GEFS stays the read-only system image.
+- No WebUSB pipes and no wanix task model (R10).
+- No `/mnt/factotum` export from Fog: the guest's own factotum and
+  secstore keys are guest-side (Harvey's 9front port).
+- No account table in halatha; identity is the `did:9mint` account
+  (PUBLIC-SYSTEM §3).
+
+## 10. Fast boot: no NIC means `nonet`
 
 Status: specified here; implementation and test follow on branch
 `fast-boot`.
