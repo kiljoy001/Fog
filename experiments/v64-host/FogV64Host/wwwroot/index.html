@@ -1,0 +1,26 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<title>Fog v64 host</title>
+<style>
+html, body { margin: 0; background: #111; color: #ddd; font: 13px ui-monospace, monospace; }
+#screen { width: 100vw; height: 55vh; background: #000; overflow: hidden; }
+#screen > div { white-space: pre; font: 14px monospace; line-height: 14px; }
+#screen canvas { display: none; }
+#serial { white-space: pre-wrap; height: 37vh; overflow: auto; background: #000; padding: 8px; border-top: 1px solid #333; }
+#cmdform { height: 3vh; display: flex; background: #111; }
+#cmd { flex: 1; background: #000; color: #ddd; border: 1px solid #333; font: 13px monospace; padding: 2px 6px; }
+#status { position: fixed; top: 8px; right: 8px; color: #9dbcff; background: #000a; padding: 4px 8px; border: 1px solid #2a3a55; }
+</style>
+</head>
+<body>
+<div id="app" hidden></div>
+<div id="status">loading Fog host…</div>
+<div id="screen" tabindex="0"><div></div><canvas></canvas></div>
+<div id="serial"></div>
+<form id="cmdform"><input id="cmd" autocomplete="off" placeholder="guest serial input (Enter)" autofocus></form>
+<script src="_framework/blazor.webassembly.js" autostart="false"></script>
+<script type="module" src="v64-host.js"></script>
+</body>
+</html>
