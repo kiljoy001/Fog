@@ -51,14 +51,28 @@ public sealed class FogProcessCluster
         root = grains.GetGrain<IFogRootGrain>("root");
     }
 
+    private enum WasmMode
+    {
+        None,
+        Helper,
+        Admission,
+        WallLimit,
+    }
+
     /// <summary>Gets the cluster's grain factory, for the group-grain coverage tests.</summary>
     public IGrainFactory GrainFactory => grains;
 
     /// <summary>Starts the three in-process silos.</summary>
-    public static Task<FogProcessCluster> StartAsync() => StartCoreAsync(wasmHelper: false);
+    public static Task<FogProcessCluster> StartAsync() => StartCoreAsync(WasmMode.None);
 
     /// <summary>Starts the three in-process silos with WASM applications run in the host helper.</summary>
-    public static Task<FogProcessCluster> StartWithWasmHelperAsync() => StartCoreAsync(wasmHelper: true);
+    public static Task<FogProcessCluster> StartWithWasmHelperAsync() => StartCoreAsync(WasmMode.Helper);
+
+    /// <summary>Starts the silos with one concurrent WASM helper admission slot.</summary>
+    public static Task<FogProcessCluster> StartWithWasmAdmissionAsync() => StartCoreAsync(WasmMode.Admission);
+
+    /// <summary>Starts the silos with a one-second WASM helper wall limit.</summary>
+    public static Task<FogProcessCluster> StartWithWasmWallLimitAsync() => StartCoreAsync(WasmMode.WallLimit);
 
     /// <summary>Spawns a child and forces its grain onto the named silo.</summary>
     public Task<long> SpawnAsync(long parentPid, RforkFlags flags, TestSilo silo)
@@ -67,6 +81,9 @@ public sealed class FogProcessCluster
     /// <summary>Spawns a child with no placement hint, so the director chooses a compatible silo.</summary>
     public Task<long> SpawnUnplacedAsync(long parentPid, RforkFlags flags)
         => SpawnCoreAsync(parentPid, flags, null);
+
+    /// <summary>Adds one file to the application tree mounted at /n/shared.</summary>
+    public Task SeedAsync(string name, string contents) => application.SeedAsync(name, contents);
 
     /// <summary>Installs a Dis image at a path for a process.</summary>
     public Task InstallAsync(long pid, string path, byte[] image)
@@ -192,16 +209,23 @@ public sealed class FogProcessCluster
     private static ResourceHandleModel ApplicationRoot()
         => new(new ResourceIdentityModel(TestApplicationGrain.Provider, "app", 1), QidType.QTDIR, 0);
 
-    private static async Task<FogProcessCluster> StartCoreAsync(bool wasmHelper)
+    private static async Task<FogProcessCluster> StartCoreAsync(WasmMode mode)
     {
         var builder = new TestClusterBuilder(3);
-        if (wasmHelper)
+        switch (mode)
         {
-            builder.AddSiloBuilderConfigurator<WasmHelperSiloConfigurator>();
-        }
-        else
-        {
-            builder.AddSiloBuilderConfigurator<SiloConfigurator>();
+            case WasmMode.Admission:
+                builder.AddSiloBuilderConfigurator<WasmAdmissionSiloConfigurator>();
+                break;
+            case WasmMode.WallLimit:
+                builder.AddSiloBuilderConfigurator<WasmWallLimitSiloConfigurator>();
+                break;
+            case WasmMode.Helper:
+                builder.AddSiloBuilderConfigurator<WasmHelperSiloConfigurator>();
+                break;
+            default:
+                builder.AddSiloBuilderConfigurator<SiloConfigurator>();
+                break;
         }
 
         var cluster = builder.Build();
@@ -214,7 +238,7 @@ public sealed class FogProcessCluster
         return result;
     }
 
-    private static void ConfigureSilo(ISiloBuilder siloBuilder, bool wasmHelper)
+    private static void ConfigureSilo(ISiloBuilder siloBuilder, WasmMode mode)
     {
         siloBuilder.AddMemoryGrainStorageAsDefault();
         siloBuilder.AddPlacementDirector<FogProcessPlacementStrategy, FogProcessPlacementDirector>();
@@ -228,10 +252,16 @@ public sealed class FogProcessCluster
                     ResourceProviderRegistration.For<IFogRootGrain>("fog-root"),
                 })));
             services.AddSingleton<ExecLoader>(new DisLoader().LoadAsync);
-            ExecLoader wasm = wasmHelper
-                ? new WasmLoader(TimeProvider.System, helperPath: Path.Combine(AppContext.BaseDirectory, "fog-wasm-helper.dll")).LoadAsync
-                : new WasmLoader(TimeProvider.System).LoadAsync;
-            services.AddSingleton(wasm);
+            string? helper = mode is WasmMode.Helper or WasmMode.Admission or WasmMode.WallLimit
+                ? Path.Combine(AppContext.BaseDirectory, "fog-wasm-helper.dll")
+                : null;
+            WasmLimits? limits = mode switch
+            {
+                WasmMode.Admission => new WasmLimits(ConcurrentProcesses: 1),
+                WasmMode.WallLimit => new WasmLimits(WallTime: TimeSpan.FromSeconds(1)),
+                _ => null,
+            };
+            services.AddSingleton<ExecLoader>(new WasmLoader(TimeProvider.System, limits, helper).LoadAsync);
         });
     }
 
@@ -346,11 +376,21 @@ public sealed class FogProcessCluster
 
     private sealed class SiloConfigurator : ISiloConfigurator
     {
-        public void Configure(ISiloBuilder siloBuilder) => ConfigureSilo(siloBuilder, wasmHelper: false);
+        public void Configure(ISiloBuilder siloBuilder) => ConfigureSilo(siloBuilder, WasmMode.None);
     }
 
     private sealed class WasmHelperSiloConfigurator : ISiloConfigurator
     {
-        public void Configure(ISiloBuilder siloBuilder) => ConfigureSilo(siloBuilder, wasmHelper: true);
+        public void Configure(ISiloBuilder siloBuilder) => ConfigureSilo(siloBuilder, WasmMode.Helper);
+    }
+
+    private sealed class WasmAdmissionSiloConfigurator : ISiloConfigurator
+    {
+        public void Configure(ISiloBuilder siloBuilder) => ConfigureSilo(siloBuilder, WasmMode.Admission);
+    }
+
+    private sealed class WasmWallLimitSiloConfigurator : ISiloConfigurator
+    {
+        public void Configure(ISiloBuilder siloBuilder) => ConfigureSilo(siloBuilder, WasmMode.WallLimit);
     }
 }

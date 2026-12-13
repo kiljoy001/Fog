@@ -47,6 +47,12 @@ public interface IFogProcessGrain : IGrainWithStringKey
     /// <summary>Opens a file in this process's namespace, reads it, and leaves the descriptor at fd.</summary>
     Task<bool> OpenAtAsync(string path, int bytes, int fd);
 
+    /// <summary>Opens a directory in this process's namespace and leaves its descriptor at fd.</summary>
+    Task<bool> OpenDirectoryAtAsync(string path, int fd);
+
+    /// <summary>Reports whether this activation still has a kernel process entry.</summary>
+    Task<bool> HasProcEntryAsync();
+
     /// <summary>Reports whether a path exists in this process's namespace.</summary>
     Task<bool> ExistsAsync(string path);
 }

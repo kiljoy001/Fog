@@ -75,6 +75,9 @@ public sealed partial class Process
     /// <summary>Gets the host's interfaces and resolver.</summary>
     public HostNetwork Host => kernel.Host;
 
+    /// <summary>Gets whether the kernel still lists this process.</summary>
+    public bool HasProcEntry => kernel.Processes.ContainsKey(Pid);
+
     internal FogKernel Kernel => kernel;
 
     // psstate: the call the process is in, by sysctab's name, or null outside one.
@@ -1023,6 +1026,11 @@ public sealed partial class Process
         {
             await calls.SeekAsync(fd, offset, Plan9SeekWhence.Set);
         }
+
+        if (await HandleAsync(fd) is { } handle)
+        {
+            kernel.Names.AddOrUpdate(handle, Clean(path));
+        }
     }
 
     // A loader's read of the image it claimed, as exec opens it; one longer than limit bytes is an
@@ -1545,7 +1553,11 @@ public sealed partial class Process
         INamespaceDataPlane data = kernel.NamespaceDataPlane is { } group
             ? new DeviceRoutePlane(group, local, devices.Handles)
             : local;
-        return (data, new Plan9FileSyscalls(process, data, () => kernel.Context(Pid, User), fileStats: new KernelFileStats(devices), attach: Attach));
+        var localStats = new KernelFileStats(devices);
+        IFileStatOperations fileStats = kernel.NamespaceDataPlane is null
+            ? localStats
+            : new PlaneFileStats(data, localStats, devices.Handles);
+        return (data, new Plan9FileSyscalls(process, data, () => kernel.Context(Pid, User), fileStats: fileStats, attach: Attach));
     }
 
     private string SinkPath(string path)

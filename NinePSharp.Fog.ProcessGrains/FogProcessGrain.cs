@@ -298,6 +298,37 @@ public sealed class FogProcessGrain : Grain, IFogProcessGrain
     }
 
     /// <inheritdoc/>
+    public async Task<bool> OpenDirectoryAtAsync(string path, int fd)
+    {
+        RequireActivation();
+        try
+        {
+            int opened = await activation!.OpenAsync(path, NinePConstants.OREAD);
+            var stat = await activation.FStatAsync(opened);
+            if ((stat.Qid.Type & QidType.QTDIR) == 0)
+            {
+                await activation.CloseAsync(opened);
+                return false;
+            }
+
+            if (opened != fd)
+            {
+                await activation.DupAsync(opened, fd);
+                await activation.CloseAsync(opened);
+            }
+
+            return true;
+        }
+        catch (SyscallException)
+        {
+            return false;
+        }
+    }
+
+    /// <inheritdoc/>
+    public Task<bool> HasProcEntryAsync() => Task.FromResult(activation?.HasProcEntry ?? false);
+
+    /// <inheritdoc/>
     public async Task<bool> ExistsAsync(string path)
     {
         RequireActivation();

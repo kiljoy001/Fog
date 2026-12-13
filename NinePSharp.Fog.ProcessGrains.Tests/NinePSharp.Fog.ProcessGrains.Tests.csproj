@@ -42,6 +42,7 @@
     <None Include="..\NinePSharp.Fog.Wasm.Tests\Fixtures\spin-ready.wasm" Link="Fixtures\spin-ready.wasm" CopyToOutputDirectory="PreserveNewest" />
     <None Include="..\NinePSharp.Fog.Wasm.Tests\Fixtures\exit-3.wasm" Link="Fixtures\exit-3.wasm" CopyToOutputDirectory="PreserveNewest" />
     <None Include="..\NinePSharp.Fog.Wasm.Tests\Fixtures\trap-after-write.wasm" Link="Fixtures\trap-after-write.wasm" CopyToOutputDirectory="PreserveNewest" />
+    <None Include="..\NinePSharp.Fog.Wasm.Tests\Fixtures\helper-read.wasm" Link="Fixtures\helper-read.wasm" CopyToOutputDirectory="PreserveNewest" />
   </ItemGroup>
 
 </Project>

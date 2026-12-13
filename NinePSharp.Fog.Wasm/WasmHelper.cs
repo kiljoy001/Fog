@@ -18,6 +18,9 @@ internal static class WasmHelper
 {
     private static readonly System.Collections.Concurrent.ConcurrentDictionary<int, System.Diagnostics.Process> Running = new();
 
+    // Test observation hook: the helpers this process started and has not reaped.
+    internal static IReadOnlyCollection<int> RunningIds => Running.Keys.ToArray();
+
     // Test teardown: a scenario that fails before its wait must not leave its helper behind.
     public static void KillAll()
     {

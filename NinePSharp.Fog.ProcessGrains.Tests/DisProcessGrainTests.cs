@@ -340,6 +340,21 @@ public sealed class DisProcessGrainTests
         await cluster.StopAsync();
     }
 
+    [Fact]
+    public async Task ADisUncaughtExceptionStatusReachesTheParent()
+    {
+        FogProcessCluster cluster = await FogProcessCluster.StartAsync();
+        long parent = await cluster.SpawnAsync(0, RforkFlags.Proc, TestSilo.One);
+        long child = await cluster.SpawnAsync(parent, RforkFlags.Fdg, TestSilo.Two);
+        await cluster.InstallAsync(child, "/bin/status", Fixture("status.dis"));
+
+        await cluster.ExecAsync(child, "/bin/status", ["status", "bounds"]);
+        Waitmsg message = await cluster.WaitAsync(parent);
+
+        Assert.Equal($"status {child}: array bounds error", message.Message);
+        await cluster.StopAsync();
+    }
+
     private static IFogProcessGrain Grain(FogProcessCluster cluster, long pid)
         => cluster.GrainFactory.GetGrain<IFogProcessGrain>(pid.ToString(System.Globalization.CultureInfo.InvariantCulture));
 
