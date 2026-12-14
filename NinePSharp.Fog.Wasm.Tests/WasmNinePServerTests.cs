@@ -1,3 +1,4 @@
+using System.Buffers.Binary;
 using System.Net.Sockets;
 using System.Runtime.InteropServices;
 using NinePSharp.Client;
@@ -26,7 +27,8 @@ public sealed class WasmNinePServerTests
 
         await init.ReapAsync("kill");
 
-        await Assert.ThrowsAsync<NinePException>(async () => await client.WriteAsync(file, 0, "x"u8.ToArray()));
+        NinePException error = await Assert.ThrowsAsync<NinePException>(async () => await client.WriteAsync(file, 0, "x"u8.ToArray()));
+        Assert.Equal("kill", error.Message);
         client.Dispose();
         await serving.WaitAsync(TimeSpan.FromSeconds(1));
     }
@@ -69,6 +71,8 @@ public sealed class WasmNinePServerTests
         await second.AttachAsync(secondRoot, NinePConstants.NoFid, "none", "two");
 
         await Assert.ThrowsAsync<NinePException>(async () => await second.ClunkAsync(100));
+        NinePException error = await Assert.ThrowsAsync<NinePException>(async () => await second.ClunkAsync(101));
+        Assert.Equal("bad fid", error.Message);
         second.Dispose();
         await next.WaitAsync(TimeSpan.FromSeconds(1));
     }
@@ -121,6 +125,247 @@ public sealed class WasmNinePServerTests
         await serving.WaitAsync(TimeSpan.FromSeconds(1));
     }
 
+    [Fact]
+    public async Task ServingEndClosesOpenFids()
+    {
+        Process init = await FogKernel.InMemory(new Dictionary<string, ProgramMain>()).BootAsync();
+        int fd = await init.CreateAsync("/tmp/f", NinePConstants.ORDWR, 0b110_110_110);
+        await init.CloseAsync(fd);
+        (NinePClient client, Task serving) = await ConnectAsync(init, "one");
+        uint root = client.GetNextFid();
+        await client.AttachAsync(root, NinePConstants.NoFid, "none", "one");
+        uint file = client.GetNextFid();
+        await client.WalkAsync(root, file, ["tmp", "f"]);
+        int before = await OpenDescriptorsAsync(init);
+        await client.OpenAsync(file, NinePConstants.ORDWR);
+
+        client.Dispose();
+        await serving.WaitAsync(TimeSpan.FromSeconds(2));
+
+        Assert.Equal(before, await OpenDescriptorsAsync(init));
+    }
+
+    [Fact]
+    public async Task VersionKeepsTheSmallerMsizeAndCapsReads()
+    {
+        Process init = await FogKernel.InMemory(new Dictionary<string, ProgramMain>()).BootAsync();
+        int fd = await init.CreateAsync("/tmp/big", NinePConstants.OWRITE, 0b110_110_110);
+        await init.WriteAsync(fd, new byte[2000]);
+        await init.CloseAsync(fd);
+        (NinePClient client, Task serving) = await ConnectAsync(init, "one", null, 1024);
+        uint root = client.GetNextFid();
+        await client.AttachAsync(root, NinePConstants.NoFid, "none", "one");
+        uint file = client.GetNextFid();
+        await client.WalkAsync(root, file, ["tmp", "big"]);
+        await client.OpenAsync(file, NinePConstants.OREAD);
+
+        Rread read = await client.ReadAsync(file, 0, 8192);
+
+        Assert.Equal(1024, read.Data.Length);
+        client.Dispose();
+        await serving.WaitAsync(TimeSpan.FromSeconds(1));
+    }
+
+    [Fact]
+    public async Task ReadingASpecFileMetersBytes()
+    {
+        Process init = await FogKernel.InMemory(new Dictionary<string, ProgramMain>()).BootAsync();
+        (NinePClient client, Task serving) = await ConnectAsync(init, "one", new WasmLimits(IoBytes: 0));
+        uint root = client.GetNextFid();
+        await client.AttachAsync(root, NinePConstants.NoFid, "none", "one");
+        uint spec = client.GetNextFid();
+        await client.WalkAsync(root, spec, ["spec"]);
+        await client.OpenAsync(spec, NinePConstants.OREAD);
+
+        await Assert.ThrowsAsync<NinePException>(() => client.ReadAsync(spec, 0, 10));
+
+        client.Dispose();
+        await serving.WaitAsync(TimeSpan.FromSeconds(1));
+    }
+
+    [Fact]
+    public async Task WritingAFileMetersBytes()
+    {
+        Process init = await FogKernel.InMemory(new Dictionary<string, ProgramMain>()).BootAsync();
+        int fd = await init.CreateAsync("/tmp/f", NinePConstants.ORDWR, 0b110_110_110);
+        await init.CloseAsync(fd);
+        (NinePClient client, Task serving) = await ConnectAsync(init, "one", new WasmLimits(IoBytes: 0));
+        uint root = client.GetNextFid();
+        await client.AttachAsync(root, NinePConstants.NoFid, "none", "one");
+        uint file = client.GetNextFid();
+        await client.WalkAsync(root, file, ["tmp", "f"]);
+        await client.OpenAsync(file, NinePConstants.OWRITE);
+
+        await Assert.ThrowsAsync<NinePException>(() => client.WriteAsync(file, 0, "x"u8.ToArray()));
+
+        client.Dispose();
+        await serving.WaitAsync(TimeSpan.FromSeconds(1));
+    }
+
+    [Fact]
+    public async Task ReadingAStandardInputSpecialCapsAtMsize()
+    {
+        Process init = await FogKernel.InMemory(new Dictionary<string, ProgramMain>()).BootAsync();
+        var (input, toInput) = await init.PipeAsync();
+        await init.DupAsync(input, 0);
+        (NinePClient client, Task serving) = await ConnectAsync(init, "one", null, 1024);
+        uint root = client.GetNextFid();
+        await client.AttachAsync(root, NinePConstants.NoFid, "none", "one");
+        uint stdin = client.GetNextFid();
+        await client.WalkAsync(root, stdin, ["stdin"]);
+        await client.OpenAsync(stdin, NinePConstants.OREAD);
+        Task writing = init.WriteAsync(toInput, new byte[2000]).AsTask();
+
+        Rread read = await client.ReadAsync(stdin, 0, 8192);
+
+        Assert.Equal(1024, read.Data.Length);
+        await writing;
+        client.Dispose();
+        await serving.WaitAsync(TimeSpan.FromSeconds(1));
+    }
+
+    [Fact]
+    public async Task WalkFromASpecFileIsNotADirectory()
+    {
+        Process init = await FogKernel.InMemory(new Dictionary<string, ProgramMain>()).BootAsync();
+        (NinePClient client, Task serving) = await ConnectAsync(init, "one");
+        uint root = client.GetNextFid();
+        await client.AttachAsync(root, NinePConstants.NoFid, "none", "one");
+        uint spec = client.GetNextFid();
+        await client.WalkAsync(root, spec, ["spec"]);
+
+        NinePException error = await Assert.ThrowsAsync<NinePException>(
+            () => client.WalkAsync(spec, client.GetNextFid(), ["x"]));
+
+        Assert.Equal("not a directory", error.Message);
+        client.Dispose();
+        await serving.WaitAsync(TimeSpan.FromSeconds(1));
+    }
+
+    [Fact]
+    public async Task ASizeSixFrameFaultsServing()
+    {
+        Process init = await FogKernel.InMemory(new Dictionary<string, ProgramMain>()).BootAsync();
+        (Socket client, Task serving) = await RawConnectAsync(init);
+        try
+        {
+            await client.SendAsync(new byte[] { 6, 0, 0, 0, 0, 0 }, SocketFlags.None);
+            await serving.WaitAsync(TimeSpan.FromSeconds(2));
+        }
+        finally
+        {
+            client.Dispose();
+        }
+    }
+
+    [Fact]
+    public async Task ASizeSevenFrameIsAnswered()
+    {
+        Process init = await FogKernel.InMemory(new Dictionary<string, ProgramMain>()).BootAsync();
+        (Socket client, Task serving) = await RawConnectAsync(init);
+        try
+        {
+            await client.SendAsync(new byte[] { 7, 0, 0, 0, 0, 0, 0 }, SocketFlags.None);
+            byte[] response = new byte[64];
+            int got = await client.ReceiveAsync(response, SocketFlags.None).WaitAsync(TimeSpan.FromSeconds(2));
+            Assert.True(got > 0, "the size-seven frame was not answered");
+            client.Dispose();
+            await serving.WaitAsync(TimeSpan.FromSeconds(1));
+        }
+        finally
+        {
+            client.Dispose();
+        }
+    }
+
+    [Fact]
+    public async Task ASizeOneMebibyteFrameIsAnswered()
+    {
+        Process init = await FogKernel.InMemory(new Dictionary<string, ProgramMain>()).BootAsync();
+        (Socket client, Task serving) = await RawConnectAsync(init);
+        try
+        {
+            byte[] frame = new byte[1 << 20];
+            BinaryPrimitives.WriteUInt32LittleEndian(frame, 1 << 20);
+            await client.SendAsync(frame, SocketFlags.None);
+            byte[] response = new byte[64];
+            int got = await client.ReceiveAsync(response, SocketFlags.None).WaitAsync(TimeSpan.FromSeconds(2));
+            Assert.True(got > 0, "the one-mebibyte frame was not answered");
+            client.Dispose();
+            await serving.WaitAsync(TimeSpan.FromSeconds(1));
+        }
+        finally
+        {
+            client.Dispose();
+        }
+    }
+
+    [Fact]
+    public async Task AttachWithTheWrongTokenIsRefused()
+    {
+        Process init = await FogKernel.InMemory(new Dictionary<string, ProgramMain>()).BootAsync();
+        (NinePClient client, Task serving) = await ConnectAsync(init, "one");
+        uint root = client.GetNextFid();
+
+        NinePException error = await Assert.ThrowsAsync<NinePException>(
+            () => client.AttachAsync(root, NinePConstants.NoFid, "none", "wrong"));
+
+        Assert.Equal("permission denied", error.Message);
+        client.Dispose();
+        await serving.WaitAsync(TimeSpan.FromSeconds(1));
+    }
+
+    [Fact]
+    public async Task AFuzzedRequestAfterReapSaysKill()
+    {
+        Process init = await FogKernel.InMemory(new Dictionary<string, ProgramMain>()).BootAsync();
+        var server = new WasmNinePServer(init, [], "one", null);
+        await init.ReapAsync("kill");
+        byte[] frame = [0, 0, 0, 0, 0, 0, 0];
+
+        var reply = await server.DispatchForFuzz(frame);
+
+        Rerror error = Assert.IsType<Rerror>(reply);
+        Assert.Equal("kill", error.Ename);
+    }
+
+    [Fact]
+    public async Task AnUnsupportedMessageSaysUnsupported()
+    {
+        Process init = await FogKernel.InMemory(new Dictionary<string, ProgramMain>()).BootAsync();
+        var server = new WasmNinePServer(init, [], "one", null);
+        byte[] frame = [0, 0, 0, 0, 99, 0, 0];
+
+        var reply = await server.DispatchForFuzz(frame);
+
+        Rerror error = Assert.IsType<Rerror>(reply);
+        Assert.Equal("unsupported message", error.Ename);
+    }
+
+    private static async Task<(Socket Client, Task Serving)> RawConnectAsync(Process init)
+    {
+        int[] pair = Pair();
+        var server = new WasmNinePServer(init, [], "one", null);
+        var parent = new Socket(new SafeSocketHandle((IntPtr)pair[0], ownsHandle: true));
+        var stream = new NetworkStream(parent, ownsSocket: false);
+        Task serving = ServeAndCloseAsync(server, stream, parent);
+        var client = new Socket(new SafeSocketHandle((IntPtr)pair[1], ownsHandle: true));
+        return (client, serving);
+    }
+
+    private static async Task ServeAndCloseAsync(WasmNinePServer server, NetworkStream stream, Socket parent)
+    {
+        try
+        {
+            await server.ServeAsync(stream, CancellationToken.None);
+        }
+        finally
+        {
+            await stream.DisposeAsync();
+            parent.Dispose();
+        }
+    }
+
     private static async Task<int> OpenDescriptorsAsync(Process init)
     {
         int listing = await init.OpenAsync("/fd", NinePConstants.OREAD);
@@ -137,7 +382,7 @@ public sealed class WasmNinePServerTests
     private static async Task<(NinePClient Client, Task Serving)> ConnectAsync(Process init, string token)
         => await ConnectAsync(init, token, null);
 
-    private static async Task<(NinePClient Client, Task Serving)> ConnectAsync(Process init, string token, WasmLimits? limits)
+    private static async Task<(NinePClient Client, Task Serving)> ConnectAsync(Process init, string token, WasmLimits? limits, int msize = 8192)
     {
         int[] pair = Pair();
         var handle = new SafeSocketHandle((IntPtr)pair[0], ownsHandle: true);
@@ -146,7 +391,7 @@ public sealed class WasmNinePServerTests
         var server = new WasmNinePServer(init, [], token, limits);
         Task serving = server.ServeAsync(stream, CancellationToken.None);
         var client = new NinePClient(new NetworkStream(new Socket(new SafeSocketHandle((IntPtr)pair[1], ownsHandle: true)), ownsSocket: true));
-        await client.VersionAsync(8192, NinePConstants.VersionString9p);
+        await client.VersionAsync((uint)msize, NinePConstants.VersionString9p);
         return (client, serving);
     }
 

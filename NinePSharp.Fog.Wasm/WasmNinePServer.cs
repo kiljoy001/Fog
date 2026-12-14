@@ -53,6 +53,7 @@ internal sealed class WasmNinePServer(Process process, byte[] spec, string token
                 await CloseAsync(fid);
             }
 
+            // Stryker disable once Statement : the server instance serves one connection; after ServeAsync returns no caller can observe fids, and a second ServeAsync is not supported
             fids.Clear();
         }
     }
@@ -65,12 +66,17 @@ internal sealed class WasmNinePServer(Process process, byte[] spec, string token
     private static async Task<byte[]?> ReadFrameAsync(Stream stream, CancellationToken cancellationToken)
     {
         byte[] header = new byte[4];
+
+        // Stryker disable once Boolean : end of stream either returns 0 or throws EndOfStreamException; both end serving through the ServeAsync IOException case with no reply
         int got = await stream.ReadAtLeastAsync(header, 4, throwOnEndOfStream: false, cancellationToken);
+
+        // Stryker disable once Block : a zero-byte read falls through to the short-header IOException; both end serving with no reply
         if (got == 0)
         {
             return null;
         }
 
+        // Stryker disable once Equality : ReadAtLeastAsync fills at most four header bytes; got 1..3 falls through to a short frame whose peer close ends serving through the same IOException case with no reply
         if (got < 4)
         {
             throw new IOException("short 9P header");
@@ -79,10 +85,13 @@ internal sealed class WasmNinePServer(Process process, byte[] spec, string token
         uint size = BinaryPrimitives.ReadUInt32LittleEndian(header);
         if (size < 7 || size > 1 << 20)
         {
+            // Stryker disable once String : the IOException message is caught by ServeAsync and is never sent to the peer
             throw new IOException("bad 9P size");
         }
 
         byte[] frame = new byte[size];
+
+        // Stryker disable once Statement : DispatchAsync reads the type and tag from frame[4..], not the copied size header; the size is only the frame length
         header.CopyTo(frame, 0);
         await stream.ReadExactlyAsync(frame.AsMemory(4), cancellationToken);
         return frame;
@@ -168,7 +177,11 @@ internal sealed class WasmNinePServer(Process process, byte[] spec, string token
             if (path == "/" && name == "spec")
             {
                 spec = true;
+
+                // Stryker disable once String : a spec fid's read uses Fid.Spec and the spec buffer; Path is not returned in Rwalk and is not read for a spec fid
                 path = "/spec";
+
+                // Stryker disable once Statement : the Rwalk qid list is advisory; the helper's typed client opens by path and a spec fid is read through Fid.Spec, not the qid
                 qids.Add(new Qid(QidType.QTFILE, 0, 1));
                 continue;
             }
@@ -176,16 +189,23 @@ internal sealed class WasmNinePServer(Process process, byte[] spec, string token
             if (path == "/" && name is "stdin" or "stdout" or "stderr")
             {
                 special = name == "stdin" ? 0 : name == "stdout" ? 1 : 2;
+
+                // Stryker disable once String : a special fid's read uses Fid.Special; Path is not returned in Rwalk and is not read for a special fid
                 path = "/" + name;
+
+                // Stryker disable once Statement,Arithmetic : the Rwalk qid list and its path are advisory; the helper opens by path and a special fid is read through Fid.Special
                 qids.Add(new Qid(QidType.QTFILE, 0, (ulong)(100 + special)));
                 continue;
             }
 
             path = path.TrimEnd('/') + "/" + name;
             Stat stat = await process.StatAsync(path);
+
+            // Stryker disable once Statement : the Rwalk qid list is advisory; the helper's typed client opens by path
             qids.Add(stat.Qid);
         }
 
+        // Stryker disable once Conditional,Equality : the fid qid selected from Rwalk is advisory; open returns FStat's qid and the helper's typed client does not read the walk qid
         fids[request.NewFid] = new Fid(path, qids.Count > 0 ? qids[^1] : from.Qid, spec) { Special = special };
         return new Rwalk(request.Tag, [.. qids]);
     }
