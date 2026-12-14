@@ -68,7 +68,7 @@ public sealed class FogProcessState
 
     /// <summary>Gets or sets the state format version.</summary>
     [Id(15)]
-    public int StateVersion { get; set; } = 2;
+    public int StateVersion { get; set; } = 3;
 
     /// <summary>Gets or sets the exec arguments.</summary>
     [Id(16)]
@@ -97,4 +97,12 @@ public sealed class FogProcessState
     /// <summary>Gets or sets a value indicating whether this is a secret, no-persist process.</summary>
     [Id(22)]
     public bool Secret { get; set; }
+
+    /// <summary>Gets or sets the machine-bound resource key this process requires, or null.</summary>
+    [Id(23)]
+    public string? Affinity { get; set; }
+
+    /// <summary>Gets or sets the affinity ownership epoch recorded at spawn.</summary>
+    [Id(24)]
+    public long AffinityEpoch { get; set; }
 }

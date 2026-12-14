@@ -7,6 +7,12 @@ namespace NinePSharp.Fog.ProcessGrains.Tests;
 public sealed class RegistryConcurrencyTests
 {
     [Fact]
+    public void TheRegistryStateCarriesAVersion()
+    {
+        Assert.Equal(1, new ProcessRegistryState().StateVersion);
+    }
+
+    [Fact]
     public async Task RegisterCompleteAndFailDoNotLoseRecordsOrPendingDeliveries()
     {
         FogProcessCluster cluster = await FogProcessCluster.StartAsync();

@@ -6,8 +6,9 @@ namespace NinePSharp.Fog.ProcessGrains;
 public static class FogProcessStateCodec
 {
     private const int FormatVersion = 1;
-    private const int StateVersion = 2;
-    private const int PreviousStateVersion = 1;
+    private const int StateVersion = 3;
+    private const int SecretStateVersion = 2;
+    private const int OldestStateVersion = 1;
     private const int MaxStateBytes = 1 << 20;
     private const int MaxStringBytes = 1 << 16;
     private const int MaxListItems = 1 << 12;
@@ -47,6 +48,12 @@ public static class FogProcessStateCodec
         WriteString(writer, state.RootDevice);
         writer.Write(state.RootPath);
         if (state.StateVersion >= StateVersion)
+        {
+            writer.Write(state.Secret);
+            WriteString(writer, state.Affinity);
+            writer.Write(state.AffinityEpoch);
+        }
+        else if (state.StateVersion == SecretStateVersion)
         {
             writer.Write(state.Secret);
         }
@@ -111,9 +118,15 @@ public static class FogProcessStateCodec
                 RootProvider = ReadRequiredString(reader),
                 RootDevice = ReadRequiredString(reader),
                 RootPath = reader.ReadUInt64(),
-                Secret = version >= StateVersion && reader.ReadBoolean(),
+                Secret = version >= SecretStateVersion && reader.ReadBoolean(),
             };
-            if (state.StateVersion is not (PreviousStateVersion or StateVersion))
+            if (version >= StateVersion)
+            {
+                state.Affinity = ReadString(reader);
+                state.AffinityEpoch = reader.ReadInt64();
+            }
+
+            if (state.StateVersion is < OldestStateVersion or > StateVersion)
             {
                 throw new FogProcessStateFormatException("unsupported state version");
             }

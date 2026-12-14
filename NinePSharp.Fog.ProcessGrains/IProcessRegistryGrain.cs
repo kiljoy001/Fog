@@ -19,4 +19,7 @@ public interface IProcessRegistryGrain : IGrainWithStringKey
 
     /// <summary>Fails every running process recorded on a dead silo, exactly once.</summary>
     Task FailSiloAsync(string silo);
+
+    /// <summary>Fails every process that depends on a dead machine-bound resource.</summary>
+    Task FailAffinityAsync(string[] keys);
 }

@@ -11,13 +11,18 @@ public interface ISiloFailureSink
     Task FailSiloAsync(string silo);
 }
 
-/// <summary>The production sink over the process registry grain.</summary>
+/// <summary>The production sink over the process and affinity registry grains.</summary>
 public sealed class RegistrySiloFailureSink(IGrainFactory grains) : ISiloFailureSink
 {
     /// <inheritdoc/>
-    public Task FailSiloAsync(string silo)
+    public async Task FailSiloAsync(string silo)
     {
         ArgumentException.ThrowIfNullOrWhiteSpace(silo);
-        return grains.GetGrain<IProcessRegistryGrain>("processes").FailSiloAsync(silo);
+        string[] keys = await grains.GetGrain<IAffinityRegistryGrain>("affinity").FailSiloAsync(silo);
+        await grains.GetGrain<IProcessRegistryGrain>("processes").FailSiloAsync(silo);
+        if (keys.Length > 0)
+        {
+            await grains.GetGrain<IProcessRegistryGrain>("processes").FailAffinityAsync(keys);
+        }
     }
 }

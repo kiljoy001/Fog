@@ -617,6 +617,13 @@ registry must be readable from any silo and must not claim a dead silo is an own
 *Test:* a fake resource registered on silo 1 resolves to silo 1; after killing silo 1 it
 resolves to no owner.
 
+*Implementation note:* `AffinityRegistryGrain` is durable (`affinity-registry`), keeps a
+monotonic `Epoch` per registration, and marks records owned by a dead silo `Alive = false`
+when `SiloFailureWatcher` reports the death; the watcher's bounded retry covers the
+registry write. A resource re-registered after its owner died gets a new epoch. A process
+records the epoch it saw at spawn; a later registration with a different epoch cannot
+resume that process.
+
 **PG-061: Affinity is placed before exec.**
 A process that needs a machine-bound resource must be spawned or exec'd with its
 affinity key; the placement must put the process grain on the owner silo, and activation
@@ -625,6 +632,14 @@ with a syscall error rather than run on the wrong machine.
 
 *Test:* spawn with a fake console affinity on silo 1 and assert `GetHostAsync` is silo 1;
 try to exec the same process on silo 2 and assert a documented error.
+
+*Implementation note:* the caller puts the affinity key in `RequestContext` under
+`fog-affinity-key`, which Orleans exposes to `FogProcessPlacementDirector` in
+`PlacementTarget.RequestContextData`. The director resolves the owner from the affinity
+registry and places there; it ignores a conflicting placement hint and throws
+`OrleansException` with `sys: affinity not found`, `sys: affinity permission denied`, or
+`sys: affinity unavailable` when the registry cannot supply a live owner. The activation
+repeats the check before committing exec, covering a resource that moved after spawn.
 
 **PG-062: Affinity is inherited only when the resource is shared.**
 A child that shares the machine-bound resource (no new resource, shared descriptor or
@@ -642,12 +657,21 @@ parent waiting sees the error wait.
 *Test:* kill the affinity silo with a dependent child; the parent's wait is non-empty;
 the child does not restart.
 
+*Implementation note:* the membership sink first marks the dead silo's affinity records
+and returns their keys, then fails processes recorded on that silo and processes holding
+one of those keys even when they are on a surviving silo. The existing idempotent
+pending-delivery path notifies the parent once.
+
 **PG-064: An unknown or unavailable resource fails before exec.**
 A spawn or exec naming an unregistered resource, or one whose owner is dead, must fail
 with `not found`/`permission denied` (as appropriate) before the image runs. It must not
 fall back to an arbitrary silo.
 
 *Test:* unknown key and dead-owner key both fail; no output file is written.
+
+*Implementation note:* placement rejects an unknown or dead key before the grain is
+activated, so no image is written; the same messages are returned by the activation
+guard for an exec after the resource moved.
 
 ### 5.8 Compatibility and observability
 

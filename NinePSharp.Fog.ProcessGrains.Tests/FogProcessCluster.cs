@@ -104,6 +104,75 @@ public sealed class FogProcessCluster
     public Task<long> SpawnSecretAsync(long parentPid, RforkFlags flags, TestSilo silo)
         => SpawnCoreAsync(parentPid, flags, silo, secret: true);
 
+    /// <summary>Spawns a child with an affinity key and an optional conflicting placement hint.</summary>
+    public async Task<long> SpawnAffineAsync(long parentPid, RforkFlags flags, string affinity, TestSilo? silo)
+    {
+        RequestContext.Set(FogProcessPlacementDirector.AffinityKeyContextKey, affinity);
+        try
+        {
+            return await SpawnCoreAsync(parentPid, flags, silo, affinity: affinity);
+        }
+        finally
+        {
+            RequestContext.Remove(FogProcessPlacementDirector.AffinityKeyContextKey);
+        }
+    }
+
+    /// <summary>Spawns a child that shares the parent's descriptor group, as rfork does.</summary>
+    public async Task<long> SpawnInheritingAsync(long parentPid, RforkFlags flags)
+    {
+        FogProcessState parent = await Grain(parentPid).GetStateAsync();
+        string? affinity = (flags & (RforkFlags.Fdg | RforkFlags.Cfdg)) == 0 ? parent.Affinity : null;
+        if (affinity is not null)
+        {
+            RequestContext.Set(FogProcessPlacementDirector.AffinityKeyContextKey, affinity);
+        }
+
+        try
+        {
+            return await SpawnCoreAsync(parentPid, flags, null);
+        }
+        finally
+        {
+            RequestContext.Remove(FogProcessPlacementDirector.AffinityKeyContextKey);
+        }
+    }
+
+    /// <summary>Records one machine-bound resource's owner silo and returns the new epoch.</summary>
+    public Task<AffinityRecordModel> RegisterAffinityAsync(string key, TestSilo silo)
+        => grains.GetGrain<IAffinityRegistryGrain>("affinity").RegisterAsync(key, Address(silo).ToString());
+
+    /// <summary>Gets one machine-bound resource's owner silo.</summary>
+    public Task<string?> AffinityOwnerAsync(string key)
+        => grains.GetGrain<IAffinityRegistryGrain>("affinity").OwnerAsync(key);
+
+    /// <summary>Marks every resource owned by one dead silo as dead.</summary>
+    public Task<string[]> FailAffinitySiloAsync(TestSilo silo)
+        => grains.GetGrain<IAffinityRegistryGrain>("affinity").FailSiloAsync(Address(silo).ToString());
+
+    /// <summary>Polls until a resource resolves to no owner or the timeout expires.</summary>
+    public async Task<string?> WaitForAffinityOwnerAsync(string key, TimeSpan timeout)
+    {
+        DateTime deadline = DateTime.UtcNow + timeout;
+        string? owner = await AffinityOwnerAsync(key);
+        while (owner is not null && DateTime.UtcNow < deadline)
+        {
+            await Task.Delay(50);
+            owner = await AffinityOwnerAsync(key);
+        }
+
+        return owner;
+    }
+
+    /// <summary>Gets one silo's address as the cluster records it.</summary>
+    public string SiloAddress(TestSilo silo) => Address(silo).ToString();
+
+    /// <summary>Waits for membership to settle after a silo loss.</summary>
+    public Task WaitForLivenessAsync() => cluster.WaitForLivenessToStabilizeAsync();
+
+    /// <summary>Deactivates one grain directly, for group-state durability tests.</summary>
+    public Task DeactivateGrainAsync(IGrain grain) => cluster.DeactivateAsync(grain);
+
     /// <summary>Spawns a child with no placement hint, so the director chooses a compatible silo.</summary>
     public Task<long> SpawnUnplacedAsync(long parentPid, RforkFlags flags)
         => SpawnCoreAsync(parentPid, flags, null);
@@ -126,10 +195,27 @@ public sealed class FogProcessCluster
             throw new FileNotFoundException(path);
         }
 
-        FogStartResultModel result = await Grain(pid).StartAsync(path, image, argv);
-        if (!result.Started)
+        FogProcessState state = await Grain(pid).GetStateAsync();
+        bool carried = state.Affinity is { Length: > 0 };
+        if (carried)
         {
-            throw new SyscallException(result.Error);
+            RequestContext.Set(FogProcessPlacementDirector.AffinityKeyContextKey, state.Affinity!);
+        }
+
+        try
+        {
+            FogStartResultModel result = await Grain(pid).StartAsync(path, image, argv);
+            if (!result.Started)
+            {
+                throw new SyscallException(result.Error);
+            }
+        }
+        finally
+        {
+            if (carried)
+            {
+                RequestContext.Remove(FogProcessPlacementDirector.AffinityKeyContextKey);
+            }
         }
     }
 
@@ -190,6 +276,25 @@ public sealed class FogProcessCluster
         {
             await workspace.ClunkAsync(open, context);
         }
+    }
+
+    /// <summary>Waits for a workspace file to appear, polling the observable condition.</summary>
+    public async Task<string> WaitForWorkspaceAsync(string name, TimeSpan timeout)
+    {
+        DateTime deadline = DateTime.UtcNow + timeout;
+        while (DateTime.UtcNow < deadline)
+        {
+            try
+            {
+                return await ReadWorkspaceAsync(name);
+            }
+            catch (FileNotFoundException)
+            {
+                await Task.Delay(50);
+            }
+        }
+
+        throw new FileNotFoundException(name);
     }
 
     /// <summary>Reads a file through the process's namespace group.</summary>
@@ -364,7 +469,7 @@ public sealed class FogProcessCluster
 
     private IVProcessGroupGrain Group(string id) => grains.GetGrain<IVProcessGroupGrain>(id);
 
-    private async Task<long> SpawnCoreAsync(long parentPid, RforkFlags flags, TestSilo? silo, bool secret = false)
+    private async Task<long> SpawnCoreAsync(long parentPid, RforkFlags flags, TestSilo? silo, bool secret = false, string? affinity = null)
     {
         long pid = await pids.ReserveAsync();
         ProcessGroupIds parentGroups = parentPid == 0
@@ -394,6 +499,7 @@ public sealed class FogProcessCluster
                 RootDevice = "root",
                 RootPath = 1,
                 Secret = secret,
+                Affinity = affinity,
             });
         }
         finally

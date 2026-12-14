@@ -18,6 +18,18 @@ public sealed class FogProcessGrain : Grain, IFogProcessGrain
     /// <summary>The terminal status a process gets when the silo hosting it dies.</summary>
     public const string SiloLostStatus = "sys: silo lost";
 
+    /// <summary>The exec error when a required machine-bound resource is unknown.</summary>
+    public const string AffinityNotFoundStatus = "sys: affinity not found";
+
+    /// <summary>The exec error when a required machine-bound resource's owner is dead.</summary>
+    public const string AffinityDeniedStatus = "sys: affinity permission denied";
+
+    /// <summary>The exec error when the activation is not on the resource owner.</summary>
+    public const string AffinityWrongSiloStatus = "sys: affinity unavailable";
+
+    /// <summary>The exec error when the resource was re-registered after this process spawned.</summary>
+    public const string AffinityStaleStatus = "sys: affinity stale";
+
     private readonly IPersistentState<FogProcessState> state;
     private readonly IGrainContext context;
     private readonly IReadOnlyList<ExecLoader> loaders;
@@ -64,11 +76,22 @@ public sealed class FogProcessGrain : Grain, IFogProcessGrain
             throw new InvalidOperationException("the process has already been spawned");
         }
 
+        string? affinity = await ResolveAffinityAsync(request);
+        AffinityRecordModel? record = null;
+        if (affinity is not null)
+        {
+            record = await RequireAffinityAsync(affinity);
+            if (!string.Equals(record.Silo, Silo(), StringComparison.Ordinal))
+            {
+                throw new OrleansException(AffinityWrongSiloStatus);
+            }
+        }
+
         state.State.Pid = pid;
         state.State.ParentPid = request.ParentPid;
         state.State.Phase = ProcessPhase.Spawned;
         state.State.TerminalStatus = null;
-        state.State.Pinned = false;
+        state.State.Pinned = request.Secret || affinity is not null;
         state.State.HostSilo = null;
         state.State.NamespaceGroupId = request.NamespaceGroupId;
         state.State.DescriptorGroupId = request.DescriptorGroupId;
@@ -80,11 +103,12 @@ public sealed class FogProcessGrain : Grain, IFogProcessGrain
         state.State.RootDevice = request.RootDevice;
         state.State.RootPath = request.RootPath;
         state.State.Secret = request.Secret;
-        state.State.Pinned = request.Secret;
+        state.State.Affinity = affinity;
+        state.State.AffinityEpoch = record?.Epoch ?? 0;
         state.State.ExecEpoch = 0;
         state.State.ChildCount = 0;
         state.State.DescriptorCount = 0;
-        state.State.StateVersion = 1;
+        state.State.StateVersion = 3;
         state.State.Argv = [];
         state.State.Notes = [];
         process = new FogProcess(state.State);
@@ -103,6 +127,11 @@ public sealed class FogProcessGrain : Grain, IFogProcessGrain
     public async Task<FogProcessState> ExecAsync(string path, string[] argv)
     {
         RequireSpawned();
+        string? affinityError = await VerifyAffinityAsync();
+        if (affinityError is not null)
+        {
+            throw new OrleansException(affinityError);
+        }
 
         // Stryker disable all : a successful commit is written by ExitAsync or OnDeactivate before reactivation
         if (Process.CommitExec(path, argv))
@@ -169,6 +198,23 @@ public sealed class FogProcessGrain : Grain, IFogProcessGrain
     /// <inheritdoc/>
     public Task<FogProcessState> GetStateAsync()
         => Task.FromResult(state.State);
+
+    /// <inheritdoc/>
+    public Task<FogProcessStatusModel> GetStatusAsync()
+        => Task.FromResult(new FogProcessStatusModel
+        {
+            Pid = state.State.Pid,
+            ParentPid = state.State.ParentPid,
+            Phase = state.State.Phase,
+            TerminalStatus = state.State.TerminalStatus,
+            HostSilo = Silo(),
+            ActivationId = context.ActivationId.ToString(),
+            NamespaceGroupId = state.State.NamespaceGroupId,
+            DescriptorGroupId = state.State.DescriptorGroupId,
+            EnvironmentGroupId = state.State.EnvironmentGroupId,
+            NoteGroupId = state.State.NoteGroupId,
+            Affinity = state.State.Affinity,
+        });
 
     /// <inheritdoc/>
     public async Task AdoptAsync(long childPid)
@@ -265,6 +311,12 @@ public sealed class FogProcessGrain : Grain, IFogProcessGrain
         if (activation is null)
         {
             return new FogStartResultModel { Error = "the process has not been activated" };
+        }
+
+        string? affinityError = await VerifyAffinityAsync();
+        if (affinityError is not null)
+        {
+            return new FogStartResultModel { Error = affinityError };
         }
 
         string element = path[(path.LastIndexOf('/') + 1)..];
@@ -596,7 +648,68 @@ public sealed class FogProcessGrain : Grain, IFogProcessGrain
 
     private IProcessRegistryGrain Registry() => GrainFactory.GetGrain<IProcessRegistryGrain>("processes");
 
+    private IAffinityRegistryGrain AffinityRegistry() => GrainFactory.GetGrain<IAffinityRegistryGrain>("affinity");
+
     private ISupervisorGrain Supervisor() => GrainFactory.GetGrain<ISupervisorGrain>("init");
+
+    private async Task<string?> ResolveAffinityAsync(FogProcessSpawnModel request)
+    {
+        if (!string.IsNullOrWhiteSpace(request.Affinity))
+        {
+            return request.Affinity;
+        }
+
+        if (request.ParentPid <= 0
+            || (request.Flags & ((int)RforkFlags.Fdg | (int)RforkFlags.Cfdg)) != 0)
+        {
+            return null;
+        }
+
+        FogProcessState parent = await Parent(request.ParentPid).GetStateAsync();
+        return parent.Affinity;
+    }
+
+    private async Task<AffinityRecordModel> RequireAffinityAsync(string key)
+    {
+        AffinityRecordModel? record = await AffinityRegistry().LookupAsync(key);
+        if (record is null)
+        {
+            throw new OrleansException(AffinityNotFoundStatus);
+        }
+
+        if (!record.Alive)
+        {
+            throw new OrleansException(AffinityDeniedStatus);
+        }
+
+        return record;
+    }
+
+    private async Task<string?> VerifyAffinityAsync()
+    {
+        if (string.IsNullOrWhiteSpace(state.State.Affinity))
+        {
+            return null;
+        }
+
+        AffinityRecordModel? record = await AffinityRegistry().LookupAsync(state.State.Affinity);
+        if (record is null)
+        {
+            return AffinityNotFoundStatus;
+        }
+
+        if (!record.Alive)
+        {
+            return AffinityDeniedStatus;
+        }
+
+        if (!string.Equals(record.Silo, Silo(), StringComparison.Ordinal))
+        {
+            return AffinityWrongSiloStatus;
+        }
+
+        return record.Epoch == state.State.AffinityEpoch ? null : AffinityStaleStatus;
+    }
 
     private Task RegisterAsync()
         => Registry().RegisterAsync(new ProcessRecordModel
@@ -608,6 +721,7 @@ public sealed class FogProcessGrain : Grain, IFogProcessGrain
             Phase = state.State.Phase,
             TerminalStatus = state.State.TerminalStatus,
             Text = state.State.Secret ? string.Empty : state.State.Text,
+            Affinity = state.State.Affinity,
         });
 
     private Task CompleteAsync()

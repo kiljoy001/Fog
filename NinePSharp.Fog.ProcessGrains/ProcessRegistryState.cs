@@ -35,6 +35,10 @@ public sealed class ProcessRecordModel
     /// <summary>Gets or sets the program text.</summary>
     [Id(6)]
     public string Text { get; set; } = string.Empty;
+
+    /// <summary>Gets or sets the machine-bound resource key, or null.</summary>
+    [Id(7)]
+    public string? Affinity { get; set; }
 }
 
 /// <summary>One failed delivery that must be retried. The target is a parent PID or -1 for the supervisor.</summary>
@@ -74,4 +78,8 @@ public sealed class ProcessRegistryState
     /// <summary>Gets or sets the reparents waiting for a retry.</summary>
     [Id(2)]
     public List<PendingReparentModel> PendingReparents { get; set; } = [];
+
+    /// <summary>Gets or sets the state format version.</summary>
+    [Id(3)]
+    public int StateVersion { get; set; } = 1;
 }

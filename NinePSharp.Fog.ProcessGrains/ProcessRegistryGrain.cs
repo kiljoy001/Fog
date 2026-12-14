@@ -55,6 +55,45 @@ public sealed class ProcessRegistryGrain : Grain, IProcessRegistryGrain
         ProcessRecordModel[] dead = state.State.Processes.Values
             .Where(record => string.Equals(record.HostSilo, silo, StringComparison.Ordinal) && !Terminal(record.Phase))
             .ToArray();
+        await FailAsync(dead);
+    }
+
+    /// <inheritdoc/>
+    public async Task FailAffinityAsync(string[] keys)
+    {
+        ArgumentNullException.ThrowIfNull(keys);
+        var deadKeys = keys.Where(key => !string.IsNullOrWhiteSpace(key)).ToHashSet(StringComparer.Ordinal);
+        ProcessRecordModel[] dead = deadKeys.Count == 0
+            ? []
+            : state.State.Processes.Values
+                .Where(record => !Terminal(record.Phase)
+                    && record.Affinity is not null
+                    && deadKeys.Contains(record.Affinity))
+                .ToArray();
+        await FailAsync(dead);
+    }
+
+    /// <summary>Retries recorded deliveries and reparents; a failure stays pending.</summary>
+    public override Task OnActivateAsync(CancellationToken cancellationToken)
+    {
+        RegisterTimer(_ => DrainAsync(CancellationToken.None), null, TimeSpan.FromSeconds(1), TimeSpan.FromSeconds(1));
+        return Task.CompletedTask;
+    }
+
+    private static bool Terminal(ProcessPhase phase)
+        => phase is ProcessPhase.Exited or ProcessPhase.Killed or ProcessPhase.Failed;
+
+    private static FogWaitmsgModel Message(ProcessRecordModel record)
+        => new()
+        {
+            Pid = record.Pid,
+            Message = record.Text.Length == 0
+                ? $"{record.Pid}: {FogProcessGrain.SiloLostStatus}"
+                : $"{record.Text} {record.Pid}: {FogProcessGrain.SiloLostStatus}",
+        };
+
+    private async Task FailAsync(ProcessRecordModel[] dead)
+    {
         if (dead.Length == 0)
         {
             await DrainAsync(CancellationToken.None);
@@ -100,25 +139,6 @@ public sealed class ProcessRegistryGrain : Grain, IProcessRegistryGrain
         await state.WriteStateAsync();
         await DrainAsync(CancellationToken.None);
     }
-
-    /// <summary>Retries recorded deliveries and reparents; a failure stays pending.</summary>
-    public override Task OnActivateAsync(CancellationToken cancellationToken)
-    {
-        RegisterTimer(_ => DrainAsync(CancellationToken.None), null, TimeSpan.FromSeconds(1), TimeSpan.FromSeconds(1));
-        return Task.CompletedTask;
-    }
-
-    private static bool Terminal(ProcessPhase phase)
-        => phase is ProcessPhase.Exited or ProcessPhase.Killed or ProcessPhase.Failed;
-
-    private static FogWaitmsgModel Message(ProcessRecordModel record)
-        => new()
-        {
-            Pid = record.Pid,
-            Message = record.Text.Length == 0
-                ? $"{record.Pid}: {FogProcessGrain.SiloLostStatus}"
-                : $"{record.Text} {record.Pid}: {FogProcessGrain.SiloLostStatus}",
-        };
 
     private async Task DrainAsync(CancellationToken cancellationToken)
     {

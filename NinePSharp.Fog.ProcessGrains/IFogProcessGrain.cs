@@ -23,6 +23,9 @@ public interface IFogProcessGrain : IGrainWithStringKey
     /// <summary>Gets the durable state.</summary>
     Task<FogProcessState> GetStateAsync();
 
+    /// <summary>Gets a read-only status snapshot of this process.</summary>
+    Task<FogProcessStatusModel> GetStatusAsync();
+
     /// <summary>Records a child this process will wait for.</summary>
     Task AdoptAsync(long childPid);
 

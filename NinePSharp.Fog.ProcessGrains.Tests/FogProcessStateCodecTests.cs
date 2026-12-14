@@ -62,6 +62,24 @@ public sealed class FogProcessStateCodecTests
     }
 
     [Fact]
+    public void AnAffinityStateRoundTripsVersionThree()
+    {
+        var state = new FogProcessState
+        {
+            Pid = 1,
+            Affinity = "console-1",
+            AffinityEpoch = 7,
+            StateVersion = 3,
+        };
+
+        FogProcessState decoded = FogProcessStateCodec.Decode(FogProcessStateCodec.Encode(state));
+
+        Assert.Equal("console-1", decoded.Affinity);
+        Assert.Equal(7, decoded.AffinityEpoch);
+        Assert.Equal(3, decoded.StateVersion);
+    }
+
+    [Fact]
     public void AnOlderVersionWithoutSecretStillReads()
     {
         var state = new FogProcessState { Pid = 1, Secret = false, StateVersion = 1 };
