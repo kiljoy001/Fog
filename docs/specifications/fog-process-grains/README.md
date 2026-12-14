@@ -682,6 +682,46 @@ service. A WASM helper, if used, is a local OS process on a loopback socketpair.
 *Test:* the test project's configuration has no external endpoints; the whole suite runs
 with no network beyond `127.0.0.1`.
 
+### 5.9 Secret and no-persist processes
+
+**PG-074: A secret process keeps nothing secret in storage.**
+Factotum is the motivating case: a process whose arguments or notes carry keys must
+not be replicated across silos by durable state. A process becomes secret only at
+spawn, by setting `FogProcessSpawnModel.Secret` to true in the spawn request. The state
+records that fact, and exec, notes, rfork and every later call cannot set or clear it.
+
+A secret process must never write its caller-supplied `Argv`, its waiting `Notes`, or
+any secret argument value to:
+
+- the process grain's durable state or its state codec;
+- the descriptor, environment, pipe or note group grains;
+- the process registry, including its `Text` and any pending delivery record;
+- an exception message, a log line, the wait message, or any registry pending text.
+
+Its durable state may carry only the identity and lifecycle facts needed to answer
+waits and kills: PID, parent PID, phase, terminal status, the `Secret` flag, group ids,
+host silo, exec epoch and the short program name used in the wait message. The registry
+record for a secret process must carry no `Text`, `Argv` or `Notes`; the process grain
+must redact those fields before every state write, including the exec commit, the
+failure write and the terminal write.
+
+A secret process is pinned to the silo on which it is spawned. If that silo dies, the
+process is dead: it is not restarted, its argv and notes are not replayed, and a parent
+waiting for it receives one non-empty error exit, never a hang and never a second
+delivery. A secret process whose grain is deactivated or reactivated on its own silo,
+without a silo death, is also terminal: it is Failed and never re-run, because its argv
+was not persisted, and the parent gets one non-empty error. Pinning is the observable
+contract; Orleans has no hard affinity primitive.
+
+*Test:* a recording storage provider captures every grain-state read, write and clear
+for the test cluster, and the test also captures log output. Spawn and exec a secret
+process with a unique argv value and a unique note, run it on a silo, kill that silo,
+and wait for the parent. Assert: the process is failed, pinned and not restarted; the
+parent's wait has a non-empty error; no recorded write or log line contains the secret
+argv, the note or the secret value; the registry record for that PID has no `Text`; the
+side-effect file is written once. A second case deactivates and reactivates the grain
+on its own silo and asserts the same Failed/no-re-run/one-error result.
+
 ---
 
 ## 6. Test plan
