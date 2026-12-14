@@ -115,4 +115,57 @@ public sealed class CanonicalMemoryTests
         memory.Fill(8192u, 2u, 4u);
         Assert.Throws<FormatException>(() => canonical.LiftVariant(8192));
     }
+
+    [Fact]
+    public void AllocatingAtTheStartAndTheVeryEndOfMemorySucceeds()
+    {
+        using var memory = new UnmanagedMemory(1, 1);
+        var canonical = new CanonicalMemory(memory);
+        int size = (int)memory.Size;
+
+        int start = canonical.LowerString("ab", (_, _, _, _) => 0);
+        int end = canonical.LowerString("cd", (_, _, _, _) => size - 2);
+
+        Assert.Equal("ab", canonical.LiftString(start, 2));
+        Assert.Equal("cd", canonical.LiftString(end, 2));
+        Assert.Equal(string.Empty, canonical.LiftString(start, 0));
+    }
+
+    [Fact]
+    public void AnInvalidReallocPointerIsNamedAsTheReallocs()
+    {
+        using var memory = new UnmanagedMemory(1, 1);
+        var canonical = new CanonicalMemory(memory);
+        int size = (int)memory.Size;
+
+        Assert.Equal("realloc returned an invalid pointer", Assert.Throws<FormatException>(() => canonical.LowerString("ab", (_, _, _, _) => -1)).Message);
+        Assert.Equal("realloc returned an invalid pointer", Assert.Throws<FormatException>(() => canonical.LowerString("abcd", (_, _, _, _) => size - 2)).Message);
+    }
+
+    [Fact]
+    public void ARangeOutsideMemoryIsRefused()
+    {
+        using var memory = new UnmanagedMemory(1, 1);
+        var canonical = new CanonicalMemory(memory);
+        int size = (int)memory.Size;
+
+        Assert.Equal("guest range is outside memory", Assert.Throws<FormatException>(() => canonical.LiftString(-1, 2)).Message);
+        Assert.Equal("guest range is outside memory", Assert.Throws<FormatException>(() => canonical.LiftString(0, -1)).Message);
+        Assert.Equal("guest range is outside memory", Assert.Throws<FormatException>(() => canonical.LiftString(size - 1, 2)).Message);
+        Assert.Equal("guest range is outside memory", Assert.Throws<FormatException>(() => canonical.LiftList(size - 1, 2)).Message);
+        Assert.Equal("guest range is outside memory", Assert.Throws<FormatException>(() => canonical.LiftVariant(size - 4)).Message);
+    }
+
+    [Fact]
+    public void EveryLiftAtAnInvalidPointerIsRefused()
+    {
+        using var memory = new UnmanagedMemory(1, 1);
+        var canonical = new CanonicalMemory(memory);
+        int size = (int)memory.Size;
+
+        Assert.Throws<FormatException>(() => canonical.LiftStringList(size - 4, 1));
+        Assert.Throws<FormatException>(() => canonical.LiftStringPairList(size - 8, 1));
+        Assert.Throws<FormatException>(() => canonical.LiftRecord(size - 4));
+        Assert.Throws<FormatException>(() => canonical.LiftVariant(-1));
+    }
 }

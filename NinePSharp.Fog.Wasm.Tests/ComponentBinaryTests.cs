@@ -97,6 +97,74 @@ public sealed class ComponentBinaryTests
         Assert.Throws<ComponentException>(() => ComponentProfile.Validate(image));
     }
 
+    [Fact]
+    public void AnUnknownWasiNamespaceIsRefused()
+    {
+        ComponentImage image = ComponentBinary.Read(Component(
+            Strings("wasi:bogus/interface@0.2.12", "wasi:cli/run@0.2.12"),
+            Strings("wasi:cli/run@0.2.12")));
+
+        Assert.Throws<ComponentException>(() => ComponentProfile.Validate(image));
+    }
+
+    [Fact]
+    public void NamesAreThePrintableRunsOfAtLeastFourCharacters()
+    {
+        byte[] payload = Encoding.ASCII.GetBytes("abcd\u0001efgh\u0001abc\u0001ab cd\u0001ef~gh\u0001abcd");
+
+        ComponentImage image = ComponentBinary.Read([0x00, 0x61, 0x73, 0x6d, 0x0d, 0x00, 0x01, 0x00, .. Section(11, payload)]);
+
+        Assert.Equal(["abcd", "efgh", "ab cd", "ef~gh", "abcd"], image.Names);
+    }
+
+    [Fact]
+    public void APreambleOnlyImageHoldsNoSections()
+    {
+        ComponentImage image = ComponentBinary.Read([0x00, 0x61, 0x73, 0x6d, 0x0d, 0x00, 0x01, 0x00]);
+
+        Assert.Empty(image.Sections);
+        Assert.Empty(image.Names);
+    }
+
+    [Fact]
+    public void AShortOrForeignHeaderIsRefused()
+    {
+        Assert.Throws<ComponentException>(() => ComponentBinary.Read([]));
+        Assert.Throws<ComponentException>(() => ComponentBinary.Read([0x00, 0x61, 0x73]));
+        Assert.Throws<ComponentException>(() => ComponentBinary.Read([0x00, 0x61, 0x73, 0x6d, 0x01, 0x00, 0x00, 0x00]));
+    }
+
+    [Fact]
+    public void ASectionBeyondTheImageOrWithAnUnknownIdIsRefused()
+    {
+        Assert.Throws<ComponentException>(() => ComponentBinary.Read([0x00, 0x61, 0x73, 0x6d, 0x0d, 0x00, 0x01, 0x00, 12, 0]));
+        Assert.Throws<ComponentException>(() => ComponentBinary.Read([0x00, 0x61, 0x73, 0x6d, 0x0d, 0x00, 0x01, 0x00, 1, 1]));
+    }
+
+    [Fact]
+    public void ATruncatedAliasIsRefusedAndAnExactOneIsRead()
+    {
+        byte[] preamble = [0x00, 0x61, 0x73, 0x6d, 0x0d, 0x00, 0x01, 0x00];
+        ComponentImage noLength = ComponentBinary.Read([.. preamble, .. Section(6, [0, 0, 0, 0])]);
+        ComponentImage shortName = ComponentBinary.Read([.. preamble, .. Section(6, [0, 0, 0, 0, 2, 0, (byte)'a'])]);
+        ComponentImage fits = ComponentBinary.Read([.. preamble, .. Section(6, [0, 0, 0, 0, 3, 0, (byte)'a', (byte)'d', (byte)'d'])]);
+
+        Assert.Throws<ComponentException>(() => noLength.Aliases.ToList());
+        Assert.Throws<ComponentException>(() => shortName.Aliases.ToList());
+        Assert.Equal([(0u, "add")], fits.Aliases);
+    }
+
+    [Fact]
+    public void ATruncatedInstanceIsRefusedAndAnExactOneIsRead()
+    {
+        byte[] preamble = [0x00, 0x61, 0x73, 0x6d, 0x0d, 0x00, 0x01, 0x00];
+        ComponentImage shortInstance = ComponentBinary.Read([.. preamble, .. Section(2, [0, 0])]);
+        ComponentImage fits = ComponentBinary.Read([.. preamble, .. Section(2, [7, 0, 0, 0])]);
+
+        Assert.Throws<ComponentException>(() => shortInstance.Instances.ToList());
+        Assert.Equal([7u], fits.Instances);
+    }
+
     private static byte[] Component(byte[] imports, byte[] exports)
         => [0x00, 0x61, 0x73, 0x6d, 0x0d, 0x00, 0x01, 0x00, .. Section(10, imports), .. Section(11, exports)];
 

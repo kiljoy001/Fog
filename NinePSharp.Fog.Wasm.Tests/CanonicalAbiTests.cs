@@ -61,4 +61,35 @@ public sealed class CanonicalAbiTests
         Assert.Equal(maximum, CanonicalAbi.LiftString(Encoding.UTF8.GetBytes(maximum)));
         Assert.Throws<FormatException>(() => CanonicalAbi.LiftString(Encoding.UTF8.GetBytes(maximum + "a")));
     }
+
+    [Fact]
+    public void EveryRefusalNamesItsReason()
+    {
+        Assert.Equal("i32 needs four bytes", Assert.Throws<FormatException>(() => CanonicalAbi.LiftI32([1, 2, 3])).Message);
+        Assert.Equal("string too long", Assert.Throws<FormatException>(() => CanonicalAbi.LowerString(new string('a', CanonicalAbi.MaxStringBytes + 1))).Message);
+        Assert.Equal("string too long", Assert.Throws<FormatException>(() => CanonicalAbi.LiftString(new byte[CanonicalAbi.MaxStringBytes + 1])).Message);
+        Assert.Equal("list too long", Assert.Throws<FormatException>(() => CanonicalAbi.LowerList(new byte[CanonicalAbi.MaxListBytes + 1])).Message);
+        Assert.Equal("list too long", Assert.Throws<FormatException>(() => CanonicalAbi.LiftList(new byte[CanonicalAbi.MaxListBytes + 1])).Message);
+        Assert.Equal("bad stream result discriminant", Assert.Throws<FormatException>(() => CanonicalAbi.LiftStreamResult([2, 0])).Message);
+        Assert.Equal("bad result discriminant", Assert.Throws<FormatException>(() => CanonicalAbi.LiftResult([2, 0, 0, 0, 0, 0, 0, 0])).Message);
+    }
+
+    [Fact]
+    public void AStringAndAListAtTheMaximumLengthAreAccepted()
+    {
+        string maximum = new('a', CanonicalAbi.MaxStringBytes);
+
+        Assert.Equal(CanonicalAbi.MaxStringBytes, CanonicalAbi.LowerString(maximum).Length);
+        Assert.Equal(CanonicalAbi.MaxListBytes, CanonicalAbi.LowerList(new byte[CanonicalAbi.MaxListBytes]).Length);
+        Assert.Equal(CanonicalAbi.MaxListBytes, CanonicalAbi.LiftList(new byte[CanonicalAbi.MaxListBytes]).Length);
+    }
+
+    [Fact]
+    public void AnOkResultWritesNoPayloadWhateverTheCode()
+    {
+        byte[] lowered = CanonicalAbi.LowerResult(true, 7);
+
+        Assert.Equal(8, lowered.Length);
+        Assert.Equal(0u, System.Buffers.Binary.BinaryPrimitives.ReadUInt32LittleEndian(lowered.AsSpan(4)));
+    }
 }
