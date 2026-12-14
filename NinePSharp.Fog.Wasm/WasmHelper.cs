@@ -110,7 +110,7 @@ internal static class WasmHelper
         }
     }
 
-    internal static async Task<string> RunAsync(KernelProcess process, byte[] image, IReadOnlyList<string> argv, string helperPath, string owner, WasmLimits? limits = null, CancellationToken cancellationToken = default)
+    internal static async Task<string> RunAsync(KernelProcess process, byte[] image, IReadOnlyList<string> argv, string helperPath, string owner, WasmLimits? limits = null, CancellationToken cancellationToken = default, Func<Stream, CancellationToken, Task>? serve = null)
     {
         cancellationToken.ThrowIfCancellationRequested();
         string token = Convert.ToHexString(RandomNumberGenerator.GetBytes(16));
@@ -119,15 +119,23 @@ internal static class WasmHelper
         byte[] spec = Spec(image, argv, await EnvironmentAsync(process), directories.Preopens);
         int[] pair = SocketPair();
         int[] parentPipe = ParentPipe();
+
+        // Stryker disable once Statement : pipe(2) and socketpair(2) do not set FD_CLOEXEC on this target; the child-inherits tests prove the child got both descriptors
         ClearCloseOnExec(pair[1]);
+
+        // Stryker disable once Statement : the parent-pipe read end is created without FD_CLOEXEC on this target; the parent-pipe test proves the child got it
         ClearCloseOnExec(parentPipe[0]);
         Fcntl(parentPipe[1], 2, Fcntl(parentPipe[1], 1, 0) | 1);
+
+        // Stryker disable once Boolean : the Socket created from this handle owns and closes the same descriptor; ownsHandle only controls a second close
         using var parentHandle = new SafeSocketHandle((IntPtr)pair[0], ownsHandle: true);
         using var parent = new Socket(parentHandle);
+
+        // Stryker disable once Boolean : NetworkStream does not own the socket; the enclosing Socket does
         await using var stream = new NetworkStream(parent, ownsSocket: false);
         var server = new WasmNinePServer(process, spec, token, limits);
         using var stop = new CancellationTokenSource();
-        Task serving = server.ServeAsync(stream, stop.Token);
+        Task serving = serve is null ? server.ServeAsync(stream, stop.Token) : serve(stream, stop.Token);
 
         string[] helperArgs =
         [
@@ -149,6 +157,7 @@ internal static class WasmHelper
         {
             try
             {
+                // Stryker disable once Boolean : the helper is a single dotnet process and starts no child; process and tree kill are the same
                 helper.Kill(entireProcessTree: true);
             }
             catch (InvalidOperationException)
@@ -177,8 +186,13 @@ internal static class WasmHelper
         RemoveRunning(owner, helper.Id);
         CloseNative(parentPipe[1]);
         stop.Cancel();
+
+        // Stryker disable once Statement : Dispose is idempotent; the end-of-scope using var parent performs the same close, so this is only a timing difference; the serving tests show RunAsync waits for the serving task
         parent.Dispose();
+
+        // Stryker disable once Statement : Dispose is idempotent; the end-of-scope await using var stream performs the same close, so this is only a timing difference; the serving tests show RunAsync waits for the serving task
         await stream.DisposeAsync();
+
         await serving.WaitAsync(TimeSpan.FromSeconds(5));
         return Status(process.IsReaped(), helper.ExitCode, error);
     }
@@ -205,7 +219,9 @@ internal static class WasmHelper
         return exitCode == 0 ? string.Empty : $"wasm-exit {exitCode}";
     }
 
-    private static async Task<IReadOnlyList<string>> EnvironmentAsync(KernelProcess process)
+    internal static void ClearCloseOnExec(int fd) => Fcntl(fd, 2, Fcntl(fd, 1, 0) & ~1);
+
+    internal static async Task<IReadOnlyList<string>> EnvironmentAsync(KernelProcess process)
     {
         int directory = await process.OpenAsync("/env", NinePConstants.OREAD);
         var environment = new List<string>();
@@ -269,8 +285,6 @@ internal static class WasmHelper
 
         return pair;
     }
-
-    private static void ClearCloseOnExec(int fd) => Fcntl(fd, 2, Fcntl(fd, 1, 0) & ~1);
 
     [DllImport("libc", EntryPoint = "pipe", SetLastError = true)]
     private static extern int PipeNative(int[] pair);

@@ -11,6 +11,10 @@ public sealed class WasmHelperStatusTests
     [InlineData(true, 3, "", "kill")]
     [InlineData(false, 134, "wasm-trap: unreachable", "wasm-trap: unreachable")]
     [InlineData(false, 125, "wasm-limit: io-limit", "io-limit")]
+    [InlineData(false, 125, "not-a-limit", "wasm-exit 125")]
+    [InlineData(false, 134, "not-a-trap", "wasm-exit 134")]
+    [InlineData(false, 125, "wasm-trap: unreachable", "wasm-exit 125")]
+    [InlineData(false, 134, "wasm-limit: io-limit", "wasm-exit 134")]
     [InlineData(false, 0, "", "")]
     [InlineData(false, 3, "", "wasm-exit 3")]
     public void AReapedStatusWinsOverTheHelperExit(bool reaped, int exitCode, string error, string expected)
