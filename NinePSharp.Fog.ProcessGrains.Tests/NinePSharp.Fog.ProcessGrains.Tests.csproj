@@ -36,6 +36,7 @@
     <None Include="..\NinePSharp.Fog.Dis.Tests\Fixtures\cat.dis" Link="Fixtures\cat.dis" CopyToOutputDirectory="PreserveNewest" />
     <None Include="..\NinePSharp.Fog.Dis.Tests\Fixtures\syspark.64.dis" Link="Fixtures\syspark.dis" CopyToOutputDirectory="PreserveNewest" />
     <None Include="Fixtures\spin.dis" CopyToOutputDirectory="PreserveNewest" />
+    <None Include="Fixtures\spinwrite.dis" CopyToOutputDirectory="PreserveNewest" />
     <None Include="Fixtures\readfd3.dis" CopyToOutputDirectory="PreserveNewest" />
     <None Include="Fixtures\orclose.dis" CopyToOutputDirectory="PreserveNewest" />
     <None Include="..\NinePSharp.Fog.Wasm.Tests\Fixtures\hello.wasm" Link="Fixtures\hello.wasm" CopyToOutputDirectory="PreserveNewest" />

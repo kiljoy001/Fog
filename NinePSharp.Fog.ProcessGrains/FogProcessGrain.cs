@@ -15,6 +15,9 @@ namespace NinePSharp.Fog.ProcessGrains;
 [FogProcessPlacement]
 public sealed class FogProcessGrain : Grain, IFogProcessGrain
 {
+    /// <summary>The terminal status a process gets when the silo hosting it dies.</summary>
+    public const string SiloLostStatus = "sys: silo lost";
+
     private readonly IPersistentState<FogProcessState> state;
     private readonly IGrainContext context;
     private readonly IReadOnlyList<ExecLoader> loaders;
@@ -84,6 +87,7 @@ public sealed class FogProcessGrain : Grain, IFogProcessGrain
         process = new FogProcess(state.State);
         await ActivateAsync();
         await state.WriteStateAsync();
+        await RegisterAsync();
         if (request.ParentPid > 0)
         {
             await Parent(request.ParentPid).AdoptAsync(pid);
@@ -101,6 +105,7 @@ public sealed class FogProcessGrain : Grain, IFogProcessGrain
         if (Process.CommitExec(path, argv))
         {
             await state.WriteStateAsync();
+            await RegisterAsync();
         }
 
         return state.State;
@@ -110,6 +115,11 @@ public sealed class FogProcessGrain : Grain, IFogProcessGrain
     public async Task<FogWaitmsgModel> WaitAsync(CancellationToken cancellationToken)
     {
         RequireSpawned();
+        if (state.State.TerminalStatus == SiloLostStatus)
+        {
+            return new FogWaitmsgModel { Pid = state.State.Pid, Message = Message() };
+        }
+
         Waitmsg message = await Process.WaitAsync(cancellationToken);
         await state.WriteStateAsync(cancellationToken);
         return new FogWaitmsgModel { Pid = message.Pid, Message = message.Message };
@@ -181,7 +191,42 @@ public sealed class FogProcessGrain : Grain, IFogProcessGrain
 
         Process.Exit(status);
         await state.WriteStateAsync();
+        await CompleteAsync();
         await NotifyParentAsync();
+    }
+
+    /// <inheritdoc/>
+    public async Task FailFromSiloAsync(long epoch, bool notifyParent)
+    {
+        RequireSpawned();
+        if (Terminal() || state.State.ExecEpoch != epoch)
+        {
+            return;
+        }
+
+        Process.Fail(SiloLostStatus);
+        await state.WriteStateAsync();
+        if (notifyParent)
+        {
+            await NotifyParentAsync();
+        }
+        else if (state.State.ParentPid == -1)
+        {
+            await NotifySupervisorAsync();
+        }
+    }
+
+    /// <inheritdoc/>
+    public async Task ReparentAsync(long parentPid)
+    {
+        RequireSpawned();
+        if (Terminal())
+        {
+            return;
+        }
+
+        state.State.ParentPid = parentPid;
+        await state.WriteStateAsync();
     }
 
     /// <inheritdoc/>
@@ -249,6 +294,7 @@ public sealed class FogProcessGrain : Grain, IFogProcessGrain
         // Stryker disable once Statement : a silo lost mid-exec must still find the committed exec;
         // the in-memory test cluster has no crash between this write and the run's own final write
         await state.WriteStateAsync();
+        await RegisterAsync();
 
         // fd 0 reads the console end of a pipe with no writer, so a program reading input parks.
         int stdinRead = await activation.InstallPipeReaderAsync();
@@ -447,6 +493,7 @@ public sealed class FogProcessGrain : Grain, IFogProcessGrain
         }
 
         await state.WriteStateAsync();
+        await CompleteAsync();
         await NotifyParentAsync();
     }
 
@@ -486,8 +533,38 @@ public sealed class FogProcessGrain : Grain, IFogProcessGrain
     private IFogProcessGrain Parent(long parentPid)
         => GrainFactory.GetGrain<IFogProcessGrain>(parentPid.ToString(CultureInfo.InvariantCulture));
 
+    private string Silo() => context.Address.SiloAddress?.ToString() ?? string.Empty;
+
+    private IProcessRegistryGrain Registry() => GrainFactory.GetGrain<IProcessRegistryGrain>("processes");
+
+    private ISupervisorGrain Supervisor() => GrainFactory.GetGrain<ISupervisorGrain>("init");
+
+    private Task RegisterAsync()
+        => Registry().RegisterAsync(new ProcessRecordModel
+        {
+            Pid = state.State.Pid,
+            ParentPid = state.State.ParentPid,
+            HostSilo = Silo(),
+            Epoch = state.State.ExecEpoch,
+            Phase = state.State.Phase,
+            TerminalStatus = state.State.TerminalStatus,
+            Text = state.State.Text,
+        });
+
+    private Task CompleteAsync()
+        => Registry().CompleteAsync(state.State.Pid, state.State.Phase, state.State.TerminalStatus);
+
+    private Task NotifySupervisorAsync()
+        => Supervisor().DeliverWaitAsync(new FogWaitmsgModel { Pid = state.State.Pid, Message = Message() });
+
     private async Task NotifyParentAsync()
     {
+        if (state.State.ParentPid == -1)
+        {
+            await NotifySupervisorAsync();
+            return;
+        }
+
         if (state.State.ParentPid <= 0)
         {
             return;

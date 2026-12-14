@@ -1,5 +1,6 @@
 using System.Globalization;
 using System.Text;
+using Microsoft.Extensions.Configuration;
 using Microsoft.Extensions.DependencyInjection;
 using NinePSharp.Constants;
 using NinePSharp.Fog.Dis;
@@ -12,6 +13,7 @@ using NinePSharp.Namespaces.Orleans;
 using Orleans;
 using Orleans.Hosting;
 using Orleans.Runtime;
+using Orleans.Runtime.Hosting;
 using Orleans.Runtime.Placement;
 using Orleans.TestingHost;
 
@@ -61,6 +63,9 @@ public sealed class FogProcessCluster
 
     /// <summary>Gets the cluster's grain factory, for the group-grain coverage tests.</summary>
     public IGrainFactory GrainFactory => grains;
+
+    /// <summary>Gets the cluster's supervisor that adopts orphans.</summary>
+    public ISupervisorGrain Supervisor => grains.GetGrain<ISupervisorGrain>("init");
 
     /// <summary>Starts the three in-process silos.</summary>
     public static Task<FogProcessCluster> StartAsync() => StartCoreAsync(WasmMode.None);
@@ -144,6 +149,28 @@ public sealed class FogProcessCluster
         await Group(state.NamespaceGroupId).MountAsync(applicationRoot, mountPoint, MountFlags.Replace, old);
     }
 
+    /// <summary>Reads one file from the workspace grain mounted at /tmp.</summary>
+    public async Task<string> ReadWorkspaceAsync(string name)
+    {
+        ITestWorkspaceGrain workspace = grains.GetGrain<ITestWorkspaceGrain>("#w1");
+        var root = new ResourceHandleModel(
+            new ResourceIdentityModel(TestWorkspaceGrain.Provider, "#w1", 1),
+            QidType.QTDIR,
+            0);
+        ResourceHandleModel? file = await workspace.WalkAsync(root, name)
+            ?? throw new FileNotFoundException(name);
+        var context = new ResourceOperationContextModel(new ResourceOperationIdModel("cluster", 1), 1, "glenda");
+        ResourceOpenHandleModel open = await workspace.OpenAsync(file, NinePConstants.OREAD, context);
+        try
+        {
+            return Encoding.UTF8.GetString(await workspace.ReadAsync(open, 0, 4096));
+        }
+        finally
+        {
+            await workspace.ClunkAsync(open, context);
+        }
+    }
+
     /// <summary>Reads a file through the process's namespace group.</summary>
     public async Task<string> ReadAsync(long pid, string path)
     {
@@ -196,6 +223,9 @@ public sealed class FogProcessCluster
         cluster.Dispose();
     }
 
+    /// <summary>Kills one silo, as a machine loss does.</summary>
+    public Task KillSiloAsync(TestSilo silo) => cluster.KillSiloAsync(cluster.Silos[(int)silo]);
+
     /// <summary>Deactivates one process grain and waits for the deactivation.</summary>
     public Task DeactivateAsync(long pid)
         => cluster.DeactivateAsync(Grain(pid));
@@ -212,6 +242,11 @@ public sealed class FogProcessCluster
     private static async Task<FogProcessCluster> StartCoreAsync(WasmMode mode)
     {
         var builder = new TestClusterBuilder(3);
+        builder.ConfigureHostConfiguration(config =>
+            config.AddInMemoryCollection(new Dictionary<string, string>
+            {
+                ["FogTestCluster"] = Guid.NewGuid().ToString("N"),
+            }));
         switch (mode)
         {
             case WasmMode.Admission:
@@ -235,13 +270,16 @@ public sealed class FogProcessCluster
         await result.application.SeedAsync("hello", "from-a");
         await result.root.InitializeAsync();
         await result.InitializeStandardAsync();
+        await result.PinWorkspaceAsync();
         return result;
     }
 
-    private static void ConfigureSilo(ISiloBuilder siloBuilder, WasmMode mode)
+    private static void ConfigureSilo(ISiloBuilder siloBuilder, WasmMode mode, string clusterId)
     {
-        siloBuilder.AddMemoryGrainStorageAsDefault();
+        siloBuilder.ConfigureServices(services =>
+            services.AddGrainStorage("Default", (_, _) => new SharedMemoryGrainStorage(clusterId)));
         siloBuilder.AddPlacementDirector<FogProcessPlacementStrategy, FogProcessPlacementDirector>();
+        siloBuilder.AddProcessGrainLifecycle();
         siloBuilder.ConfigureServices(services =>
         {
             services.AddSingleton<IResourceOperations>(provider => new OrleansResourceOperations(
@@ -267,6 +305,25 @@ public sealed class FogProcessCluster
 
     private IFogProcessGrain Grain(long pid)
         => grains.GetGrain<IFogProcessGrain>(pid.ToString(CultureInfo.InvariantCulture));
+
+    // The workspace grain holds the side-effect file in memory. Pin it to silo 1 so killing the
+    // process's silo does not erase the test's resource, as a production store would not.
+    private async Task PinWorkspaceAsync()
+    {
+        RequestContext.Set(IPlacementDirector.PlacementHintKey, Address(TestSilo.One));
+        try
+        {
+            ITestWorkspaceGrain workspace = grains.GetGrain<ITestWorkspaceGrain>("#w1");
+            await workspace.GetParentAsync(new ResourceHandleModel(
+                new ResourceIdentityModel(TestWorkspaceGrain.Provider, "#w1", 1),
+                QidType.QTDIR,
+                0));
+        }
+        finally
+        {
+            RequestContext.Clear();
+        }
+    }
 
     private IVProcessGroupGrain Group(string id) => grains.GetGrain<IVProcessGroupGrain>(id);
 
@@ -376,21 +433,21 @@ public sealed class FogProcessCluster
 
     private sealed class SiloConfigurator : ISiloConfigurator
     {
-        public void Configure(ISiloBuilder siloBuilder) => ConfigureSilo(siloBuilder, WasmMode.None);
+        public void Configure(ISiloBuilder siloBuilder) => ConfigureSilo(siloBuilder, WasmMode.None, siloBuilder.Configuration["FogTestCluster"] ?? "fog-tests");
     }
 
     private sealed class WasmHelperSiloConfigurator : ISiloConfigurator
     {
-        public void Configure(ISiloBuilder siloBuilder) => ConfigureSilo(siloBuilder, WasmMode.Helper);
+        public void Configure(ISiloBuilder siloBuilder) => ConfigureSilo(siloBuilder, WasmMode.Helper, siloBuilder.Configuration["FogTestCluster"] ?? "fog-tests");
     }
 
     private sealed class WasmAdmissionSiloConfigurator : ISiloConfigurator
     {
-        public void Configure(ISiloBuilder siloBuilder) => ConfigureSilo(siloBuilder, WasmMode.Admission);
+        public void Configure(ISiloBuilder siloBuilder) => ConfigureSilo(siloBuilder, WasmMode.Admission, siloBuilder.Configuration["FogTestCluster"] ?? "fog-tests");
     }
 
     private sealed class WasmWallLimitSiloConfigurator : ISiloConfigurator
     {
-        public void Configure(ISiloBuilder siloBuilder) => ConfigureSilo(siloBuilder, WasmMode.WallLimit);
+        public void Configure(ISiloBuilder siloBuilder) => ConfigureSilo(siloBuilder, WasmMode.WallLimit, siloBuilder.Configuration["FogTestCluster"] ?? "fog-tests");
     }
 }
