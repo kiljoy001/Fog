@@ -708,7 +708,6 @@ internal sealed class Preview1Host(Process process, TimeProvider clock, WasmLimi
         var data = new MemoryStream();
         foreach ((uint pointer, uint length) in Buffers(vector, count))
         {
-            memory.Check(pointer, length);
             data.Write(memory.Read(pointer, (uint)Math.Min(length, CopyLimit - data.Length)));
         }
 
