@@ -1,3 +1,4 @@
+using NinePSharp.Fog.Kernel.Tests.Support;
 using Xunit;
 
 namespace NinePSharp.Fog.Kernel.Tests;
@@ -64,7 +65,7 @@ public sealed class ConsDeviceTests
         Process other = await FogKernel.InMemory(new Dictionary<string, ProgramMain>(), "glenda").BootAsync();
         Assert.Equal(string.Empty, await ReadAsync(other, "/dev/sysname"));
         long child = init.Fork(RforkFlags.Proc, async c => Assert.Equal(new string('x', 255), await ReadAsync(c, "/dev/sysname")));
-        Assert.Equal(child, (await init.WaitAsync()).Pid);
+        Assert.Equal(child, (await init.WaitAsync().WaitAsync(KernelDriver.Bound)).Pid);
         int user = await init.OpenAsync("/dev/user", NinePSharp.Constants.NinePConstants.OWRITE);
         await init.WriteAsync(user, "none"u8.ToArray());
         Assert.Equal("permission denied: '/dev/sysname'", (await Assert.ThrowsAsync<SyscallException>(() => init.OpenAsync("/dev/sysname", NinePSharp.Constants.NinePConstants.OWRITE).AsTask())).Message);

@@ -1,5 +1,6 @@
 using NinePSharp.Constants;
 using NinePSharp.Fog.Kernel.Tests.Support;
+using NinePSharp.Namespaces;
 using Xunit;
 
 namespace NinePSharp.Fog.Kernel.Tests;
@@ -32,7 +33,7 @@ public sealed class ProcessTests
         Assert.Equal(0b110_110_110u, (await init.StatAsync("/srv/mntexport")).Mode & 0b111_111_111);
         Assert.Equal("glenda", (await init.StatAsync("/srv/slashn")).Uid);
         Assert.Equal(0, await init.OpenAsync("/dev/null", NinePSharp.Constants.NinePConstants.OREAD));
-        await Assert.ThrowsAsync<SyscallException>(() => init.WaitAsync());
+        await Assert.ThrowsAsync<SyscallException>(() => init.WaitAsync().WaitAsync(KernelDriver.Bound));
     }
 
     // init's cpenv: $timezone is /adm/timezone/local, which a first boot makes GMT.
@@ -277,6 +278,119 @@ public sealed class ProcessTests
         Assert.Equal("fd out of range or not open", (await Assert.ThrowsAsync<SyscallException>(async () => await init.PipeReadinessAsync(9))).Message);
     }
 
+    [Fact]
+    public async Task DescriptorSinkRecordsOpenCreateCloseDupRenumberSeekAndAdvancingIo()
+    {
+        var sink = new RecordingSink();
+        Process init = await FogKernel.InMemory(new Dictionary<string, ProgramMain>(), descriptorSink: sink).BootAsync();
+        sink.Clear();
+        int opened = await init.OpenAsync("/tmp", NinePConstants.OREAD);
+        Assert.Contains(sink.Installs, entry => entry.Fd == opened && entry.Path == "/tmp" && entry.Mode == NinePConstants.OREAD && entry.Offset == 0 && !entry.CloseOnExec);
+        sink.Clear();
+        int created = await init.CreateAsync("/tmp/sink", NinePConstants.ORDWR, 0b110_110_110);
+        Assert.Contains(sink.Installs, entry => entry.Fd == created && entry.Path == "/tmp/sink" && entry.Mode == NinePConstants.ORDWR && entry.Offset == 0 && !entry.CloseOnExec);
+        sink.Clear();
+        await init.CloseAsync(created);
+        Assert.Contains(created, sink.Closes);
+        int file = await init.OpenAsync("/tmp/sink", NinePConstants.ORDWR);
+        sink.Clear();
+        await init.PWriteAsync(file, "abc"u8.ToArray(), -1);
+        Assert.Contains((file, 3L), sink.Offsets);
+        sink.Clear();
+        await init.PWriteAsync(file, "d"u8.ToArray(), 0);
+        Assert.Empty(sink.Offsets);
+        sink.Clear();
+        await init.SeekAsync(file, 2, 0);
+        Assert.Contains((file, 2L), sink.Offsets);
+        sink.Clear();
+        int duplicate = await init.DupAsync(file, -1);
+        Assert.Contains((file, duplicate), sink.Duplicates);
+        sink.Clear();
+        await init.RenumberAsync(duplicate, 10);
+        Assert.Contains((duplicate, 10), sink.Renumbers);
+        sink.Clear();
+        await init.CloseAsync(10);
+        Assert.Contains(10, sink.Closes);
+        int reading = await init.OpenAsync("/tmp/sink", NinePConstants.OREAD);
+        sink.Clear();
+        await init.PReadAsync(reading, 1, -1);
+        Assert.Contains((reading, 1L), sink.Offsets);
+        sink.Clear();
+        await init.PReadAsync(reading, 1, 0);
+        Assert.Empty(sink.Offsets);
+    }
+
+    [Fact]
+    public async Task FauthAndMountNameTheirTraceStates()
+    {
+        FogKernel kernel = FogKernel.InMemory(new Dictionary<string, ProgramMain>());
+        Process init = await kernel.BootAsync();
+        var names = new List<string?>();
+        kernel.Traced = (process, state) =>
+        {
+            if (process == init)
+            {
+                names.Add(state);
+            }
+        };
+
+        await Assert.ThrowsAsync<SyscallException>(() => init.FauthAsync(99, "x").AsTask());
+        await Assert.ThrowsAsync<SyscallException>(() => init.MountAsync(99, -1, "/n", MountFlags.Replace, "x").AsTask());
+
+        Assert.Contains("Fauth", names);
+        Assert.Contains("Mount", names);
+    }
+
+    [Fact]
+    public async Task FailedMountsReleaseTheirDescriptorLeases()
+    {
+        var files = new OpenCounter();
+        var kernel = new FogKernel(new Dictionary<string, ProgramMain>(), files, files.Root, "none");
+        Process init = await kernel.BootAsync();
+        await init.CloseAsync(await init.CreateAsync("/tmp/m", NinePConstants.ORDWR, 0b110_110_110));
+        int before = files.Open;
+        int transport = await init.OpenAsync("/tmp/m", NinePConstants.ORDWR);
+        int badAuth = await init.OpenAsync("/tmp/m", NinePConstants.OREAD);
+
+        await Assert.ThrowsAsync<SyscallException>(() => init.MountAsync(transport, badAuth, "/n", MountFlags.Replace, "x").AsTask());
+        await init.CloseAsync(badAuth);
+        await init.CloseAsync(transport);
+        Assert.Equal(before, files.Open);
+
+        int readOnly = await init.OpenAsync("/tmp/m", NinePConstants.OREAD);
+        await Assert.ThrowsAsync<SyscallException>(() => init.MountAsync(readOnly, -1, "/n", MountFlags.Replace, "x").AsTask());
+        await init.CloseAsync(readOnly);
+        Assert.Equal(before, files.Open);
+    }
+
+    [Fact]
+    public async Task GroupPlaneStatsAreUsedForNonKernelProviders()
+    {
+        FogKernel kernel = FogKernel.InMemory(new Dictionary<string, ProgramMain>(), "eve");
+        await kernel.BootAsync();
+        typeof(FogKernel).GetField("<NamespaceDataPlane>k__BackingField", System.Reflection.BindingFlags.Instance | System.Reflection.BindingFlags.NonPublic)!.SetValue(kernel, new FakePlane());
+        var fake = new ResourceHandle(new ResourceIdentity("fake", "#f", 0), QidType.QTDIR);
+        VProcess vprocess = kernel.Table.CreateInitial(new NamespaceNavigator(new MountTable(), kernel.Files).Attach(fake));
+        Process probe = kernel.CreateProcess(vprocess, null, "probe", "eve", 0);
+
+        NinePSharp.Messages.Stat stat = await probe.StatAsync("/");
+
+        Assert.Equal(0b100_100_100u, stat.Mode);
+    }
+
+    [Fact]
+    public async Task EnvironmentProviderUsesTheProcessesEnvironment()
+    {
+        Process init = await FogKernel.InMemory(new Dictionary<string, ProgramMain>()).BootAsync();
+        int fd = await init.CreateAsync("/env/beside", NinePConstants.OWRITE, 0b110_110_110);
+        await init.WriteAsync(fd, "value"u8.ToArray());
+        await init.CloseAsync(fd);
+
+        int read = await init.OpenAsync("/env/beside", NinePConstants.OREAD);
+
+        Assert.Equal("value", System.Text.Encoding.UTF8.GetString((await init.ReadAsync(read, 16)).Span));
+    }
+
     private static async Task<string> TextAsync(Process p, string path)
     {
         int fd = await p.OpenAsync(path, NinePConstants.OREAD);
@@ -290,5 +404,96 @@ public sealed class ProcessTests
         int fd = await p.OpenAsync(path, NinePConstants.OWRITE | NinePConstants.OTRUNC);
         await p.WriteAsync(fd, System.Text.Encoding.UTF8.GetBytes(text));
         await p.CloseAsync(fd);
+    }
+
+    private sealed class FakePlane : INamespaceDataPlane
+    {
+        public ValueTask<NamespaceChannel> AttachAsync(ResourceHandle root, CancellationToken cancellationToken)
+            => ValueTask.FromResult(NamespaceChannel.Restore([new ChannelFrame("/", root)]));
+
+        public ValueTask<NamespaceWalkResult> WalkAsync(NamespaceChannel channel, IReadOnlyList<string> names, CancellationToken cancellationToken)
+            => ValueTask.FromResult(new NamespaceWalkResult(channel, []));
+
+        public ValueTask<ResourceOpenHandle> OpenAsync(NamespaceChannel channel, byte mode, ResourceOperationContext context, CancellationToken cancellationToken)
+            => throw new NotSupportedException();
+
+        public ValueTask<ReadOnlyMemory<byte>> ReadAsync(ResourceOpenHandle handle, ulong offset, uint count, CancellationToken cancellationToken)
+            => throw new NotSupportedException();
+
+        public ValueTask<IReadOnlyList<ResourceStat>> ReadDirectoryAsync(NamespaceChannel channel, CancellationToken cancellationToken)
+            => throw new NotSupportedException();
+
+        public ValueTask<uint> WriteAsync(ResourceOpenHandle handle, ulong offset, ReadOnlyMemory<byte> data, ResourceOperationContext context, CancellationToken cancellationToken)
+            => throw new NotSupportedException();
+
+        public ValueTask<ResourceStat> StatAsync(NamespaceChannel channel, CancellationToken cancellationToken)
+            => ValueTask.FromResult(new ResourceStat(channel.Current, "fake", 0b100_100_100, 0, 0, 0, "eve", "eve", "eve"));
+
+        public ValueTask<ResourceStat> StatAsync(ResourceOpenHandle handle, CancellationToken cancellationToken)
+            => throw new NotSupportedException();
+
+        public ValueTask<NamespaceCreateResult> CreateAndOpenAsync(NamespaceChannel channel, string name, uint permissions, byte mode, ResourceOperationContext context, CancellationToken cancellationToken)
+            => throw new NotSupportedException();
+
+        public ValueTask ClunkAsync(ResourceOpenHandle handle, ResourceOperationContext context, CancellationToken cancellationToken)
+            => throw new NotSupportedException();
+
+        public ValueTask RemoveAsync(NamespaceChannel channel, ResourceOpenHandle handle, ResourceOperationContext context, CancellationToken cancellationToken)
+            => throw new NotSupportedException();
+    }
+
+    private sealed class RecordingSink : IDescriptorGroupSink
+    {
+        public List<(int Fd, string? Path, int Mode, long Offset, bool CloseOnExec)> Installs { get; } = [];
+
+        public List<int> Closes { get; } = [];
+
+        public List<(int Source, int Destination)> Duplicates { get; } = [];
+
+        public List<(int Source, int Destination)> Renumbers { get; } = [];
+
+        public List<(int Fd, long Offset)> Offsets { get; } = [];
+
+        public ValueTask InstallAsync(int fd, string? path, int mode, long offset, bool closeOnExec)
+        {
+            Installs.Add((fd, path, mode, offset, closeOnExec));
+            return ValueTask.CompletedTask;
+        }
+
+        public ValueTask CloseAsync(int fd)
+        {
+            Closes.Add(fd);
+            return ValueTask.CompletedTask;
+        }
+
+        public ValueTask DuplicateAsync(int source, int destination)
+        {
+            Duplicates.Add((source, destination));
+            return ValueTask.CompletedTask;
+        }
+
+        public ValueTask RenumberAsync(int source, int destination)
+        {
+            Renumbers.Add((source, destination));
+            return ValueTask.CompletedTask;
+        }
+
+        public ValueTask OffsetAsync(int fd, long offset)
+        {
+            Offsets.Add((fd, offset));
+            return ValueTask.CompletedTask;
+        }
+
+        public ValueTask<IReadOnlyList<DescriptorSlotInfo>> SnapshotAsync()
+            => ValueTask.FromResult<IReadOnlyList<DescriptorSlotInfo>>([]);
+
+        public void Clear()
+        {
+            Installs.Clear();
+            Closes.Clear();
+            Duplicates.Clear();
+            Renumbers.Clear();
+            Offsets.Clear();
+        }
     }
 }

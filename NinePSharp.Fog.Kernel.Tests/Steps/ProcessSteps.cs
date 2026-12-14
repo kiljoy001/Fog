@@ -153,7 +153,7 @@ public sealed class ProcessSteps
 
     [Then(@"^waiting fails with ""(.*)""$")]
     public async Task ThenWaitFails(string message)
-        => Assert.Equal(message, (await Assert.ThrowsAsync<SyscallException>(() => init!.WaitAsync())).Message);
+        => Assert.Equal(message, (await Assert.ThrowsAsync<SyscallException>(() => init!.WaitAsync().WaitAsync(Bound))).Message);
 
     [When(@"^a process sleeps (-?\d+) milliseconds$")]
     public async Task WhenSleeps(int milliseconds)
