@@ -1,5 +1,6 @@
 using System.Buffers.Binary;
 using System.Text;
+using NinePSharp.Fog.Kernel;
 using NinePSharp.Fog.Wasm;
 using NinePSharp.Fog.Wasm.Tests.Support;
 using Xunit;
@@ -164,6 +165,32 @@ public sealed class ComponentBinaryTests
         Assert.Throws<ComponentException>(() => shortInstance.Instances.ToList());
         Assert.Equal([7u], fits.Instances);
     }
+
+    [Fact]
+    public void AComponentWithNoRunExportDoesNotLoad()
+    {
+        var error = Assert.Throws<SyscallException>(() => ComponentModule.Load(ComponentFixture.WithCore(Fixture("component-core"))));
+
+        Assert.Equal(ComponentBinary.Invalid, error.Message);
+    }
+
+    [Fact]
+    public void LoadRefusesAComponentWithAStartSection()
+    {
+        byte[] image =
+        [
+            0x00, 0x61, 0x73, 0x6d, 0x0d, 0x00, 0x01, 0x00,
+            .. Section(1, Fixture("component-core")),
+            .. Section(9, []),
+            .. Section(11, Strings("wasi:cli/run@0.2.12")),
+        ];
+
+        Assert.Throws<ComponentException>(() => ComponentModule.Load(image));
+    }
+
+    [Fact]
+    public void LoadRefusesAnImportFromAnotherModuleWithoutAnAlias()
+        => Assert.Throws<ComponentException>(() => ComponentModule.Load(ComponentFixture.WithCores([Fixture("component-core"), Fixture("other-module")])));
 
     private static byte[] Component(byte[] imports, byte[] exports)
         => [0x00, 0x61, 0x73, 0x6d, 0x0d, 0x00, 0x01, 0x00, .. Section(10, imports), .. Section(11, exports)];
