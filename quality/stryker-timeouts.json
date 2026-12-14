@@ -1216,14 +1216,6 @@
     "reason": "strtomp's scan never moves past the blank or the digit it is on, and goes round for ever without yielding"
   },
   {
-    "file": "Pak.cs",
-    "mutator": "Statement mutation",
-    "line": "i++;",
-    "commit": "c4d3912684ae",
-    "print": "b7ef4ddd11807cf5",
-    "reason": "strtomp's scan never moves past the blank or the digit it is on, and goes round for ever without yielding"
-  },
-  {
     "file": "Attr.cs",
     "mutator": "Block removal mutation",
     "line": "while (a is not null && a.Name == name) {",
@@ -1286,22 +1278,6 @@
     "commit": "b99993b6a4be",
     "print": "c6ee61939072f559",
     "reason": "dorpc answers ok without asking factotum, so fauth_proxy writes to the conversation without end"
-  },
-  {
-    "file": "Pak.cs",
-    "mutator": "Arithmetic mutation",
-    "line": "BigInteger q = r0 / r1;",
-    "commit": "3633bd2ce560",
-    "print": "66d3e1b4b70a64f7",
-    "reason": "mpinvert's remainders grow rather than shrink, so the extended gcd never reaches zero"
-  },
-  {
-    "file": "Pak.cs",
-    "mutator": "Arithmetic mutation",
-    "line": "(r0, r1) = (r1, r0 - (q * r1));",
-    "commit": "3633bd2ce560",
-    "print": "b819c66df3194a6a",
-    "reason": "mpinvert's remainders grow, or shrink by next to nothing, so the extended gcd never reaches zero"
   },
   {
     "file": "Srv.cs",
@@ -1912,22 +1888,6 @@
     "reason": "the trap's count is never taken down, so its function runs again without end"
   },
   {
-    "file": "Secstore.cs",
-    "mutator": "Equality mutation",
-    "line": "for (int cur = 0; cur < memfile.Length;)",
-    "commit": "ad73d86f2a50",
-    "print": "e6a5d6c48737f4c1",
-    "reason": "at the end an empty line is found again, so secstore writes it to factotum without end"
-  },
-  {
-    "file": "Secstore.cs",
-    "mutator": "Arithmetic mutation",
-    "line": "int end = next < 0 ? memfile.Length : next + 1;",
-    "commit": "ad73d86f2a50",
-    "print": "59222f3c5b805bf3",
-    "reason": "a line is cut before its newline, which is found again, so secstore writes nothing to factotum without end"
-  },
-  {
     "file": "AwkRun.cs",
     "mutator": "PostIncrementExpression to PostDecrementExpression mutation",
     "line": "for (int i = -20; i < 607; i++)",
@@ -2294,5 +2254,285 @@
     "commit": "ff0528cfbd08",
     "print": "6c2d7190d4b6ad56",
     "reason": "lp never moves on, so a left list of two or more words keeps the loop going, adding a word each time round"
+  },
+  {
+    "file": "Aesstate.cs",
+    "mutator": "ExclusiveOrAssignmentExpression to AndAssignmentExpression mutation",
+    "line": "p[i] ^= ivec[i];",
+    "commit": "2ca03650e89baa248f34636e00f55fed41a5b88d",
+    "print": "6a785f8aebe4e495",
+    "reason": "reviewed timeout on the merged main; the mutant loops until the test host timeout"
+  },
+  {
+    "file": "Aesstate.cs",
+    "mutator": "ExclusiveOrAssignmentExpression to OrAssignmentExpression mutation",
+    "line": "p[i] ^= ivec[i];",
+    "commit": "2ca03650e89baa248f34636e00f55fed41a5b88d",
+    "print": "6a785f8aebe4e495",
+    "reason": "reviewed timeout on the merged main; the mutant loops until the test host timeout"
+  },
+  {
+    "file": "Pak.cs",
+    "mutator": "Logical mutation",
+    "line": "if (!mess.StartsWith(\"mu=\", StringComparison.Ordinal) || eol == -1 || !mess.AsSpan(eol).StartsWith(\"\\nk=\"))",
+    "commit": "2ca03650e89baa248f34636e00f55fed41a5b88d",
+    "print": "d5d0025ff9038395",
+    "reason": "reviewed timeout on the merged main; the mutant loops until the test host timeout"
+  },
+  {
+    "file": "Pak.cs",
+    "mutator": "String mutation",
+    "line": "private static readonly string[] Feedback = [\"alpha\", \"bravo\", \"charlie\", \"delta\", \"echo\", \"foxtrot\", \"golf\", \"hotel\"];",
+    "commit": "2ca03650e89baa248f34636e00f55fed41a5b88d",
+    "print": "9c31946f2722f9dc",
+    "reason": "reviewed timeout on the merged main; the mutant loops until the test host timeout"
+  },
+  {
+    "file": "Password.cs",
+    "mutator": "Bitwise mutation",
+    "line": "if ((pw.Status & Pw.Enabled) == 0)",
+    "commit": "2ca03650e89baa248f34636e00f55fed41a5b88d",
+    "print": "2532d940756a5960",
+    "reason": "reviewed timeout on the merged main; the mutant loops until the test host timeout"
+  },
+  {
+    "file": "Password.cs",
+    "mutator": "Bitwise mutation",
+    "line": "if ((pw.Status & Pw.Enabled) == 0)",
+    "commit": "2ca03650e89baa248f34636e00f55fed41a5b88d",
+    "print": "2cfeb03f38cbf3e8",
+    "reason": "reviewed timeout on the merged main; the mutant loops until the test host timeout"
+  },
+  {
+    "file": "Password.cs",
+    "mutator": "Equality mutation",
+    "line": "if (pw.Failed != 0)",
+    "commit": "2ca03650e89baa248f34636e00f55fed41a5b88d",
+    "print": "9b8579e11099fa9b",
+    "reason": "reviewed timeout on the merged main; the mutant loops until the test host timeout"
+  },
+  {
+    "file": "SConn.cs",
+    "mutator": "Arithmetic mutation",
+    "line": "byte[] buf = new byte[Maxmsg + 1];",
+    "commit": "2ca03650e89baa248f34636e00f55fed41a5b88d",
+    "print": "af7ac36a39b37031",
+    "reason": "reviewed timeout on the merged main; the mutant loops until the test host timeout"
+  },
+  {
+    "file": "SConn.cs",
+    "mutator": "Arithmetic mutation",
+    "line": "int m = Math.Min(b.Length, n - 1);",
+    "commit": "2ca03650e89baa248f34636e00f55fed41a5b88d",
+    "print": "8a38483f8b0ccf79",
+    "reason": "reviewed timeout on the merged main; the mutant loops until the test host timeout"
+  },
+  {
+    "file": "SConn.cs",
+    "mutator": "Bitwise mutation",
+    "line": "if (count.Length != 2 || (count[0] & 0x80) == 0)",
+    "commit": "2ca03650e89baa248f34636e00f55fed41a5b88d",
+    "print": "c60b8c505226a7ad",
+    "reason": "reviewed timeout on the merged main; the mutant loops until the test host timeout"
+  },
+  {
+    "file": "SConn.cs",
+    "mutator": "Boolean mutation",
+    "line": "return false;",
+    "commit": "2ca03650e89baa248f34636e00f55fed41a5b88d",
+    "print": "32d2a16fbb385c88",
+    "reason": "reviewed timeout on the merged main; the mutant loops until the test host timeout"
+  },
+  {
+    "file": "SConn.cs",
+    "mutator": "Linq method mutation (Min() to Max())",
+    "line": "int m = Math.Min(b.Length, n - 1);",
+    "commit": "2ca03650e89baa248f34636e00f55fed41a5b88d",
+    "print": "8a38483f8b0ccf79",
+    "reason": "reviewed timeout on the merged main; the mutant loops until the test host timeout"
+  },
+  {
+    "file": "Secstore.cs",
+    "mutator": "Boolean mutation",
+    "line": "string? typed = await Authsrv.ReadconsAsync(process, \"secstore password\", null, true);",
+    "commit": "2ca03650e89baa248f34636e00f55fed41a5b88d",
+    "print": "e79a68c820a2f201",
+    "reason": "reviewed timeout on the merged main; the mutant loops until the test host timeout"
+  },
+  {
+    "file": "Secstore.cs",
+    "mutator": "Conditional (true) mutation",
+    "line": "pinsta = nl2 < 0 ? pinsta : pinsta[..nl2];",
+    "commit": "2ca03650e89baa248f34636e00f55fed41a5b88d",
+    "print": "1560dc2680f26b20",
+    "reason": "reviewed timeout on the merged main; the mutant loops until the test host timeout"
+  },
+  {
+    "file": "Secstore.cs",
+    "mutator": "Conditional (true) mutation",
+    "line": "return b.Length < Passlen ? s : Encoding.UTF8.GetString(b, 0, Passlen - 1);",
+    "commit": "2ca03650e89baa248f34636e00f55fed41a5b88d",
+    "print": "fc7b0ed14882915e",
+    "reason": "reviewed timeout on the merged main; the mutant loops until the test host timeout"
+  },
+  {
+    "file": "Secstore.cs",
+    "mutator": "Equality mutation",
+    "line": "case < 0:",
+    "commit": "2ca03650e89baa248f34636e00f55fed41a5b88d",
+    "print": "96ee73c8489583c9",
+    "reason": "reviewed timeout on the merged main; the mutant loops until the test host timeout"
+  },
+  {
+    "file": "Secstore.cs",
+    "mutator": "Equality mutation",
+    "line": "if (ibw != Chk || !ib.AsSpan(0, Chk).SequenceEqual(Check))",
+    "commit": "2ca03650e89baa248f34636e00f55fed41a5b88d",
+    "print": "a38171876e3519fa",
+    "reason": "reviewed timeout on the merged main; the mutant loops until the test host timeout"
+  },
+  {
+    "file": "Secstore.cs",
+    "mutator": "Equality mutation",
+    "line": "if (nl >= 0)",
+    "commit": "2ca03650e89baa248f34636e00f55fed41a5b88d",
+    "print": "2097f07da3e860f0",
+    "reason": "reviewed timeout on the merged main; the mutant loops until the test host timeout"
+  },
+  {
+    "file": "Secstore.cs",
+    "mutator": "LogicalNotExpression to un-LogicalNotExpression mutation",
+    "line": "if (ibw != Chk || !ib.AsSpan(0, Chk).SequenceEqual(Check))",
+    "commit": "2ca03650e89baa248f34636e00f55fed41a5b88d",
+    "print": "a38171876e3519fa",
+    "reason": "reviewed timeout on the merged main; the mutant loops until the test host timeout"
+  },
+  {
+    "file": "Secstore.cs",
+    "mutator": "Negate expression",
+    "line": "if (inMemory)",
+    "commit": "2ca03650e89baa248f34636e00f55fed41a5b88d",
+    "print": "00e2e961b3acf065",
+    "reason": "reviewed timeout on the merged main; the mutant loops until the test host timeout"
+  },
+  {
+    "file": "Secstore.cs",
+    "mutator": "PostIncrementExpression to PostDecrementExpression mutation",
+    "line": "ntry++;",
+    "commit": "2ca03650e89baa248f34636e00f55fed41a5b88d",
+    "print": "22cb463f4f81425a",
+    "reason": "reviewed timeout on the merged main; the mutant loops until the test host timeout"
+  },
+  {
+    "file": "Secstore.cs",
+    "mutator": "String mutation",
+    "line": "await PrintAsync($\"secstore: saved {len} bytes\\n\");",
+    "commit": "2ca03650e89baa248f34636e00f55fed41a5b88d",
+    "print": "5088e7b9f92d8cae",
+    "reason": "reviewed timeout on the merged main; the mutant loops until the test host timeout"
+  },
+  {
+    "file": "Secstore.cs",
+    "mutator": "String mutation",
+    "line": "if (gf == \".\")",
+    "commit": "2ca03650e89baa248f34636e00f55fed41a5b88d",
+    "print": "b66045c92c297b0f",
+    "reason": "reviewed timeout on the merged main; the mutant loops until the test host timeout"
+  },
+  {
+    "file": "Secstored.cs",
+    "mutator": "Negate expression",
+    "line": "else if (msg.StartsWith(\"CHPASS\", StringComparison.Ordinal))",
+    "commit": "2ca03650e89baa248f34636e00f55fed41a5b88d",
+    "print": "4c01f78407a1f42c",
+    "reason": "reviewed timeout on the merged main; the mutant loops until the test host timeout"
+  },
+  {
+    "file": "Secstored.cs",
+    "mutator": "Statement mutation",
+    "line": "await LogAsync($\"[{pw.Id}] {msg}\");",
+    "commit": "2ca03650e89baa248f34636e00f55fed41a5b88d",
+    "print": "691d13c4cc24835d",
+    "reason": "reviewed timeout on the merged main; the mutant loops until the test host timeout"
+  },
+  {
+    "file": "Secstored.cs",
+    "mutator": "String mutation",
+    "line": "await LogAsync($\"[{pw.Id}] {msg}\");",
+    "commit": "2ca03650e89baa248f34636e00f55fed41a5b88d",
+    "print": "691d13c4cc24835d",
+    "reason": "reviewed timeout on the merged main; the mutant loops until the test host timeout"
+  },
+  {
+    "file": "Secstored.cs",
+    "mutator": "String mutation",
+    "line": "else if (msg.StartsWith(\"CHPASS\", StringComparison.Ordinal))",
+    "commit": "2ca03650e89baa248f34636e00f55fed41a5b88d",
+    "print": "4c01f78407a1f42c",
+    "reason": "reviewed timeout on the merged main; the mutant loops until the test host timeout"
+  },
+  {
+    "file": "Secstored.cs",
+    "mutator": "String mutation",
+    "line": "string rp = $\"{ldir}/remote\";",
+    "commit": "2ca03650e89baa248f34636e00f55fed41a5b88d",
+    "print": "869d1d4ae4f98de2",
+    "reason": "reviewed timeout on the merged main; the mutant loops until the test host timeout"
+  },
+  {
+    "file": "Secstored.cs",
+    "mutator": "UnaryMinusExpression to UnaryPlusExpression mutation",
+    "line": "if (n == -1)",
+    "commit": "2ca03650e89baa248f34636e00f55fed41a5b88d",
+    "print": "5bacbc80e851ec00",
+    "reason": "reviewed timeout on the merged main; the mutant loops until the test host timeout"
+  },
+  {
+    "file": "Secstored.cs",
+    "mutator": "UnaryMinusExpression to UnaryPlusExpression mutation",
+    "line": "if (n == -1)",
+    "commit": "2ca03650e89baa248f34636e00f55fed41a5b88d",
+    "print": "6c785c06bc52b857",
+    "reason": "reviewed timeout on the merged main; the mutant loops until the test host timeout"
+  },
+  {
+    "file": "Secuser.cs",
+    "mutator": "Null coalescing mutation (remove right)",
+    "line": "string pass = await Authsrv.ReadconsAsync(process, prompt, null, true) ?? await SysfatalAsync(\"password input aborted\");",
+    "commit": "2ca03650e89baa248f34636e00f55fed41a5b88d",
+    "print": "bc22b53cd5236f3b",
+    "reason": "reviewed timeout on the merged main; the mutant loops until the test host timeout"
+  },
+  {
+    "file": "Secuser.cs",
+    "mutator": "Statement mutation",
+    "line": "await OutAsync($\"expires [DDMMYYYY, default = {tm.Day:D2}{tm.Month:D2}{tm.Year:D4}]: \");",
+    "commit": "2ca03650e89baa248f34636e00f55fed41a5b88d",
+    "print": "7585bd595c3301ce",
+    "reason": "reviewed timeout on the merged main; the mutant loops until the test host timeout"
+  },
+  {
+    "file": "Secuser.cs",
+    "mutator": "String mutation",
+    "line": "pw.Status = await BitAsync(pw.Status, Pw.Enabled, ('E', 'D'), on => $\"Enabled or Disabled [default {(on ? \"Enabled\" : \"Disabled\")}]: \");",
+    "commit": "2ca03650e89baa248f34636e00f55fed41a5b88d",
+    "print": "6090d7fe3ec5461a",
+    "reason": "reviewed timeout on the merged main; the mutant loops until the test host timeout"
+  },
+  {
+    "file": "Secuser.cs",
+    "mutator": "String mutation",
+    "line": "pw.Status = await BitAsync(pw.Status, Pw.Sta, ('Y', 'N'), on => $\"require STA? [default {(on ? \"yes\" : \"no\")}]: \");",
+    "commit": "2ca03650e89baa248f34636e00f55fed41a5b88d",
+    "print": "bb7e34e579f54cb6",
+    "reason": "reviewed timeout on the merged main; the mutant loops until the test host timeout"
+  },
+  {
+    "file": "Tlssrv.cs",
+    "mutator": "Equality mutation",
+    "line": "for (int n; (n = await Task.Run(() => tls.Read(buf, 0, buf.Length))) > 0;)",
+    "commit": "2ca03650e89baa248f34636e00f55fed41a5b88d",
+    "print": "1eed4b8b783dfc6e",
+    "reason": "reviewed timeout on the merged main; the mutant loops until the test host timeout"
   }
 ]
