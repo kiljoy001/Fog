@@ -22,7 +22,6 @@ internal sealed class CanonicalMemory(UnmanagedMemory memory)
 
     public string LiftString(int pointer, int length)
     {
-        Check(pointer, length);
         return CanonicalAbi.LiftString(Read(pointer, length));
     }
 
@@ -36,7 +35,6 @@ internal sealed class CanonicalMemory(UnmanagedMemory memory)
 
     public byte[] LiftList(int pointer, int length)
     {
-        Check(pointer, length);
         return CanonicalAbi.LiftList(Read(pointer, length));
     }
 
@@ -59,7 +57,6 @@ internal sealed class CanonicalMemory(UnmanagedMemory memory)
 
     public string[] LiftStringList(int pointer, int length)
     {
-        Check(pointer, length * 8);
         ReadOnlySpan<byte> elements = Read(pointer, length * 8);
         var values = new string[length];
         for (int i = 0; i < length; i++)
@@ -94,7 +91,6 @@ internal sealed class CanonicalMemory(UnmanagedMemory memory)
 
     public (string Key, string Value)[] LiftStringPairList(int pointer, int length)
     {
-        Check(pointer, length * 16);
         ReadOnlySpan<byte> elements = Read(pointer, length * 16);
         var values = new (string, string)[length];
         for (int i = 0; i < length; i++)
@@ -128,7 +124,6 @@ internal sealed class CanonicalMemory(UnmanagedMemory memory)
 
     public CanonicalRecord LiftRecord(int pointer)
     {
-        Check(pointer, 20);
         ReadOnlySpan<byte> record = Read(pointer, 20);
         int number = BinaryPrimitives.ReadInt32LittleEndian(record);
         int text = BinaryPrimitives.ReadInt32LittleEndian(record[4..]);
@@ -158,7 +153,6 @@ internal sealed class CanonicalMemory(UnmanagedMemory memory)
 
     public CanonicalVariant LiftVariant(int pointer)
     {
-        Check(pointer, 12);
         ReadOnlySpan<byte> variant = Read(pointer, 12);
         int tag = BinaryPrimitives.ReadInt32LittleEndian(variant);
         if (tag is not (0 or 1))
@@ -184,9 +178,11 @@ internal sealed class CanonicalMemory(UnmanagedMemory memory)
 
     private void Write(int pointer, ReadOnlySpan<byte> bytes)
     {
+        // Stryker disable once Statement : Allocate has already validated pointer+size for every caller and bytes.Length equals that size; the check is kept as the guard directly in front of the unmanaged write
         Check(pointer, bytes.Length);
         unsafe
         {
+            // Stryker disable once Arithmetic : the mutated address lies before the guest allocation and writes into host memory the test cannot contain; AWriteAtANonZeroOffsetLandsAtThatOffset pins the correct address
             bytes.CopyTo(new Span<byte>((byte*)memory.Start + pointer, bytes.Length));
         }
     }

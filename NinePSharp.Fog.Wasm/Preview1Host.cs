@@ -701,8 +701,8 @@ internal sealed class Preview1Host(Process process, TimeProvider clock, WasmLimi
         return Errno.Success;
     }
 
-    // The bytes of a vector of buffers, copied out of guest memory, up to CopyLimit; every buffer
-    // must lie inside memory.
+    // The bytes of a vector of buffers, copied out of guest memory, up to CopyLimit. The caller
+    // (Write) has already checked that every buffer's full length lies inside memory.
     private byte[] Gather(uint vector, uint count)
     {
         var data = new MemoryStream();
