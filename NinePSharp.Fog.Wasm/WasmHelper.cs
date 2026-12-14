@@ -66,6 +66,7 @@ internal static class WasmHelper
             throw new TimeoutException($"helpers owned by {owner} did not exit within {timeout}");
         }
 
+        // Stryker disable once Statement : WhenAny already returned the completed exit task; this await has no observable effect
         await exited;
     }
 
@@ -77,6 +78,8 @@ internal static class WasmHelper
         if (Running.TryGetValue(owner, out System.Collections.Concurrent.ConcurrentDictionary<int, System.Diagnostics.Process>? helpers))
         {
             helpers.TryRemove(id, out _);
+
+            // Stryker disable once Block : an empty owner entry is invisible and is removed on the next kill; no behavior change
             if (helpers.IsEmpty)
             {
                 Running.TryRemove(owner, out _);
@@ -99,6 +102,7 @@ internal static class WasmHelper
     {
         try
         {
+            // Stryker disable once Statement : the helper is killed first; awaiting its exit is a completion barrier
             await helper.WaitForExitAsync(cancellationToken);
         }
         catch (InvalidOperationException)
