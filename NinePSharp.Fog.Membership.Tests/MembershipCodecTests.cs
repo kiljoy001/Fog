@@ -11,10 +11,18 @@ public sealed class MembershipCodecTests
     [Fact]
     public void TheClosedSchemasCarryTheExactNamesAndColumnOrder()
     {
-        Assert.StartsWith("schema=fogmemberop-v1\n\tcol=op\n\tcol=service_id\n\tcol=cluster_id\n", Header(FogMembershipCodec.RequestSchema));
-        Assert.StartsWith("schema=fogmember-v1\n\tcol=node\n\tcol=node_boot\n\tcol=ip\n\tcol=port\n\tcol=generation\n\tcol=status\n", Header(FogMembershipCodec.RowSchema));
-        Assert.StartsWith("schema=fogmembervotes-v1\n\tcol=target_ip\n\tcol=target_port\n\tcol=target_generation\n\tcol=ordinal\n", Header(FogMembershipCodec.VoteSchema));
-        Assert.StartsWith("schema=fogmemberreply-v1\n\tcol=op\n\tcol=control_boot\n\tcol=ok\n", Header(FogMembershipCodec.ReplySchema));
+        Assert.Equal(
+            Schema("fogmemberop-v1", "op", "service_id", "cluster_id", "control_boot", "try_init", "ip", "port", "generation", "table_version", "table_etag", "row_etag", "before_ticks"),
+            Header(FogMembershipCodec.RequestSchema));
+        Assert.Equal(
+            Schema("fogmember-v1", "node", "node_boot", "ip", "port", "generation", "status", "proxy_port", "host_name", "silo_name", "role_name", "update_zone", "fault_zone", "start_ticks", "alive_ticks", "row_etag"),
+            Header(FogMembershipCodec.RowSchema));
+        Assert.Equal(
+            Schema("fogmembervotes-v1", "target_ip", "target_port", "target_generation", "ordinal", "suspector_ip", "suspector_port", "suspector_generation", "vote_ticks"),
+            Header(FogMembershipCodec.VoteSchema));
+        Assert.Equal(
+            Schema("fogmemberreply-v1", "op", "control_boot", "ok", "error", "table_version", "table_etag", "row_count"),
+            Header(FogMembershipCodec.ReplySchema));
     }
 
     [Fact]
@@ -219,6 +227,9 @@ public sealed class MembershipCodecTests
 
     [Property(MaxTest = 500)]
     public void ArbitraryBytesAreRejectedOrRoundTrip(byte[] bytes) => FogMembershipFuzz.Run(bytes);
+
+    private static string Schema(string name, params string[] columns)
+        => $"schema={name}\n" + string.Concat(columns.Select(column => $"\tcol={column}\n")) + "\n";
 
     private static string Header(FogRecordSchema schema) => Encoding.UTF8.GetString(schema.Serialize([], FogMembershipCodec.DefaultMaximumBytes, 1));
 
