@@ -33,7 +33,7 @@ public interface IFogProcessGrain : IGrainWithStringKey
     Task ExitAsync(string status);
 
     /// <summary>Records a membership-driven silo failure for this activation epoch.</summary>
-    Task FailFromSiloAsync(long epoch, bool notifyParent);
+    Task FailFromSiloAsync(long epoch);
 
     /// <summary>Moves this process under a new parent, or <c>-1</c> for the supervisor.</summary>
     Task ReparentAsync(long parentPid);

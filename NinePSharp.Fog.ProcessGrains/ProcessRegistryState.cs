@@ -37,6 +37,28 @@ public sealed class ProcessRecordModel
     public string Text { get; set; } = string.Empty;
 }
 
+/// <summary>One failed delivery that must be retried. The target is a parent PID or -1 for the supervisor.</summary>
+[GenerateSerializer]
+public sealed class PendingDeliveryModel
+{
+    /// <summary>Gets or sets the parent PID or -1 for the supervisor.</summary>
+    [Id(0)]
+    public long TargetPid { get; set; }
+
+    /// <summary>Gets or sets the message to deliver.</summary>
+    [Id(1)]
+    public FogWaitmsgModel Message { get; set; } = new();
+}
+
+/// <summary>One orphan reparent that must be retried.</summary>
+[GenerateSerializer]
+public sealed class PendingReparentModel
+{
+    /// <summary>Gets or sets the child PID.</summary>
+    [Id(0)]
+    public long ChildPid { get; set; }
+}
+
 /// <summary>The durable process registry of one cluster.</summary>
 [GenerateSerializer]
 public sealed class ProcessRegistryState
@@ -44,4 +66,12 @@ public sealed class ProcessRegistryState
     /// <summary>Gets or sets the processes by PID.</summary>
     [Id(0)]
     public Dictionary<long, ProcessRecordModel> Processes { get; set; } = new();
+
+    /// <summary>Gets or sets the deliveries waiting for a retry.</summary>
+    [Id(1)]
+    public List<PendingDeliveryModel> Pending { get; set; } = [];
+
+    /// <summary>Gets or sets the reparents waiting for a retry.</summary>
+    [Id(2)]
+    public List<PendingReparentModel> PendingReparents { get; set; } = [];
 }

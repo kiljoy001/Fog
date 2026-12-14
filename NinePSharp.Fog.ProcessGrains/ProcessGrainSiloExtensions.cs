@@ -12,6 +12,7 @@ public static class ProcessGrainSiloExtensions
         builder.ConfigureServices(services =>
         {
             services.AddSingleton<ISiloHealth, MembershipSiloHealth>();
+            services.AddSingleton<IProcessFailureNotifier, ParentFailureNotifier>();
             services.AddHostedService<SiloFailureWatcher>();
         });
         return builder;

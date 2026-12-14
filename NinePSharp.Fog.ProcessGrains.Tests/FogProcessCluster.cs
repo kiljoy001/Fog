@@ -59,6 +59,7 @@ public sealed class FogProcessCluster
         Helper,
         Admission,
         WallLimit,
+        FailureFault,
     }
 
     /// <summary>Gets the cluster's grain factory, for the group-grain coverage tests.</summary>
@@ -78,6 +79,13 @@ public sealed class FogProcessCluster
 
     /// <summary>Starts the silos with a one-second WASM helper wall limit.</summary>
     public static Task<FogProcessCluster> StartWithWasmWallLimitAsync() => StartCoreAsync(WasmMode.WallLimit);
+
+    /// <summary>Starts the silos with a failure notifier that throws once.</summary>
+    public static Task<FogProcessCluster> StartWithFailureFaultAsync()
+    {
+        FaultOnceNotifier.Reset();
+        return StartCoreAsync(WasmMode.FailureFault);
+    }
 
     /// <summary>Spawns a child and forces its grain onto the named silo.</summary>
     public Task<long> SpawnAsync(long parentPid, RforkFlags flags, TestSilo silo)
@@ -255,6 +263,9 @@ public sealed class FogProcessCluster
             case WasmMode.WallLimit:
                 builder.AddSiloBuilderConfigurator<WasmWallLimitSiloConfigurator>();
                 break;
+            case WasmMode.FailureFault:
+                builder.AddSiloBuilderConfigurator<FailureFaultSiloConfigurator>();
+                break;
             case WasmMode.Helper:
                 builder.AddSiloBuilderConfigurator<WasmHelperSiloConfigurator>();
                 break;
@@ -300,6 +311,10 @@ public sealed class FogProcessCluster
                 _ => null,
             };
             services.AddSingleton<ExecLoader>(new WasmLoader(TimeProvider.System, limits, helper).LoadAsync);
+            if (mode == WasmMode.FailureFault)
+            {
+                services.AddSingleton<IProcessFailureNotifier, FaultOnceNotifier>();
+            }
         });
     }
 
@@ -449,5 +464,10 @@ public sealed class FogProcessCluster
     private sealed class WasmWallLimitSiloConfigurator : ISiloConfigurator
     {
         public void Configure(ISiloBuilder siloBuilder) => ConfigureSilo(siloBuilder, WasmMode.WallLimit, siloBuilder.Configuration["FogTestCluster"] ?? "fog-tests");
+    }
+
+    private sealed class FailureFaultSiloConfigurator : ISiloConfigurator
+    {
+        public void Configure(ISiloBuilder siloBuilder) => ConfigureSilo(siloBuilder, WasmMode.FailureFault, siloBuilder.Configuration["FogTestCluster"] ?? "fog-tests");
     }
 }

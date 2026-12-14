@@ -1,4 +1,5 @@
 using Orleans;
+using Orleans.Runtime;
 
 namespace NinePSharp.Fog.ProcessGrains;
 
@@ -6,10 +7,16 @@ namespace NinePSharp.Fog.ProcessGrains;
 public sealed class ProcessRegistryGrain : Grain, IProcessRegistryGrain
 {
     private readonly IPersistentState<ProcessRegistryState> state;
+    private readonly IProcessFailureNotifier notifier;
 
     /// <summary>Creates the registry over its durable state.</summary>
-    public ProcessRegistryGrain([PersistentState("process-registry")] IPersistentState<ProcessRegistryState> state)
-        => this.state = state;
+    public ProcessRegistryGrain(
+        [PersistentState("process-registry")] IPersistentState<ProcessRegistryState> state,
+        IProcessFailureNotifier notifier)
+    {
+        this.state = state;
+        this.notifier = notifier;
+    }
 
     /// <inheritdoc/>
     public async Task RegisterAsync(ProcessRecordModel record)
@@ -40,6 +47,7 @@ public sealed class ProcessRegistryGrain : Grain, IProcessRegistryGrain
             .ToArray();
         if (dead.Length == 0)
         {
+            await DrainAsync(CancellationToken.None);
             return;
         }
 
@@ -50,16 +58,14 @@ public sealed class ProcessRegistryGrain : Grain, IProcessRegistryGrain
                 && !deadIds.Contains(record.ParentPid)
                 && state.State.Processes.TryGetValue(record.ParentPid, out ProcessRecordModel? parent)
                 && !Terminal(parent.Phase);
-            try
-            {
-                await Grain(record.Pid).FailFromSiloAsync(record.Epoch, parentAlive);
-            }
-            catch (Exception)
-            {
-            }
-
+            await Grain(record.Pid).FailFromSiloAsync(record.Epoch);
             record.Phase = ProcessPhase.Failed;
             record.TerminalStatus = FogProcessGrain.SiloLostStatus;
+            long target = parentAlive ? record.ParentPid : record.ParentPid > 0 ? -1 : 0;
+            if (target != 0)
+            {
+                state.State.Pending.Add(new PendingDeliveryModel { TargetPid = target, Message = Message(record) });
+            }
         }
 
         // A child on a surviving silo whose parent died is an orphan: it is adopted by the
@@ -68,22 +74,70 @@ public sealed class ProcessRegistryGrain : Grain, IProcessRegistryGrain
             .Where(record => !deadIds.Contains(record.Pid) && !Terminal(record.Phase) && deadIds.Contains(record.ParentPid))
             .ToArray())
         {
-            try
-            {
-                await Grain(child.Pid).ReparentAsync(-1);
-                await Supervisor().AdoptAsync(child.Pid);
-                child.ParentPid = -1;
-            }
-            catch (Exception)
-            {
-            }
+            state.State.PendingReparents.Add(new PendingReparentModel { ChildPid = child.Pid });
+            child.ParentPid = -1;
         }
 
         await state.WriteStateAsync();
+        await DrainAsync(CancellationToken.None);
+    }
+
+    /// <summary>Retries recorded deliveries and reparents; a failure stays pending.</summary>
+    public override Task OnActivateAsync(CancellationToken cancellationToken)
+    {
+        RegisterTimer(_ => DrainAsync(CancellationToken.None), null, TimeSpan.FromSeconds(1), TimeSpan.FromSeconds(1));
+        return Task.CompletedTask;
     }
 
     private static bool Terminal(ProcessPhase phase)
         => phase is ProcessPhase.Exited or ProcessPhase.Killed or ProcessPhase.Failed;
+
+    private static FogWaitmsgModel Message(ProcessRecordModel record)
+        => new()
+        {
+            Pid = record.Pid,
+            Message = record.Text.Length == 0
+                ? $"{record.Pid}: {FogProcessGrain.SiloLostStatus}"
+                : $"{record.Text} {record.Pid}: {FogProcessGrain.SiloLostStatus}",
+        };
+
+    private async Task DrainAsync(CancellationToken cancellationToken)
+    {
+        bool changed = false;
+        foreach (PendingDeliveryModel pending in state.State.Pending.ToArray())
+        {
+            try
+            {
+                await notifier.NotifyAsync(pending.TargetPid, pending.Message, cancellationToken);
+                state.State.Pending.Remove(pending);
+                changed = true;
+            }
+            catch (Exception)
+            {
+                // The delivery stays durable; the timer retries it.
+            }
+        }
+
+        foreach (PendingReparentModel pending in state.State.PendingReparents.ToArray())
+        {
+            try
+            {
+                await Grain(pending.ChildPid).ReparentAsync(-1);
+                await Supervisor().AdoptAsync(pending.ChildPid);
+                state.State.PendingReparents.Remove(pending);
+                changed = true;
+            }
+            catch (Exception)
+            {
+                // The reparent stays durable; the timer retries it.
+            }
+        }
+
+        if (changed)
+        {
+            await state.WriteStateAsync(cancellationToken);
+        }
+    }
 
     private IFogProcessGrain Grain(long pid)
         => GrainFactory.GetGrain<IFogProcessGrain>(pid.ToString(System.Globalization.CultureInfo.InvariantCulture));

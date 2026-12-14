@@ -204,6 +204,29 @@ public sealed class SiloDeathTests
         }
     }
 
+    [Fact]
+    public async Task AFailedNotificationIsRetriedUntilTheParentSeesTheError()
+    {
+        FogProcessCluster cluster = await FogProcessCluster.StartWithFailureFaultAsync();
+        try
+        {
+            long parent = await cluster.SpawnAsync(0, RforkFlags.Proc, TestSilo.One);
+            long child = await cluster.SpawnAsync(parent, RforkFlags.Fdg, TestSilo.Two);
+            await cluster.InstallAsync(child, "/bin/spin", Fixture("spin.dis"));
+            await cluster.ExecAsync(child, "/bin/spin", ["spin"]);
+            await Task.Delay(200);
+
+            await cluster.KillSiloAsync(TestSilo.Two);
+            Waitmsg message = await cluster.WaitAsync(parent).WaitAsync(TimeSpan.FromSeconds(30));
+
+            Assert.False(string.IsNullOrEmpty(message.Message), "the parent did not get the error after the retried notification");
+        }
+        finally
+        {
+            await cluster.StopAsync();
+        }
+    }
+
     private static IFogProcessGrain Grain(FogProcessCluster cluster, long pid)
         => cluster.GrainFactory.GetGrain<IFogProcessGrain>(pid.ToString(System.Globalization.CultureInfo.InvariantCulture));
 

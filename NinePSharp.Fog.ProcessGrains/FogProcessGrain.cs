@@ -196,7 +196,7 @@ public sealed class FogProcessGrain : Grain, IFogProcessGrain
     }
 
     /// <inheritdoc/>
-    public async Task FailFromSiloAsync(long epoch, bool notifyParent)
+    public async Task FailFromSiloAsync(long epoch)
     {
         RequireSpawned();
         if (Terminal() || state.State.ExecEpoch != epoch)
@@ -206,14 +206,6 @@ public sealed class FogProcessGrain : Grain, IFogProcessGrain
 
         Process.Fail(SiloLostStatus);
         await state.WriteStateAsync();
-        if (notifyParent)
-        {
-            await NotifyParentAsync();
-        }
-        else if (state.State.ParentPid == -1)
-        {
-            await NotifySupervisorAsync();
-        }
     }
 
     /// <inheritdoc/>
