@@ -1,5 +1,8 @@
 using System.Text;
+using Microsoft.Extensions.Time.Testing;
 using NinePSharp.Constants;
+using NinePSharp.Fog.Gefs.Tests.Support;
+using NinePSharp.Interfaces;
 using NinePSharp.Namespaces;
 using Xunit;
 
@@ -38,6 +41,173 @@ public sealed class SyncTests
             File.Delete(path);
         }
     }
+
+    [Fact]
+    public async Task CreatingAnExclusiveFileClaimsItUntilClunked()
+    {
+        (GefsServer server, Store _, MemoryDevice _) = NewServer();
+        using (server)
+        {
+            GefsFs files = server.Attach("main", "adm");
+            ResourceOperationContext context = Context();
+            ResourceOpenHandle created = await files.CreateAndOpenAsync(files.Root, "lock", 0x20000000u | 0b110_110_110, NinePConstants.ORDWR, context, CancellationToken.None);
+            ResourceHandle lockHandle = (await files.WalkAsync(files.Root, "lock", CancellationToken.None))!;
+
+            IOException error = await Assert.ThrowsAsync<IOException>(() => files.OpenAsync(lockHandle, NinePConstants.OREAD, context, CancellationToken.None).AsTask());
+            Assert.Equal("open/create -- file is locked", error.Message);
+
+            await files.ClunkAsync(created, context, CancellationToken.None);
+            ResourceOpenHandle second = await files.OpenAsync(lockHandle, NinePConstants.OREAD, context, CancellationToken.None);
+            await files.ClunkAsync(second, context, CancellationToken.None);
+        }
+    }
+
+    [Fact]
+    public async Task SyncCommitsAndWrapsACommitFailure()
+    {
+        (GefsServer server, Store store, MemoryDevice device) = NewServer();
+        using (server)
+        {
+            GefsFs files = server.Attach("main", "adm");
+            ResourceOperationContext context = Context();
+            ResourceOpenHandle open = await files.CreateAndOpenAsync(files.Root, "out", 0b110_110_110, NinePConstants.OWRITE, context, CancellationToken.None);
+            long before = store.Generation;
+
+            await files.SyncAsync(open, context, CancellationToken.None);
+            Assert.Equal(before + 1, store.Generation);
+
+            await files.ClunkAsync(open, context, CancellationToken.None);
+            ResourceOpenHandle changed = await files.CreateAndOpenAsync(files.Root, "again", 0b110_110_110, NinePConstants.OWRITE, context, CancellationToken.None);
+            await files.WriteAsync(changed, 0, "x"u8.ToArray(), context, CancellationToken.None);
+            device.FailWrites();
+            Assert.ThrowsAny<Exception>(() => store.Commit());
+
+            IOException error = await Assert.ThrowsAsync<IOException>(() => files.SyncAsync(changed, context, CancellationToken.None).AsTask());
+            Assert.Equal("file system read only", error.Message);
+        }
+    }
+
+    [Fact]
+    public void SnapshottingACleanMutableTreeLeavesItsGeneration()
+    {
+        (GefsServer server, Store store, MemoryDevice _) = NewServer();
+        using (server)
+        {
+            store.Mount("main");
+            long before = store.FindLabel("main")!.Value.Gen;
+
+            store.Tag("main", "copy", false);
+
+            Assert.Equal(before, store.FindLabel("copy")!.Value.Gen);
+        }
+    }
+
+    [Fact]
+    public void ADeadlistOfExactlyOneBlockDoesNotStartASecond()
+    {
+        (GefsServer server, Store store, MemoryDevice _) = NewServer();
+        using (server)
+        {
+            Tree tree = store.Mount("main");
+            long gen = tree.Gen;
+            int entries = (Format.BlockSize - Blk.LogHeaderSize) / 8;
+            for (int i = 1; i <= entries; i++)
+            {
+                store.Kill(tree, new Bptr(i * Format.BlockSize, default, 1));
+            }
+
+            store.Commit();
+
+            Assert.Equal(1, store.DeadlistBlocks(gen, 1));
+        }
+    }
+
+    [Fact]
+    public async Task RemovingAFailedOpenFidReleasesItsExclusiveClaim()
+    {
+        (GefsServer server, Store _, MemoryDevice _) = NewServer();
+        using (server)
+        {
+            GefsFs adm = server.Attach("main", "adm");
+            ResourceOpenHandle created = await adm.CreateAndOpenAsync(adm.Root, "lock", 0x20000000u | 0b110_110_110, NinePConstants.ORDWR, Context(), CancellationToken.None);
+            await adm.ClunkAsync(created, Context(), CancellationToken.None);
+            var client = new NinePClient(server, () => Task.FromResult<IGefsAuth>(new ScriptedAuth()));
+            Assert.Equal("Rversion 8216 9P2000", await RpcAsync(client, "Tversion 8216 9P2000"));
+            Assert.Equal("Rauth auth", await RpcAsync(client, "Tauth 100 glenda main"));
+            Assert.Equal("Rwrite 6", await RpcAsync(client, "Twrite 100 0 glenda"));
+            Assert.Equal("Rattach dir", await RpcAsync(client, "Tattach 1 100 glenda main"));
+            Assert.Equal("Rclunk", await RpcAsync(client, "Tclunk 100"));
+            Assert.Equal("Rwalk file", await RpcAsync(client, "Twalk 1 2 lock"));
+            Assert.Equal("Ropen file 8216", await RpcAsync(client, "Topen 2 0"));
+
+            Assert.Equal("Rerror permission denied", await RpcAsync(client, "Tremove 2"));
+            Assert.Equal("Rwalk file", await RpcAsync(client, "Twalk 1 3 lock"));
+            Assert.Equal("Ropen file 8216", await RpcAsync(client, "Topen 3 0"));
+            client.HangUp();
+            await client.Serving.WaitAsync(Bounded.Limit);
+        }
+    }
+
+    [Theory]
+    [InlineData(true)]
+    [InlineData(false)]
+    public void SiblingBalanceIsStrictAtExactLeafSpace(bool siblingOnLeft)
+    {
+        var store = new MemoryStore();
+        Blk sibling = store.New(BlockType.Leaf);
+        for (int i = 0; i < 23; i++)
+        {
+            sibling.SetValue(Key((siblingOnLeft ? 1 : 200) + i), new byte[512]);
+        }
+
+        sibling.SetValue(Key((siblingOnLeft ? 1 : 200) + 23), new byte[8]);
+        store.Enqueue(sibling);
+        Blk target = store.New(BlockType.Leaf);
+        for (int i = 0; i < 10; i++)
+        {
+            target.SetValue(Key(100 + i), Array.Empty<byte>());
+        }
+
+        store.Enqueue(target);
+        Blk root = store.New(BlockType.Pivot);
+        if (siblingOnLeft)
+        {
+            root.SetPointer(Key(1), sibling.Pointer, sibling.Fill);
+            root.SetPointer(Key(100), target.Pointer, target.Fill);
+        }
+        else
+        {
+            root.SetPointer(Key(100), target.Pointer, target.Fill);
+            root.SetPointer(Key(200), sibling.Pointer, sibling.Fill);
+        }
+
+        int[] sizes = [512, 512, 512, 512, 512, 512, 512, 512, 96, 96];
+        for (int i = 0; i < sizes.Length; i++)
+        {
+            root.SetMessage(new Message(MessageOp.Insert, Key(100 + i), new byte[sizes[i]]));
+        }
+
+        store.Enqueue(root);
+        var tree = new Tree(store, root.Pointer, 2);
+        tree.Upsert([.. Enumerable.Range(300, 8).Select(n => new Message(MessageOp.Insert, Key(n), new byte[512]))]);
+
+        Blk after = store.Get(tree.Root);
+        int[] children = [.. Enumerable.Range(0, after.ValueCount).Select(i => store.Get(Blk.GetPointer(after.GetValue(i).Value).Pointer).ValueCount)];
+        Assert.Equal(siblingOnLeft ? [24, 10] : [10, 24], children);
+    }
+
+    private static byte[] Key(int n) => [0x10, (byte)(n >> 8), (byte)n];
+
+    private static (GefsServer Server, Store Store, MemoryDevice Device) NewServer()
+    {
+        var clock = new FakeTimeProvider(DateTimeOffset.UnixEpoch);
+        var device = new MemoryDevice(1600);
+        Store store = Store.Ream(device, 2, "adm", clock);
+        return (new GefsServer(device, store, StoreContext.InGroup, clock), store, device);
+    }
+
+    private static async Task<string> RpcAsync(NinePClient client, string request)
+        => NinePClient.Text(await client.RpcAsync(request));
 
     private static ResourceOperationContext Context() => new(new ResourceOperationId("sync", 1), 1, "adm");
 }
