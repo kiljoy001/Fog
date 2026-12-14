@@ -177,11 +177,7 @@ internal sealed class WasmNinePServer(Process process, byte[] spec, string token
             if (path == "/" && name == "spec")
             {
                 spec = true;
-
-                // Stryker disable once String : a spec fid's read uses Fid.Spec and the spec buffer; Path is not returned in Rwalk and is not read for a spec fid
                 path = "/spec";
-
-                // Stryker disable once Statement : the Rwalk qid list is advisory; the helper's typed client opens by path and a spec fid is read through Fid.Spec, not the qid
                 qids.Add(new Qid(QidType.QTFILE, 0, 1));
                 continue;
             }
@@ -189,23 +185,16 @@ internal sealed class WasmNinePServer(Process process, byte[] spec, string token
             if (path == "/" && name is "stdin" or "stdout" or "stderr")
             {
                 special = name == "stdin" ? 0 : name == "stdout" ? 1 : 2;
-
-                // Stryker disable once String : a special fid's read uses Fid.Special; Path is not returned in Rwalk and is not read for a special fid
                 path = "/" + name;
-
-                // Stryker disable once Statement,Arithmetic : the Rwalk qid list and its path are advisory; the helper opens by path and a special fid is read through Fid.Special
                 qids.Add(new Qid(QidType.QTFILE, 0, (ulong)(100 + special)));
                 continue;
             }
 
             path = path.TrimEnd('/') + "/" + name;
             Stat stat = await process.StatAsync(path);
-
-            // Stryker disable once Statement : the Rwalk qid list is advisory; the helper's typed client opens by path
             qids.Add(stat.Qid);
         }
 
-        // Stryker disable once Conditional,Equality : the fid qid selected from Rwalk is advisory; open returns FStat's qid and the helper's typed client does not read the walk qid
         fids[request.NewFid] = new Fid(path, qids.Count > 0 ? qids[^1] : from.Qid, spec) { Special = special };
         return new Rwalk(request.Tag, [.. qids]);
     }
