@@ -34,9 +34,55 @@ public sealed class ComponentBinaryTests
     [Fact]
     public void AComponentWithoutRunIsRefused()
     {
-        ComponentImage image = ComponentBinary.Read(Component(Strings("wasi:io/streams@0.2.0"), Strings("wasi:io/streams@0.2.0")));
+        ComponentImage image = ComponentBinary.Read(Component(
+            Strings("wasi:filesystem/types@0.2.0"),
+            Strings("wasi:filesystem/types@0.2.0")));
 
         Assert.Throws<ComponentException>(() => ComponentProfile.Validate(image));
+    }
+
+    [Fact]
+    public void AnUnknownWasiNamespaceIsRefused()
+    {
+        ComponentImage image = ComponentBinary.Read(Component(
+            Strings("wasi:unknown/iface@0.2.0", "wasi:cli/run@0.2.12"),
+            Strings("wasi:cli/run@0.2.12")));
+
+        Assert.Throws<ComponentException>(() => ComponentProfile.Validate(image));
+    }
+
+    [Fact]
+    public void AGatedImportIsRefusedAtAnAllowedVersion()
+    {
+        ComponentImage image = ComponentBinary.Read(Component(
+            Strings("wasi:io/streams@0.2.12", "wasi:cli/run@0.2.12"),
+            Strings("wasi:cli/run@0.2.12")));
+
+        Assert.Throws<ComponentException>(() => ComponentProfile.Validate(image));
+    }
+
+    [Theory]
+    [InlineData("wasi:filesystem/types@0.2.12", false)]
+    [InlineData("wasi:filesystem/types@0.1.99", false)]
+    [InlineData("wasi:filesystem/types@0.2.13", true)]
+    [InlineData("wasi:filesystem/types@0.3.0", true)]
+    [InlineData("wasi:filesystem/types@0.2", true)]
+    [InlineData("wasi:filesystem/types.@0.2.12", false)]
+    [InlineData("wasi:filesystem/types.@0.3.0", true)]
+    public void VersionsAreCheckedAtTheirBoundaries(string name, bool refused)
+    {
+        ComponentImage image = ComponentBinary.Read(Component(
+            Strings(name, "wasi:cli/run@0.2.12"),
+            Strings("wasi:cli/run@0.2.12")));
+
+        if (refused)
+        {
+            Assert.Throws<ComponentException>(() => ComponentProfile.Validate(image));
+        }
+        else
+        {
+            ComponentProfile.Validate(image);
+        }
     }
 
     [Fact]
@@ -87,6 +133,17 @@ public sealed class ComponentBinaryTests
 
         Assert.Equal([0u], component.Instances);
         Assert.Equal([(0u, "add")], component.Aliases);
+    }
+
+    [Fact]
+    public void AMalformedCoreModuleIsAWrappedComponentException()
+    {
+        ComponentImage image = ComponentBinary.Read(Component(
+            Strings("wasi:cli/run@0.2.12"),
+            Strings("wasi:cli/run@0.2.12"),
+            [1, 2, 3]));
+
+        Assert.Throws<ComponentException>(() => ComponentProfile.Validate(image));
     }
 
     [Fact]

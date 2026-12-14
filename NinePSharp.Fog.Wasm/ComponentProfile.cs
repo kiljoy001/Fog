@@ -74,6 +74,8 @@ internal static class ComponentProfile
     private static void CheckVersion(string name)
     {
         int at = name.IndexOf("@0.", StringComparison.Ordinal);
+
+        // Stryker disable once Equality : CheckVersion runs only for a name starting "wasi:" and matching an allowed prefix, so a present "@0." begins at index 8 or later; at < 0 and at <= 0 are both false then and both true only when at is -1
         if (at < 0)
         {
             return;
