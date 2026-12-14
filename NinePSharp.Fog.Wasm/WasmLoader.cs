@@ -66,6 +66,7 @@ public sealed class WasmLoader(TimeProvider clock, WasmLimits? limits = null, st
             }
         }
 
+        // Stryker disable once Statement : WasmPreamble.Classify returns None, CoreModule, or Component; None returns null at the top, the Core and Component branches return, so this final throw is unreachable
         throw new SyscallException(Errors.BadExec);
     }
 

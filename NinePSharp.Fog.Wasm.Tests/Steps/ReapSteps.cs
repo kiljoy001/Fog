@@ -11,6 +11,10 @@ namespace NinePSharp.Fog.Wasm.Tests.Steps;
 public sealed class ReapSteps(WasmDriver driver)
 {
     private static readonly TimeSpan Bound = WasmDriver.Bound;
+
+    // The cap admits one guest. Absence cannot be shown by a poll, so after the first writer
+    // appears this window proves the second guest was not admitted; it proves nothing positive.
+    private static readonly TimeSpan AdmissionAbsenceWindow = TimeSpan.FromMilliseconds(500);
     private long child;
     private Waitmsg? waited;
 
@@ -141,6 +145,10 @@ public sealed class ReapSteps(WasmDriver driver)
             secondLength = (await driver.Init.StatAsync("/tmp/second")).Length;
         }
 
+        // The cap admits one guest; absence cannot be polled, so this window proves the second guest was not admitted.
+        await Task.Delay(AdmissionAbsenceWindow);
+        firstLength = (await driver.Init.StatAsync("/tmp/first")).Length;
+        secondLength = (await driver.Init.StatAsync("/tmp/second")).Length;
         Assert.True(firstLength == 5 ^ secondLength == 5, $"the cap admitted both: first={firstLength} second={secondLength}");
         long running = firstLength == 5 ? child : second;
         long waiting = firstLength == 5 ? second : child;
