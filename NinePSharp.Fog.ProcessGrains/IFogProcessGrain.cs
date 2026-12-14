@@ -59,6 +59,9 @@ public interface IFogProcessGrain : IGrainWithStringKey
     /// <summary>Reports whether this activation still has a kernel process entry.</summary>
     Task<bool> HasProcEntryAsync();
 
+    /// <summary>Gets the notes waiting for a handler, including a secret process's activation-held notes.</summary>
+    Task<string[]> PendingNotesAsync();
+
     /// <summary>Reports whether a path exists in this process's namespace.</summary>
     Task<bool> ExistsAsync(string path);
 }

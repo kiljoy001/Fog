@@ -1,9 +1,11 @@
 using Orleans;
+using Orleans.Concurrency;
 using Orleans.Runtime;
 
 namespace NinePSharp.Fog.ProcessGrains;
 
 /// <summary>The Orleans wrapper over the durable process registry.</summary>
+[Reentrant]
 public sealed class ProcessRegistryGrain : Grain, IProcessRegistryGrain
 {
     private readonly IPersistentState<ProcessRegistryState> state;
@@ -39,6 +41,14 @@ public sealed class ProcessRegistryGrain : Grain, IProcessRegistryGrain
     }
 
     /// <inheritdoc/>
+    public Task<ProcessRecordModel?> GetAsync(long pid)
+        => Task.FromResult(state.State.Processes.GetValueOrDefault(pid));
+
+    /// <inheritdoc/>
+    public Task<PendingDeliveryModel[]> PendingAsync()
+        => Task.FromResult(state.State.Pending.ToArray());
+
+    /// <inheritdoc/>
     public async Task FailSiloAsync(string silo)
     {
         ArgumentException.ThrowIfNullOrWhiteSpace(silo);
@@ -58,7 +68,16 @@ public sealed class ProcessRegistryGrain : Grain, IProcessRegistryGrain
                 && !deadIds.Contains(record.ParentPid)
                 && state.State.Processes.TryGetValue(record.ParentPid, out ProcessRecordModel? parent)
                 && !Terminal(parent.Phase);
-            await Grain(record.Pid).FailFromSiloAsync(record.Epoch);
+            try
+            {
+                await Grain(record.Pid).FailFromSiloAsync(record.Epoch);
+            }
+            catch (Exception)
+            {
+                // The registry record, pending delivery and terminal phase are still durable;
+                // a grain that cannot be reached now must not abort the other dead records.
+            }
+
             record.Phase = ProcessPhase.Failed;
             record.TerminalStatus = FogProcessGrain.SiloLostStatus;
             long target = parentAlive ? record.ParentPid : record.ParentPid > 0 ? -1 : 0;

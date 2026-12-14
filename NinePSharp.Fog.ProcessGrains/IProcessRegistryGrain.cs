@@ -11,6 +11,12 @@ public interface IProcessRegistryGrain : IGrainWithStringKey
     /// <summary>Records a process's terminal phase.</summary>
     Task CompleteAsync(long pid, ProcessPhase phase, string? status);
 
+    /// <summary>Reads one registry record, or null.</summary>
+    Task<ProcessRecordModel?> GetAsync(long pid);
+
+    /// <summary>Gets the pending deliveries, for diagnostics and tests.</summary>
+    Task<PendingDeliveryModel[]> PendingAsync();
+
     /// <summary>Fails every running process recorded on a dead silo, exactly once.</summary>
     Task FailSiloAsync(string silo);
 }

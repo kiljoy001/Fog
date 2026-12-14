@@ -2,6 +2,7 @@ using System.Globalization;
 using System.Text;
 using Microsoft.Extensions.Configuration;
 using Microsoft.Extensions.DependencyInjection;
+using Microsoft.Extensions.Logging;
 using NinePSharp.Constants;
 using NinePSharp.Fog.Dis;
 using NinePSharp.Fog.Kernel;
@@ -98,6 +99,10 @@ public sealed class FogProcessCluster
     /// <summary>Spawns a child and forces its grain onto the named silo.</summary>
     public Task<long> SpawnAsync(long parentPid, RforkFlags flags, TestSilo silo)
         => SpawnCoreAsync(parentPid, flags, silo);
+
+    /// <summary>Spawns a secret child and forces its grain onto the named silo.</summary>
+    public Task<long> SpawnSecretAsync(long parentPid, RforkFlags flags, TestSilo silo)
+        => SpawnCoreAsync(parentPid, flags, silo, secret: true);
 
     /// <summary>Spawns a child with no placement hint, so the director chooses a compatible silo.</summary>
     public Task<long> SpawnUnplacedAsync(long parentPid, RforkFlags flags)
@@ -300,6 +305,7 @@ public sealed class FogProcessCluster
     {
         siloBuilder.ConfigureServices(services =>
             services.AddGrainStorage("Default", (_, _) => new SharedMemoryGrainStorage(clusterId)));
+        siloBuilder.ConfigureServices(services => services.AddSingleton<ILoggerProvider, RecordingLoggerProvider>());
         siloBuilder.AddPlacementDirector<FogProcessPlacementStrategy, FogProcessPlacementDirector>();
         siloBuilder.AddProcessGrainLifecycle();
         siloBuilder.ConfigureServices(services =>
@@ -311,6 +317,7 @@ public sealed class FogProcessCluster
                     ResourceProviderRegistration.For<ITestWorkspaceGrain>(TestWorkspaceGrain.Provider),
                     ResourceProviderRegistration.For<IFogRootGrain>("fog-root"),
                 })));
+            services.AddSingleton<ExecLoader>(CountingLoader.LoadAsync);
             services.AddSingleton<ExecLoader>(new DisLoader().LoadAsync);
             string? helper = mode is WasmMode.Helper or WasmMode.Admission or WasmMode.WallLimit
                 ? Path.Combine(AppContext.BaseDirectory, "fog-wasm-helper.dll")
@@ -357,7 +364,7 @@ public sealed class FogProcessCluster
 
     private IVProcessGroupGrain Group(string id) => grains.GetGrain<IVProcessGroupGrain>(id);
 
-    private async Task<long> SpawnCoreAsync(long parentPid, RforkFlags flags, TestSilo? silo)
+    private async Task<long> SpawnCoreAsync(long parentPid, RforkFlags flags, TestSilo? silo, bool secret = false)
     {
         long pid = await pids.ReserveAsync();
         ProcessGroupIds parentGroups = parentPid == 0
@@ -386,6 +393,7 @@ public sealed class FogProcessCluster
                 RootProvider = "fog-root",
                 RootDevice = "root",
                 RootPath = 1,
+                Secret = secret,
             });
         }
         finally

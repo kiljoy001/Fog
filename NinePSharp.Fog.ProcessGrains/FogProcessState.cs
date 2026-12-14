@@ -68,7 +68,7 @@ public sealed class FogProcessState
 
     /// <summary>Gets or sets the state format version.</summary>
     [Id(15)]
-    public int StateVersion { get; set; } = 1;
+    public int StateVersion { get; set; } = 2;
 
     /// <summary>Gets or sets the exec arguments.</summary>
     [Id(16)]
@@ -93,4 +93,8 @@ public sealed class FogProcessState
     /// <summary>Gets or sets the namespace root path.</summary>
     [Id(20)]
     public ulong RootPath { get; set; }
+
+    /// <summary>Gets or sets a value indicating whether this is a secret, no-persist process.</summary>
+    [Id(22)]
+    public bool Secret { get; set; }
 }

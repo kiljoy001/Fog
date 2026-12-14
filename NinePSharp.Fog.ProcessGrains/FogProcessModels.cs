@@ -55,4 +55,8 @@ public sealed class FogProcessSpawnModel
     /// <summary>Gets or sets the namespace root path.</summary>
     [Id(11)]
     public ulong RootPath { get; set; }
+
+    /// <summary>Gets or sets a value indicating whether this is a secret, no-persist process.</summary>
+    [Id(12)]
+    public bool Secret { get; set; }
 }

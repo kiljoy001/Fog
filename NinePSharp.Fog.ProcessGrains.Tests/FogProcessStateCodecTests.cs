@@ -51,6 +51,28 @@ public sealed class FogProcessStateCodecTests
     }
 
     [Fact]
+    public void ASecretStateRoundTripsVersionTwo()
+    {
+        var state = new FogProcessState { Pid = 1, Secret = true, StateVersion = 2 };
+
+        FogProcessState decoded = FogProcessStateCodec.Decode(FogProcessStateCodec.Encode(state));
+
+        Assert.True(decoded.Secret);
+        Assert.Equal(2, decoded.StateVersion);
+    }
+
+    [Fact]
+    public void AnOlderVersionWithoutSecretStillReads()
+    {
+        var state = new FogProcessState { Pid = 1, Secret = false, StateVersion = 1 };
+
+        FogProcessState decoded = FogProcessStateCodec.Decode(FogProcessStateCodec.Encode(state));
+
+        Assert.False(decoded.Secret);
+        Assert.Equal(1, decoded.StateVersion);
+    }
+
+    [Fact]
     public void DecodeRefusesATruncatedState()
     {
         Assert.Throws<FogProcessStateFormatException>(() => FogProcessStateCodec.Decode([0x01]));

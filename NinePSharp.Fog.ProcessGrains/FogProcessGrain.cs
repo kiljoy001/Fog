@@ -23,6 +23,7 @@ public sealed class FogProcessGrain : Grain, IFogProcessGrain
     private readonly IReadOnlyList<ExecLoader> loaders;
     private readonly IResourceOperations resources;
     private readonly object stdoutGate = new();
+    private readonly List<string> secretNotes = [];
     private FogProcess? process;
     private GrainPipeHost? pipeHost;
     private GrainDescriptorSink? descriptorSink;
@@ -78,6 +79,8 @@ public sealed class FogProcessGrain : Grain, IFogProcessGrain
         state.State.RootProvider = request.RootProvider;
         state.State.RootDevice = request.RootDevice;
         state.State.RootPath = request.RootPath;
+        state.State.Secret = request.Secret;
+        state.State.Pinned = request.Secret;
         state.State.ExecEpoch = 0;
         state.State.ChildCount = 0;
         state.State.DescriptorCount = 0;
@@ -86,7 +89,7 @@ public sealed class FogProcessGrain : Grain, IFogProcessGrain
         state.State.Notes = [];
         process = new FogProcess(state.State);
         await ActivateAsync();
-        await state.WriteStateAsync();
+        await PersistAsync();
         await RegisterAsync();
         if (request.ParentPid > 0)
         {
@@ -104,7 +107,8 @@ public sealed class FogProcessGrain : Grain, IFogProcessGrain
         // Stryker disable all : a successful commit is written by ExitAsync or OnDeactivate before reactivation
         if (Process.CommitExec(path, argv))
         {
-            await state.WriteStateAsync();
+            CaptureSecret();
+            await PersistAsync();
             await RegisterAsync();
         }
 
@@ -121,7 +125,7 @@ public sealed class FogProcessGrain : Grain, IFogProcessGrain
         }
 
         Waitmsg message = await Process.WaitAsync(cancellationToken);
-        await state.WriteStateAsync(cancellationToken);
+        await PersistAsync(cancellationToken);
         return new FogWaitmsgModel { Pid = message.Pid, Message = message.Message };
     }
 
@@ -143,7 +147,8 @@ public sealed class FogProcessGrain : Grain, IFogProcessGrain
         }
 
         Process.PostNote(note);
-        await state.WriteStateAsync();
+        MoveSecretNotes();
+        await PersistAsync();
         if (Terminal())
         {
             await NotifyParentAsync();
@@ -157,7 +162,8 @@ public sealed class FogProcessGrain : Grain, IFogProcessGrain
     {
         RequireSpawned();
         Process.PostNote(note);
-        await state.WriteStateAsync();
+        MoveSecretNotes();
+        await PersistAsync();
     }
 
     /// <inheritdoc/>
@@ -169,7 +175,7 @@ public sealed class FogProcessGrain : Grain, IFogProcessGrain
     {
         RequireSpawned();
         Process.RegisterChild(childPid);
-        await state.WriteStateAsync();
+        await PersistAsync();
     }
 
     /// <inheritdoc/>
@@ -183,7 +189,7 @@ public sealed class FogProcessGrain : Grain, IFogProcessGrain
 
         state.State.DeliveredWaitPids.Add(message.Pid);
         Process.Deliver(new Waitmsg(message.Pid, message.Message));
-        await state.WriteStateAsync();
+        await PersistAsync();
     }
 
     /// <inheritdoc/>
@@ -196,7 +202,7 @@ public sealed class FogProcessGrain : Grain, IFogProcessGrain
         }
 
         Process.Exit(status);
-        await state.WriteStateAsync();
+        await PersistAsync();
         await CompleteAsync();
         await NotifyParentAsync();
     }
@@ -211,7 +217,7 @@ public sealed class FogProcessGrain : Grain, IFogProcessGrain
         }
 
         Process.Fail(SiloLostStatus);
-        await state.WriteStateAsync();
+        await PersistAsync();
     }
 
     /// <inheritdoc/>
@@ -224,7 +230,7 @@ public sealed class FogProcessGrain : Grain, IFogProcessGrain
         }
 
         state.State.ParentPid = parentPid;
-        await state.WriteStateAsync();
+        await PersistAsync();
     }
 
     /// <inheritdoc/>
@@ -289,9 +295,11 @@ public sealed class FogProcessGrain : Grain, IFogProcessGrain
             return new FogStartResultModel { Error = "the process has ended" };
         }
 
+        CaptureSecret();
+
         // Stryker disable once Statement : a silo lost mid-exec must still find the committed exec;
         // the in-memory test cluster has no crash between this write and the run's own final write
-        await state.WriteStateAsync();
+        await PersistAsync();
         await RegisterAsync();
 
         // fd 0 reads the console end of a pipe with no writer, so a program reading input parks.
@@ -373,6 +381,10 @@ public sealed class FogProcessGrain : Grain, IFogProcessGrain
     public Task<bool> HasProcEntryAsync() => Task.FromResult(activation?.HasProcEntry ?? false);
 
     /// <inheritdoc/>
+    public Task<string[]> PendingNotesAsync()
+        => Task.FromResult(state.State.Secret ? secretNotes.ToArray() : Process.PendingNotes.ToArray());
+
+    /// <inheritdoc/>
     public async Task<bool> ExistsAsync(string path)
     {
         RequireActivation();
@@ -396,12 +408,36 @@ public sealed class FogProcessGrain : Grain, IFogProcessGrain
         runCancellation?.Cancel();
         if (process?.Phase == ProcessPhase.Running)
         {
-            process.OnDeactivated();
-            await state.WriteStateAsync(cancellationToken);
+            if (state.State.Secret)
+            {
+                process.Fail(SiloLostStatus);
+                await PersistAsync(cancellationToken);
+                await CompleteAsync();
+                await NotifyParentAsync();
+            }
+            else
+            {
+                process.OnDeactivated();
+                await PersistAsync(cancellationToken);
+            }
         }
 
         // Stryker disable once Statement : the base deactivation has no work of its own
         await base.OnDeactivateAsync(reason, cancellationToken);
+    }
+
+    /// <inheritdoc/>
+    public override async Task OnActivateAsync(CancellationToken cancellationToken)
+    {
+        if (state.State.Pid != 0 && state.State.Secret && !Terminal())
+        {
+            Process.Fail(SiloLostStatus);
+            await PersistAsync(cancellationToken);
+            await CompleteAsync();
+            await NotifyParentAsync();
+        }
+
+        await base.OnActivateAsync(cancellationToken);
     }
 
     private async Task ActivateAsync()
@@ -490,9 +526,34 @@ public sealed class FogProcessGrain : Grain, IFogProcessGrain
             }
         }
 
-        await state.WriteStateAsync();
+        await PersistAsync();
         await CompleteAsync();
         await NotifyParentAsync();
+    }
+
+    private async Task PersistAsync(CancellationToken cancellationToken = default)
+        => await state.WriteStateAsync(cancellationToken);
+
+    private void CaptureSecret()
+    {
+        if (!state.State.Secret)
+        {
+            return;
+        }
+
+        state.State.Argv = [];
+        MoveSecretNotes();
+    }
+
+    private void MoveSecretNotes()
+    {
+        if (!state.State.Secret || state.State.Notes.Count == 0)
+        {
+            return;
+        }
+
+        secretNotes.AddRange(state.State.Notes);
+        state.State.Notes.Clear();
     }
 
     private async Task<string> ReadAllAsync(string pipeId)
@@ -546,7 +607,7 @@ public sealed class FogProcessGrain : Grain, IFogProcessGrain
             Epoch = state.State.ExecEpoch,
             Phase = state.State.Phase,
             TerminalStatus = state.State.TerminalStatus,
-            Text = state.State.Text,
+            Text = state.State.Secret ? string.Empty : state.State.Text,
         });
 
     private Task CompleteAsync()

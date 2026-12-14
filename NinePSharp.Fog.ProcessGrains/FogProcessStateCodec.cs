@@ -6,7 +6,8 @@ namespace NinePSharp.Fog.ProcessGrains;
 public static class FogProcessStateCodec
 {
     private const int FormatVersion = 1;
-    private const int StateVersion = 1;
+    private const int StateVersion = 2;
+    private const int PreviousStateVersion = 1;
     private const int MaxStateBytes = 1 << 20;
     private const int MaxStringBytes = 1 << 16;
     private const int MaxListItems = 1 << 12;
@@ -39,12 +40,16 @@ public static class FogProcessStateCodec
         writer.Write(state.ChildCount);
         writer.Write(state.DescriptorCount);
         writer.Write(state.StateVersion);
-        WriteList(writer, state.Argv);
-        WriteList(writer, state.Notes);
+        WriteList(writer, state.Secret ? [] : state.Argv);
+        WriteList(writer, state.Secret ? [] : state.Notes);
         WritePids(writer, state.DeliveredWaitPids);
         WriteString(writer, state.RootProvider);
         WriteString(writer, state.RootDevice);
         writer.Write(state.RootPath);
+        if (state.StateVersion >= StateVersion)
+        {
+            writer.Write(state.Secret);
+        }
 
         // Stryker disable once Statement : MemoryStream's Flush is a no-op
         writer.Flush();
@@ -81,6 +86,7 @@ public static class FogProcessStateCodec
                 throw new FogProcessStateFormatException("unsupported format");
             }
 
+            int version = 0;
             var state = new FogProcessState
             {
                 Pid = reader.ReadInt64(),
@@ -98,15 +104,16 @@ public static class FogProcessStateCodec
                 ExecEpoch = reader.ReadInt64(),
                 ChildCount = reader.ReadInt64(),
                 DescriptorCount = reader.ReadInt32(),
-                StateVersion = reader.ReadInt32(),
+                StateVersion = version = reader.ReadInt32(),
                 Argv = ReadList(reader),
                 Notes = ReadList(reader),
                 DeliveredWaitPids = ReadPids(reader),
                 RootProvider = ReadRequiredString(reader),
                 RootDevice = ReadRequiredString(reader),
                 RootPath = reader.ReadUInt64(),
+                Secret = version >= StateVersion && reader.ReadBoolean(),
             };
-            if (state.StateVersion != StateVersion)
+            if (state.StateVersion is not (PreviousStateVersion or StateVersion))
             {
                 throw new FogProcessStateFormatException("unsupported state version");
             }
