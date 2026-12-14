@@ -36,12 +36,14 @@
     <None Include="..\NinePSharp.Fog.Dis.Tests\Fixtures\cat.dis" Link="Fixtures\cat.dis" CopyToOutputDirectory="PreserveNewest" />
     <None Include="..\NinePSharp.Fog.Dis.Tests\Fixtures\syspark.64.dis" Link="Fixtures\syspark.dis" CopyToOutputDirectory="PreserveNewest" />
     <None Include="Fixtures\spin.dis" CopyToOutputDirectory="PreserveNewest" />
+    <None Include="Fixtures\spinwrite.dis" CopyToOutputDirectory="PreserveNewest" />
     <None Include="Fixtures\readfd3.dis" CopyToOutputDirectory="PreserveNewest" />
     <None Include="Fixtures\orclose.dis" CopyToOutputDirectory="PreserveNewest" />
     <None Include="..\NinePSharp.Fog.Wasm.Tests\Fixtures\hello.wasm" Link="Fixtures\hello.wasm" CopyToOutputDirectory="PreserveNewest" />
     <None Include="..\NinePSharp.Fog.Wasm.Tests\Fixtures\spin-ready.wasm" Link="Fixtures\spin-ready.wasm" CopyToOutputDirectory="PreserveNewest" />
     <None Include="..\NinePSharp.Fog.Wasm.Tests\Fixtures\exit-3.wasm" Link="Fixtures\exit-3.wasm" CopyToOutputDirectory="PreserveNewest" />
     <None Include="..\NinePSharp.Fog.Wasm.Tests\Fixtures\trap-after-write.wasm" Link="Fixtures\trap-after-write.wasm" CopyToOutputDirectory="PreserveNewest" />
+    <None Include="..\NinePSharp.Fog.Wasm.Tests\Fixtures\helper-read.wasm" Link="Fixtures\helper-read.wasm" CopyToOutputDirectory="PreserveNewest" />
   </ItemGroup>
 
 </Project>

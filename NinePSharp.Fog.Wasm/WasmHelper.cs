@@ -18,6 +18,9 @@ internal static class WasmHelper
 {
     private static readonly System.Collections.Concurrent.ConcurrentDictionary<int, System.Diagnostics.Process> Running = new();
 
+    // Test observation hook: the helpers this process started and has not reaped.
+    internal static IReadOnlyCollection<int> RunningIds => Running.Keys.ToArray();
+
     // Test teardown: a scenario that fails before its wait must not leave its helper behind.
     public static void KillAll()
     {
@@ -72,7 +75,7 @@ internal static class WasmHelper
         parent.Dispose();
         await stream.DisposeAsync();
         await serving.WaitAsync(TimeSpan.FromSeconds(5));
-        return ClassifyExit(process, helper.ExitCode, error);
+        return Status(process.IsReaped(), helper.ExitCode, error);
     }
 
     // The helper's arguments: its 9P socket, the token Attach must name, its pipe back to this
@@ -121,10 +124,15 @@ internal static class WasmHelper
         }
     }
 
-    // The helper's status as a command's: its limit or trap text, kill if this process was reaped,
-    // an empty status for zero, or wasm-exit and the code.
-    private static string ClassifyExit(KernelProcess process, int exitCode, string error)
+    // The status of one helper run. A reaped process keeps kill whatever the helper's exit says;
+    // a late trap from a 9P call the reap interrupted must not replace it.
+    internal static string Status(bool reaped, int exitCode, string error)
     {
+        if (reaped)
+        {
+            return "kill";
+        }
+
         if (exitCode == 125 && error.StartsWith("wasm-limit: ", StringComparison.Ordinal))
         {
             return error["wasm-limit: ".Length..].TrimEnd();
@@ -135,7 +143,7 @@ internal static class WasmHelper
             return error.TrimEnd();
         }
 
-        return process.IsReaped() ? "kill" : exitCode == 0 ? string.Empty : $"wasm-exit {exitCode}";
+        return exitCode == 0 ? string.Empty : $"wasm-exit {exitCode}";
     }
 
     private static async Task<IReadOnlyList<string>> EnvironmentAsync(KernelProcess process)

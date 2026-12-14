@@ -23,6 +23,9 @@ public interface IFogProcessGrain : IGrainWithStringKey
     /// <summary>Gets the durable state.</summary>
     Task<FogProcessState> GetStateAsync();
 
+    /// <summary>Gets a read-only status snapshot of this process.</summary>
+    Task<FogProcessStatusModel> GetStatusAsync();
+
     /// <summary>Records a child this process will wait for.</summary>
     Task AdoptAsync(long childPid);
 
@@ -31,6 +34,12 @@ public interface IFogProcessGrain : IGrainWithStringKey
 
     /// <summary>Ends the process with a status and notifies its parent.</summary>
     Task ExitAsync(string status);
+
+    /// <summary>Records a membership-driven silo failure for this activation epoch.</summary>
+    Task FailFromSiloAsync(long epoch);
+
+    /// <summary>Moves this process under a new parent, or <c>-1</c> for the supervisor.</summary>
+    Task ReparentAsync(long parentPid);
 
     /// <summary>Gets the silo this activation is running on.</summary>
     Task<string> GetHostAsync();
@@ -46,6 +55,15 @@ public interface IFogProcessGrain : IGrainWithStringKey
 
     /// <summary>Opens a file in this process's namespace, reads it, and leaves the descriptor at fd.</summary>
     Task<bool> OpenAtAsync(string path, int bytes, int fd);
+
+    /// <summary>Opens a directory in this process's namespace and leaves its descriptor at fd.</summary>
+    Task<bool> OpenDirectoryAtAsync(string path, int fd);
+
+    /// <summary>Reports whether this activation still has a kernel process entry.</summary>
+    Task<bool> HasProcEntryAsync();
+
+    /// <summary>Gets the notes waiting for a handler, including a secret process's activation-held notes.</summary>
+    Task<string[]> PendingNotesAsync();
 
     /// <summary>Reports whether a path exists in this process's namespace.</summary>
     Task<bool> ExistsAsync(string path);

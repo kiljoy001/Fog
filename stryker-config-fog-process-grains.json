@@ -23,7 +23,14 @@
       "EnvironmentGroupGrain.cs",
       "PipeGrain.cs",
       "NoteGroupGrain.cs",
-      "FogProcessPlacementDirector.cs"
+      "FogProcessPlacementDirector.cs",
+      "AffinityRegistryGrain.cs",
+      "AffinityRegistryState.cs",
+      "SiloFailureSink.cs",
+      "SiloFailureWatcher.cs",
+      "SiloHealth.cs",
+      "ProcessFailureNotifier.cs",
+      "SupervisorGrain.cs"
     ],
     "mutation-level": "Standard",
     "additional-timeout": 60000,
