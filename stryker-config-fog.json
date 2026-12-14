@@ -2,7 +2,8 @@
   "stryker-config": {
     "project": "NinePSharp.Fog.csproj",
     "test-projects": [
-      "NinePSharp.Fog.Tests.csproj"
+      "NinePSharp.Fog.Tests.csproj",
+      "../NinePSharp.Fog.Membership.Tests/NinePSharp.Fog.Membership.Tests.csproj"
     ],
     "mutate": [
       "**/*.cs"
