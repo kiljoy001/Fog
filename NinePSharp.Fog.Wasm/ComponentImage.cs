@@ -47,6 +47,8 @@ internal sealed record ComponentImage(IReadOnlyList<ComponentSection> Sections, 
             {
                 text.Append((char)value);
             }
+
+            // Stryker disable once Equality : an empty run has nothing to yield and clearing it again changes nothing
             else if (text.Length > 0)
             {
                 if (text.Length >= 4)

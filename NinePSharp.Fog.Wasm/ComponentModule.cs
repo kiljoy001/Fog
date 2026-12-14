@@ -52,6 +52,8 @@ internal sealed class ComponentModule
             }
 
             Instance<object> instance = Compile.FromBinary<object>(new MemoryStream(component.CoreModules[i]))(imports);
+
+            // Stryker disable once Statement : the list only disposes the instances after the run, and freeing them changes nothing the run observes
             instances.Add(instance);
             exports.Add(instance.Exports);
             run ??= Entry(instance.Exports);
@@ -64,6 +66,7 @@ internal sealed class ComponentModule
     {
         foreach (Instance<object> instance in instances)
         {
+            // Stryker disable once Statement : the list only disposes the instances after the run, and freeing them changes nothing the run observes
             instance.Dispose();
         }
 

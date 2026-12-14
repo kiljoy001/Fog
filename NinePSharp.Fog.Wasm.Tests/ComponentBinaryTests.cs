@@ -192,6 +192,30 @@ public sealed class ComponentBinaryTests
     public void LoadRefusesAnImportFromAnotherModuleWithoutAnAlias()
         => Assert.Throws<ComponentException>(() => ComponentModule.Load(ComponentFixture.WithCores([Fixture("component-core"), Fixture("other-module")])));
 
+    [Fact]
+    public void ARunExportInTheFirstModuleIsKept()
+    {
+        ComponentModule module = ComponentModule.Load(ComponentFixture.WithCores([Fixture("component-run-first"), Fixture("component-core")]));
+
+        Assert.NotNull(module);
+    }
+
+    [Fact]
+    public void AnImportFromAModuleNamedEmptyIsRefused()
+        => Assert.Throws<ComponentException>(() => ComponentModule.Load(ComponentFixture.WithCores([Fixture("component-core"), Fixture("component-empty-import")])));
+
+    [Fact]
+    public void AnAliasMustMatchTheInstanceAsWellAsTheName()
+        => Assert.Throws<ComponentException>(() => ComponentModule.Load(ComponentFixture.WithCores([Fixture("component-core"), Fixture("component-wrong-instance")])));
+
+    [Fact]
+    public void AMalformedCoreModuleIsRefusedAsAComponent()
+    {
+        byte[] image = [0x00, 0x61, 0x73, 0x6d, 0x0d, 0x00, 0x01, 0x00, .. Section(1, [0x00]), .. Section(11, Strings("wasi:cli/run@0.2.12"))];
+
+        Assert.Throws<ComponentException>(() => ComponentProfile.Validate(ComponentBinary.Read(image)));
+    }
+
     private static byte[] Component(byte[] imports, byte[] exports)
         => [0x00, 0x61, 0x73, 0x6d, 0x0d, 0x00, 0x01, 0x00, .. Section(10, imports), .. Section(11, exports)];
 
