@@ -270,6 +270,39 @@ public sealed class ComponentBinaryTests
         });
     }
 
+    [Fact]
+    public void AComponentWithJustThePreambleIsValid()
+    {
+        ComponentImage image = ComponentBinary.Read([0x00, 0x61, 0x73, 0x6d, 0x0d, 0x00, 0x01, 0x00]);
+
+        Assert.Empty(image.Sections);
+        Assert.Empty(image.CoreModules);
+    }
+
+    [Fact]
+    public void AComponentHeaderMustMatch()
+    {
+        byte[] image = [0, 0, 0, 0, 0, 0, 0, 0, 0, 0];
+
+        Assert.Throws<ComponentException>(() => ComponentBinary.Read(image));
+    }
+
+    [Fact]
+    public void ASectionIdPastElevenIsRefused()
+    {
+        byte[] image = [0x00, 0x61, 0x73, 0x6d, 0x0d, 0x00, 0x01, 0x00, 12, 0];
+
+        Assert.Throws<ComponentException>(() => ComponentBinary.Read(image));
+    }
+
+    [Fact]
+    public void ASectionPayloadPastTheImageIsRefused()
+    {
+        byte[] image = [0x00, 0x61, 0x73, 0x6d, 0x0d, 0x00, 0x01, 0x00, 1, 10, 0, 0];
+
+        Assert.Throws<ComponentException>(() => ComponentBinary.Read(image));
+    }
+
     private static byte[] CoreExporting(string name)
     {
         byte[] export = [1, (byte)name.Length, .. Encoding.ASCII.GetBytes(name), 0, 0];
