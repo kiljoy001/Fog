@@ -7,6 +7,54 @@ namespace NinePSharp.Fog.Wasm.Tests;
 public sealed class CanonicalAbiTests
 {
     [Fact]
+    public void AnI32NeedsExactlyFourBytes()
+    {
+        Assert.Throws<FormatException>(() => CanonicalAbi.LiftI32([1, 2, 3]));
+        Assert.Throws<FormatException>(() => CanonicalAbi.LiftI32([1, 2, 3, 4, 5]));
+        FormatException error = Assert.Throws<FormatException>(() => CanonicalAbi.LiftI32([1, 2, 3]));
+        Assert.Equal("i32 needs four bytes", error.Message);
+    }
+
+    [Fact]
+    public void TheStringAndListLimitsAreInclusiveAtTheBoundary()
+    {
+        string maximum = new('a', CanonicalAbi.MaxStringBytes);
+        byte[] list = new byte[CanonicalAbi.MaxListBytes];
+
+        Assert.Equal(maximum, CanonicalAbi.LiftString(CanonicalAbi.LowerString(maximum)));
+        FormatException stringError = Assert.Throws<FormatException>(() => CanonicalAbi.LowerString(maximum + "a"));
+        Assert.Equal("string too long", stringError.Message);
+
+        Assert.Equal(list, CanonicalAbi.LowerList(list));
+        Assert.Equal(list, CanonicalAbi.LiftList(list));
+        FormatException lowerListError = Assert.Throws<FormatException>(() => CanonicalAbi.LowerList(new byte[CanonicalAbi.MaxListBytes + 1]));
+        Assert.Equal("list too long", lowerListError.Message);
+        FormatException liftListError = Assert.Throws<FormatException>(() => CanonicalAbi.LiftList(new byte[CanonicalAbi.MaxListBytes + 1]));
+        Assert.Equal("list too long", liftListError.Message);
+    }
+
+    [Fact]
+    public void AStreamResultRefusesAnUnknownErrorAndAnOkWithAnError()
+    {
+        FormatException lower = Assert.Throws<FormatException>(() => CanonicalAbi.LowerStreamResult(false, 2));
+        Assert.Equal("bad stream-error", lower.Message);
+        FormatException discriminant = Assert.Throws<FormatException>(() => CanonicalAbi.LiftStreamResult([3, 0]));
+        Assert.Equal("bad stream result discriminant", discriminant.Message);
+        FormatException okError = Assert.Throws<FormatException>(() => CanonicalAbi.LiftStreamResult([0, 1]));
+        Assert.Equal("ok stream result carries an error", okError.Message);
+    }
+
+    [Fact]
+    public void AnOkResultLeavesThePayloadZeroAndRefusesAnOkPayload()
+    {
+        Assert.Equal(new byte[8], CanonicalAbi.LowerResult(true, 5));
+        FormatException okPayload = Assert.Throws<FormatException>(() => CanonicalAbi.LiftResult([0, 0, 0, 0, 1, 0, 0, 0]));
+        Assert.Equal("ok result carries a payload", okPayload.Message);
+        FormatException discriminant = Assert.Throws<FormatException>(() => CanonicalAbi.LiftResult([2, 0, 0, 0, 0, 0, 0, 0]));
+        Assert.Equal("bad result discriminant", discriminant.Message);
+    }
+
+    [Fact]
     public void I32RoundTripsInLittleEndian()
     {
         byte[] lowered = CanonicalAbi.LowerI32(-7);
@@ -59,6 +107,7 @@ public sealed class CanonicalAbiTests
         string maximum = new('a', CanonicalAbi.MaxStringBytes);
 
         Assert.Equal(maximum, CanonicalAbi.LiftString(Encoding.UTF8.GetBytes(maximum)));
-        Assert.Throws<FormatException>(() => CanonicalAbi.LiftString(Encoding.UTF8.GetBytes(maximum + "a")));
+        FormatException liftError = Assert.Throws<FormatException>(() => CanonicalAbi.LiftString(Encoding.UTF8.GetBytes(maximum + "a")));
+        Assert.Equal("string too long", liftError.Message);
     }
 }
