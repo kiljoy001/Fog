@@ -5,6 +5,7 @@ using Xunit;
 namespace NinePSharp.Fog.ProcessGrains.Tests;
 
 /// <summary>PG-040 to PG-044: WASM programs run through the process grain's own exec path.</summary>
+[Collection("wasm-helpers")]
 public sealed class WasmProcessGrainTests
 {
     [Fact]
@@ -108,7 +109,7 @@ public sealed class WasmProcessGrainTests
         }
         finally
         {
-            WasmHelper.KillAll();
+            await WasmHelper.KillAllAsync();
             await cluster.StopAsync();
         }
     }
@@ -137,7 +138,7 @@ public sealed class WasmProcessGrainTests
         }
         finally
         {
-            WasmHelper.KillAll();
+            await WasmHelper.KillAllAsync();
             await cluster.StopAsync();
         }
     }
@@ -159,7 +160,7 @@ public sealed class WasmProcessGrainTests
         }
         finally
         {
-            WasmHelper.KillAll();
+            await WasmHelper.KillAllAsync();
             await cluster.StopAsync();
         }
     }
@@ -231,7 +232,7 @@ public sealed class WasmProcessGrainTests
         }
         finally
         {
-            WasmHelper.KillAll();
+            await WasmHelper.KillAllAsync();
             await cluster.StopAsync();
         }
     }
@@ -253,7 +254,7 @@ public sealed class WasmProcessGrainTests
         }
         finally
         {
-            WasmHelper.KillAll();
+            await WasmHelper.KillAllAsync();
             await cluster.StopAsync();
         }
     }
@@ -288,7 +289,7 @@ public sealed class WasmProcessGrainTests
         }
         finally
         {
-            WasmHelper.KillAll();
+            await WasmHelper.KillAllAsync();
             await cluster.StopAsync();
         }
     }
@@ -318,7 +319,7 @@ public sealed class WasmProcessGrainTests
         }
         finally
         {
-            WasmHelper.KillAll();
+            await WasmHelper.KillAllAsync();
             await cluster.StopAsync();
         }
     }

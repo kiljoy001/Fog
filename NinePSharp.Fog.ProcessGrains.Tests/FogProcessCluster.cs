@@ -278,23 +278,28 @@ public sealed class FogProcessCluster
         }
     }
 
-    /// <summary>Waits for a workspace file to appear, polling the observable condition.</summary>
-    public async Task<string> WaitForWorkspaceAsync(string name, TimeSpan timeout)
+    /// <summary>Waits for a workspace file to hold the expected text, polling the observable condition.</summary>
+    public async Task<string> WaitForWorkspaceAsync(string name, string expected, TimeSpan timeout)
     {
         DateTime deadline = DateTime.UtcNow + timeout;
         while (DateTime.UtcNow < deadline)
         {
             try
             {
-                return await ReadWorkspaceAsync(name);
+                string content = await ReadWorkspaceAsync(name);
+                if (string.Equals(content, expected, StringComparison.Ordinal))
+                {
+                    return content;
+                }
             }
             catch (FileNotFoundException)
             {
-                await Task.Delay(50);
             }
+
+            await Task.Delay(50);
         }
 
-        throw new FileNotFoundException(name);
+        throw new TimeoutException($"workspace file {name} did not become {expected} within {timeout}");
     }
 
     /// <summary>Reads a file through the process's namespace group.</summary>
@@ -433,7 +438,12 @@ public sealed class FogProcessCluster
                 WasmMode.WallLimit => new WasmLimits(WallTime: TimeSpan.FromSeconds(1)),
                 _ => null,
             };
-            services.AddSingleton<ExecLoader>(new WasmLoader(TimeProvider.System, limits, helper).LoadAsync);
+            services.AddSingleton<ExecLoader>(provider => new WasmLoader(
+                TimeProvider.System,
+                limits,
+                helper,
+                provider.GetRequiredService<ILocalSiloDetails>().SiloAddress.ToString()).LoadAsync);
+            services.AddSingleton<IProcessHelperReaper, WasmHelperReaper>();
             if (mode == WasmMode.FailureFault)
             {
                 services.AddSingleton<IProcessFailureNotifier, FaultOnceNotifier>();

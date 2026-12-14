@@ -16,31 +16,99 @@ namespace NinePSharp.Fog.Wasm;
 // it. The helper has no host path to the module or the guest's files.
 internal static class WasmHelper
 {
-    private static readonly System.Collections.Concurrent.ConcurrentDictionary<int, System.Diagnostics.Process> Running = new();
+    private static readonly System.Collections.Concurrent.ConcurrentDictionary<string, System.Collections.Concurrent.ConcurrentDictionary<int, System.Diagnostics.Process>> Running = new(StringComparer.Ordinal);
 
     // Test observation hook: the helpers this process started and has not reaped.
-    internal static IReadOnlyCollection<int> RunningIds => Running.Keys.ToArray();
+    internal static IReadOnlyCollection<int> RunningIds
+        => Running.Values.SelectMany(helpers => helpers.Keys).ToArray();
+
+    /// <summary>Gets the helper PIDs one owner still has, for silo-isolation tests.</summary>
+    internal static IReadOnlyCollection<int> RunningIdsOf(string owner)
+        => Running.TryGetValue(owner, out System.Collections.Concurrent.ConcurrentDictionary<int, System.Diagnostics.Process>? helpers)
+            ? helpers.Keys.ToArray()
+            : [];
 
     // Test teardown: a scenario that fails before its wait must not leave its helper behind.
-    public static void KillAll()
+    internal static async Task KillAllAsync()
     {
-        foreach (System.Diagnostics.Process helper in Running.Values)
+        foreach (string owner in Running.Keys.ToArray())
         {
             try
             {
-                helper.Kill(entireProcessTree: true);
-                helper.WaitForExit(1000);
+                await KillSiloAsync(owner, TimeSpan.FromSeconds(2));
             }
-            catch (InvalidOperationException)
+            catch (TimeoutException)
+            {
+            }
+            catch (OperationCanceledException)
             {
             }
         }
-
-        Running.Clear();
     }
 
-    public static async Task<string> RunAsync(KernelProcess process, byte[] image, IReadOnlyList<string> argv, string helperPath, WasmLimits? limits = null)
+    /// <summary>Kills every helper owned by one silo and waits for exit with a bound.</summary>
+    internal static async Task KillSiloAsync(string owner, TimeSpan timeout, CancellationToken cancellationToken = default)
     {
+        if (!Running.TryRemove(owner, out System.Collections.Concurrent.ConcurrentDictionary<int, System.Diagnostics.Process>? helpers))
+        {
+            return;
+        }
+
+        System.Diagnostics.Process[] killed = helpers.Values.ToArray();
+        foreach (System.Diagnostics.Process helper in killed)
+        {
+            Kill(helper);
+        }
+
+        Task exited = Task.WhenAll(killed.Select(helper => WaitForExitAsync(helper, cancellationToken)));
+        if (await Task.WhenAny(exited, Task.Delay(timeout, cancellationToken)) != exited)
+        {
+            throw new TimeoutException($"helpers owned by {owner} did not exit within {timeout}");
+        }
+
+        await exited;
+    }
+
+    internal static void AddRunning(string owner, System.Diagnostics.Process helper)
+        => Running.GetOrAdd(owner, _ => new System.Collections.Concurrent.ConcurrentDictionary<int, System.Diagnostics.Process>())[helper.Id] = helper;
+
+    internal static void RemoveRunning(string owner, int id)
+    {
+        if (Running.TryGetValue(owner, out System.Collections.Concurrent.ConcurrentDictionary<int, System.Diagnostics.Process>? helpers))
+        {
+            helpers.TryRemove(id, out _);
+            if (helpers.IsEmpty)
+            {
+                Running.TryRemove(owner, out _);
+            }
+        }
+    }
+
+    internal static void Kill(System.Diagnostics.Process helper)
+    {
+        try
+        {
+            helper.Kill(entireProcessTree: true);
+        }
+        catch (InvalidOperationException)
+        {
+        }
+    }
+
+    internal static async Task WaitForExitAsync(System.Diagnostics.Process helper, CancellationToken cancellationToken)
+    {
+        try
+        {
+            await helper.WaitForExitAsync(cancellationToken);
+        }
+        catch (InvalidOperationException)
+        {
+        }
+    }
+
+    internal static async Task<string> RunAsync(KernelProcess process, byte[] image, IReadOnlyList<string> argv, string helperPath, string owner, WasmLimits? limits = null, CancellationToken cancellationToken = default)
+    {
+        cancellationToken.ThrowIfCancellationRequested();
         string token = Convert.ToHexString(RandomNumberGenerator.GetBytes(16));
         var directories = new HeldDirectories(process);
         await directories.FindPreopensAsync();
@@ -71,7 +139,8 @@ internal static class WasmHelper
         }) ?? throw new SyscallException(Errors.BadExec);
         CloseNative(pair[1]);
         CloseNative(parentPipe[0]);
-        Running[helper.Id] = helper;
+        AddRunning(owner, helper);
+        using CancellationTokenRegistration cancellation = cancellationToken.Register(() => Kill(helper));
         process.SetReaper(async _ =>
         {
             try
@@ -101,7 +170,7 @@ internal static class WasmHelper
 
         string error = await errorTask;
         await exited;
-        Running.TryRemove(helper.Id, out _);
+        RemoveRunning(owner, helper.Id);
         CloseNative(parentPipe[1]);
         stop.Cancel();
         parent.Dispose();

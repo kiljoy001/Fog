@@ -211,7 +211,7 @@ public sealed class AffinityTests
             await cluster.ExecAsync(child, "/bin/spinwrite", ["spinwrite"]);
 
             Assert.Equal(TestSilo.Two, await cluster.SiloOf(child));
-            Assert.Equal("x", await cluster.WaitForWorkspaceAsync("once", TimeSpan.FromSeconds(10)));
+            Assert.Equal("x", await cluster.WaitForWorkspaceAsync("once", "x", TimeSpan.FromSeconds(10)));
 
             await cluster.KillSiloAsync(TestSilo.Two);
             Waitmsg message = await cluster.WaitAsync(parent).WaitAsync(TimeSpan.FromSeconds(30));
@@ -237,8 +237,6 @@ public sealed class AffinityTests
             AffinityRecordModel first = await cluster.RegisterAffinityAsync("console-1", TestSilo.Two);
             long parent = await cluster.SpawnAsync(0, RforkFlags.Proc, TestSilo.Three);
             long child = await cluster.SpawnAffineAsync(parent, RforkFlags.Fdg, "console-1", silo: null);
-            await cluster.InstallAsync(child, "/bin/spinwrite", Fixture("spinwrite.dis"));
-            await cluster.ExecAsync(child, "/bin/spinwrite", ["spinwrite"]);
             FogProcessState spawned = await Grain(cluster, child).GetStateAsync();
             Assert.Equal(first.Epoch, spawned.AffinityEpoch);
 

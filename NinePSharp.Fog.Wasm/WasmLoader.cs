@@ -5,25 +5,23 @@ namespace NinePSharp.Fog.Wasm;
 // exec's loader for WASM: the eight-byte preamble tells a core module from a component, and a file
 // that begins with the magic and is neither is refused as an invalid executable. The component form
 // is refused until the component layer lands in a later slice. The clock is the applications' time.
-public sealed class WasmLoader(TimeProvider clock, WasmLimits? limits = null, string? helperPath = null)
+public sealed class WasmLoader(TimeProvider clock, WasmLimits? limits = null, string? helperPath = null, string? owner = null)
 {
     // The largest image exec reads.
     public const int ImageLimit = 64 << 20;
 
     private readonly WasmAdmission? admission = limits is { } allowed && allowed.ConcurrentProcesses > 0 ? new WasmAdmission(allowed.ConcurrentProcesses) : null;
+    private readonly string helperOwner = owner ?? "local";
 
     /// <summary>
     /// Loads a WASM image for exec. Cancellation is the host's note to the process: a helper is
     /// reaped by the process reaper, and the Preview 1 runner has no point at which to notice it.
     /// </summary>
-    public ValueTask<ProgramMain?> LoadAsync(
+    public async ValueTask<ProgramMain?> LoadAsync(
         Process process,
         string path,
         ReadOnlyMemory<byte> header,
         CancellationToken cancellationToken)
-        => LoadAsync(process, path, header);
-
-    public async ValueTask<ProgramMain?> LoadAsync(Process process, string path, ReadOnlyMemory<byte> header)
     {
         WasmPreamble.Form form = WasmPreamble.Classify(header.Span);
         if (form == WasmPreamble.Form.None)
@@ -35,7 +33,7 @@ public sealed class WasmLoader(TimeProvider clock, WasmLimits? limits = null, st
         {
             byte[] image = await process.ReadImageAsync(path, ImageLimit);
             ProgramMain main = helperPath is not null
-                ? async (guest, argv) => guest.Exits(await WasmHelper.RunAsync(guest, image, argv, helperPath, limits))
+                ? async (guest, argv) => guest.Exits(await WasmHelper.RunAsync(guest, image, argv, helperPath, helperOwner, limits, cancellationToken))
                 : Preview1Module.Load(image, process, clock, limits).RunAsync;
             return admission is null ? main : async (guest, argv) =>
             {
@@ -57,7 +55,7 @@ public sealed class WasmLoader(TimeProvider clock, WasmLimits? limits = null, st
                 ComponentProfile.Validate(image);
                 if (helperPath is not null && image.CoreModules.Count > 0)
                 {
-                    return async (guest, argv) => guest.Exits(await WasmHelper.RunAsync(guest, image.CoreModules[0], argv, helperPath, limits));
+                    return async (guest, argv) => guest.Exits(await WasmHelper.RunAsync(guest, image.CoreModules[0], argv, helperPath, helperOwner, limits, cancellationToken));
                 }
 
                 return ComponentModule.Load(component).RunAsync;
@@ -70,4 +68,7 @@ public sealed class WasmLoader(TimeProvider clock, WasmLimits? limits = null, st
 
         throw new SyscallException(Errors.BadExec);
     }
+
+    public ValueTask<ProgramMain?> LoadAsync(Process process, string path, ReadOnlyMemory<byte> header)
+        => LoadAsync(process, path, header, CancellationToken.None);
 }

@@ -1,5 +1,7 @@
 using Microsoft.Extensions.DependencyInjection;
+using Orleans;
 using Orleans.Hosting;
+using Orleans.Runtime;
 
 namespace NinePSharp.Fog.ProcessGrains;
 
@@ -14,6 +16,7 @@ public static class ProcessGrainSiloExtensions
             services.AddSingleton<ISiloHealth, MembershipSiloHealth>();
             services.AddSingleton<IProcessFailureNotifier, ParentFailureNotifier>();
             services.AddSingleton<ISiloFailureSink, RegistrySiloFailureSink>();
+            services.AddSingleton<ILifecycleParticipant<ISiloLifecycle>, ProcessHelperReapParticipant>();
             services.AddHostedService<SiloFailureWatcher>();
         });
         return builder;
