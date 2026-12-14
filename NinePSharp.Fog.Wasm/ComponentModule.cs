@@ -22,8 +22,11 @@ internal sealed class ComponentModule
     {
         ComponentImage component = ComponentBinary.Read(image);
         ComponentProfile.Validate(component);
+
+        // Stryker disable once Block : with no core modules the loop adds no instance and no run, so the end of Load throws the same SyscallException(ComponentBinary.Invalid)
         if (component.CoreModules.Count == 0)
         {
+            // Stryker disable once Statement : with no core modules the loop adds no instance and no run, so the end of Load throws the same SyscallException(ComponentBinary.Invalid)
             throw new SyscallException(ComponentBinary.Invalid);
         }
 

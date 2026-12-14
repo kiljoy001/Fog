@@ -1,7 +1,11 @@
 using System.Buffers.Binary;
+using System.Reflection;
 using System.Text;
+using NinePSharp.Fog.Kernel;
 using NinePSharp.Fog.Wasm;
 using NinePSharp.Fog.Wasm.Tests.Support;
+using WebAssembly;
+using WebAssembly.Runtime;
 using Xunit;
 
 namespace NinePSharp.Fog.Wasm.Tests;
@@ -211,6 +215,79 @@ public sealed class ComponentBinaryTests
         var image = new ComponentImage([new ComponentSection(10, payload)], []);
 
         Assert.Equal(["abcd", "efgh"], image.Names);
+    }
+
+    [Fact]
+    public void LoadRefusesAProfileWithoutRun()
+    {
+        byte[] image = ComponentFixture.WithCore(CoreExporting("run"), run: "wasi:filesystem/types@0.2.0");
+
+        Assert.Throws<ComponentException>(() => ComponentModule.Load(image));
+    }
+
+    [Fact]
+    public void AnImportFromAnEmptyModuleNeedsAnAlias()
+    {
+        byte[] image = ComponentFixture.WithCores([CoreExporting("run"), CoreImporting(string.Empty, "x")]);
+
+        Assert.Throws<ComponentException>(() => ComponentModule.Load(image));
+    }
+
+    [Fact]
+    public void AnAliasWithTheWrongNameDoesNotLink()
+    {
+        byte[] image = [0x00, 0x61, 0x73, 0x6d, 0x0d, 0x00, 0x01, 0x00,
+            .. Section(1, Fixture("component-link-a")), .. Section(1, Fixture("component-link-b")),
+            .. Section(2, [0, 0, 0, 0]), .. Section(6, [0, 0, 0, 0, 3, 0, (byte)'b', (byte)'a', (byte)'d']),
+            .. Section(11, Strings("wasi:cli/run@0.2.12"))];
+
+        Assert.Throws<ComponentException>(() => ComponentModule.Load(image));
+    }
+
+    [Fact]
+    public void AnUnderscoreStartIsTheFallbackEntry()
+    {
+        ComponentModule module = ComponentModule.Load(ComponentFixture.WithCore(CoreExporting("_start")));
+
+        Assert.NotNull(module);
+    }
+
+    [Fact]
+    public async Task LoadKeepsTheFirstRunAndRunAsyncDisposesEveryInstance()
+    {
+        ComponentModule module = ComponentModule.Load(ComponentFixture.WithCores([CoreExporting("run"), CoreExporting("go")]));
+        FieldInfo field = typeof(ComponentModule).GetField("instances", BindingFlags.Instance | BindingFlags.NonPublic)!;
+        var instances = (IReadOnlyList<Instance<object>>)field.GetValue(module)!;
+        Assert.Equal(2, instances.Count);
+        Process process = await FogKernel.InMemory(new Dictionary<string, ProgramMain>()).BootAsync();
+
+        await Assert.ThrowsAsync<ExitException>(() => module.RunAsync(process, []));
+
+        Assert.Throws<ObjectDisposedException>(() =>
+        {
+            object exports = instances[0].Exports;
+            Assert.NotNull(exports);
+        });
+    }
+
+    private static byte[] CoreExporting(string name)
+    {
+        byte[] export = [1, (byte)name.Length, .. Encoding.ASCII.GetBytes(name), 0, 0];
+        return [0x00, 0x61, 0x73, 0x6d, 0x01, 0x00, 0x00, 0x00,
+            0x01, 0x04, 0x01, 0x60, 0x00, 0x00,
+            0x03, 0x02, 0x01, 0x00,
+            0x05, 0x03, 0x01, 0x00, 0x01,
+            .. Section(7, export),
+            0x0a, 0x04, 0x01, 0x02, 0x00, 0x0b];
+    }
+
+    private static byte[] CoreImporting(string module, string field)
+    {
+        byte[] import = [1, (byte)module.Length, .. Encoding.ASCII.GetBytes(module), (byte)field.Length, .. Encoding.ASCII.GetBytes(field), 0, 0];
+        return [0x00, 0x61, 0x73, 0x6d, 0x01, 0x00, 0x00, 0x00,
+            0x01, 0x04, 0x01, 0x60, 0x00, 0x00,
+            0x02, (byte)import.Length, .. import,
+            0x05, 0x03, 0x01, 0x00, 0x01];
     }
 
     private static byte[] Component(byte[] imports, byte[] exports)
