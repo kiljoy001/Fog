@@ -66,7 +66,7 @@ internal static class WasmHelper
             throw new TimeoutException($"helpers owned by {owner} did not exit within {timeout}");
         }
 
-        // Stryker disable once Statement : WhenAny already returned the completed exit task; this await has no observable effect
+        // Stryker disable once Statement : Kill(helper) runs before this wait; the wait observes the dead process (completed) or catches InvalidOperationException, so the completed exited task cannot fault here; AWaitOnACancelledTokenThrows covers the wait itself
         await exited;
     }
 
@@ -79,7 +79,7 @@ internal static class WasmHelper
         {
             helpers.TryRemove(id, out _);
 
-            // Stryker disable once Block : an empty owner entry is invisible and is removed on the next kill; no behavior change
+            // Stryker disable once Block : RunningIds and RunningIdsOf project helper ids, so an empty inner dictionary contributes nothing; KillSiloAsync/KillAllAsync remove the owner and iterate zero processes, and AddRunning reuses it
             if (helpers.IsEmpty)
             {
                 Running.TryRemove(owner, out _);
@@ -102,7 +102,6 @@ internal static class WasmHelper
     {
         try
         {
-            // Stryker disable once Statement : the helper is killed first; awaiting its exit is a completion barrier
             await helper.WaitForExitAsync(cancellationToken);
         }
         catch (InvalidOperationException)

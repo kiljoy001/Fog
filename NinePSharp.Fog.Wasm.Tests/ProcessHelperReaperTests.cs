@@ -33,6 +33,17 @@ public sealed class ProcessHelperReaperTests
     }
 
     [Fact]
+    public async Task AWaitOnACancelledTokenThrows()
+    {
+        using OsProcess helper = StartSleep();
+        using var cancellation = new CancellationTokenSource();
+        cancellation.Cancel();
+
+        await Assert.ThrowsAnyAsync<OperationCanceledException>(
+            () => WasmHelper.WaitForExitAsync(helper, cancellation.Token));
+    }
+
+    [Fact]
     public async Task KillingAnOwnerWithNoHelpersReturns()
     {
         await WasmHelper.KillSiloAsync("missing-owner-" + Guid.NewGuid().ToString("N"), TimeSpan.FromSeconds(1));
