@@ -25,6 +25,25 @@ public sealed class Preview1HostTests
         => Assert.Equal(Errors.NoSpace, "file system full");
 
     [Fact]
+    public async Task PreopensComeInDescriptorOrder()
+    {
+        Process process = await FogKernel.InMemory(new Dictionary<string, ProgramMain>()).BootAsync();
+        int first = await process.CreateAsync(
+            "/tmp/first",
+            NinePConstants.OREAD,
+            (uint)NinePConstants.FileMode9P.DMDIR | 0b111_111_111);
+        int second = await process.CreateAsync(
+            "/tmp/second",
+            NinePConstants.OREAD,
+            (uint)NinePConstants.FileMode9P.DMDIR | 0b111_111_111);
+        var directories = new HeldDirectories(process);
+
+        await directories.FindPreopensAsync();
+
+        Assert.Equal([(first, "/tmp/first"), (second, "/tmp/second")], directories.Preopens);
+    }
+
+    [Fact]
     public async Task SchedYieldConsumesAHostCall()
     {
         using var memory = new UnmanagedMemory(1, 1);
