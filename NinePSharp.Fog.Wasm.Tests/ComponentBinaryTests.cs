@@ -154,6 +154,65 @@ public sealed class ComponentBinaryTests
         Assert.Throws<ComponentException>(() => ComponentProfile.Validate(image));
     }
 
+    [Fact]
+    public void AnAliasMayHaveAnEmptyNameAtTheSectionEnd()
+    {
+        var image = new ComponentImage([new ComponentSection(6, [0, 0, 0, 0, 0, 0])], []);
+
+        Assert.Equal([(0u, string.Empty)], image.Aliases);
+    }
+
+    [Fact]
+    public void AnAliasShorterThanItsHeaderIsRefused()
+    {
+        var image = new ComponentImage([new ComponentSection(6, [0, 0, 0, 0])], []);
+
+        Assert.Throws<ComponentException>(() => image.Aliases);
+    }
+
+    [Fact]
+    public void AnAliasNameMayEndAtTheSectionEnd()
+    {
+        var image = new ComponentImage([new ComponentSection(6, [0, 0, 0, 0, 2, 0, (byte)'a', (byte)'b'])], []);
+
+        Assert.Equal([(0u, "ab")], image.Aliases);
+    }
+
+    [Fact]
+    public void AnAliasNamePastTheSectionIsRefused()
+    {
+        var image = new ComponentImage([new ComponentSection(6, [0, 0, 0, 0, 10, 0, 0])], []);
+
+        Assert.Throws<ComponentException>(() => image.Aliases);
+    }
+
+    [Fact]
+    public void AnInstanceNeedsFourBytes()
+    {
+        var image = new ComponentImage([new ComponentSection(2, [1, 2, 3])], []);
+
+        Assert.Throws<ComponentException>(() => image.Instances);
+    }
+
+    [Fact]
+    public void ANameIncludesSpacesAndTildesAtThePrintableBounds()
+    {
+        var image = new ComponentImage(
+            [new ComponentSection(10, [0x20, 0x20, 0x20, 0x20, 0x7e, 0x7e, 0x7e, 0x7e])],
+            []);
+
+        Assert.Equal(["    ~~~~"], image.Names);
+    }
+
+    [Fact]
+    public void ANameOfExactlyFourCharactersYieldsInTheMiddleAndAtTheEnd()
+    {
+        byte[] payload = [(byte)'a', (byte)'b', (byte)'c', (byte)'d', 0, (byte)'e', (byte)'f', (byte)'g', (byte)'h'];
+        var image = new ComponentImage([new ComponentSection(10, payload)], []);
+
+        Assert.Equal(["abcd", "efgh"], image.Names);
+    }
+
     private static byte[] Component(byte[] imports, byte[] exports)
         => [0x00, 0x61, 0x73, 0x6d, 0x0d, 0x00, 0x01, 0x00, .. Section(10, imports), .. Section(11, exports)];
 

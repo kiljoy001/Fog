@@ -47,6 +47,8 @@ internal sealed record ComponentImage(IReadOnlyList<ComponentSection> Sections, 
             {
                 text.Append((char)value);
             }
+
+            // Stryker disable once Equality : when the text is empty this branch only clears the already-empty builder, so no yielded name differs
             else if (text.Length > 0)
             {
                 if (text.Length >= 4)
