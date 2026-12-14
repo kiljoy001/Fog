@@ -1,3 +1,4 @@
+using System.Text;
 using NinePSharp.Fog.Kernel;
 using Xunit;
 
@@ -328,15 +329,19 @@ public sealed class DisProcessGrainTests
         FogProcessCluster cluster = await FogProcessCluster.StartAsync();
         long parent = await cluster.SpawnAsync(0, RforkFlags.Proc, TestSilo.One);
         long child = await cluster.SpawnAsync(parent, RforkFlags.Fdg, TestSilo.Two);
-        await cluster.InstallAsync(child, "/bin/orclose", Fixture("orclose.dis"));
+        string path = "/tmp/s" + Guid.NewGuid().ToString("N")[..6];
+        byte[] image = Fixture("orclose.dis");
+        int at = image.AsSpan().IndexOf(Encoding.UTF8.GetBytes("/tmp/scratch"));
+        Assert.True(at >= 0, "the orclose image has no scratch path to substitute");
+        Encoding.UTF8.GetBytes(path).CopyTo(image, at);
+        await cluster.InstallAsync(child, "/bin/orclose", image);
         await cluster.ExecAsync(child, "/bin/orclose", ["orclose"]);
-        await Task.Delay(200);
-        Assert.True(await cluster.FileExistsAsync(child, "/tmp/scratch"));
+        await WaitForFileAsync(cluster, child, path, exists: true, TimeSpan.FromSeconds(10));
 
         Waitmsg message = await cluster.KillAsync(child);
+        await WaitForFileAsync(cluster, child, path, exists: false, TimeSpan.FromSeconds(10));
 
         Assert.Equal($"orclose {child}: kill", message.Message);
-        Assert.False(await cluster.FileExistsAsync(child, "/tmp/scratch"));
         await cluster.StopAsync();
     }
 
@@ -357,6 +362,22 @@ public sealed class DisProcessGrainTests
 
     private static IFogProcessGrain Grain(FogProcessCluster cluster, long pid)
         => cluster.GrainFactory.GetGrain<IFogProcessGrain>(pid.ToString(System.Globalization.CultureInfo.InvariantCulture));
+
+    private static async Task WaitForFileAsync(FogProcessCluster cluster, long pid, string path, bool exists, TimeSpan timeout)
+    {
+        DateTime deadline = DateTime.UtcNow + timeout;
+        while (DateTime.UtcNow < deadline)
+        {
+            if (await cluster.FileExistsAsync(pid, path) == exists)
+            {
+                return;
+            }
+
+            await Task.Delay(50);
+        }
+
+        Assert.Fail($"{path} was {(exists ? "not created" : "not removed")} within {timeout}");
+    }
 
     private static byte[] Fixture(string name)
         => File.ReadAllBytes(Path.Combine(AppContext.BaseDirectory, "Fixtures", name));
