@@ -1,5 +1,6 @@
 using System.Globalization;
 using System.Text;
+using Microsoft.Extensions.Logging;
 using NinePSharp.Constants;
 using NinePSharp.Fog.Kernel;
 using NinePSharp.Namespaces;
@@ -34,6 +35,7 @@ public sealed class FogProcessGrain : Grain, IFogProcessGrain
     private readonly IGrainContext context;
     private readonly IReadOnlyList<ExecLoader> loaders;
     private readonly IResourceOperations resources;
+    private readonly ILogger<FogProcessGrain> logger;
     private readonly object stdoutGate = new();
     private readonly List<string> secretNotes = [];
     private FogProcess? process;
@@ -52,12 +54,14 @@ public sealed class FogProcessGrain : Grain, IFogProcessGrain
         [PersistentState("fog-process")] IPersistentState<FogProcessState> state,
         IGrainContext context,
         IEnumerable<ExecLoader> loaders,
-        IResourceOperations resources)
+        IResourceOperations resources,
+        ILogger<FogProcessGrain> logger)
     {
         this.state = state;
         this.context = context;
         this.loaders = loaders.ToArray();
         this.resources = resources;
+        this.logger = logger;
     }
 
     private FogProcess Process => process ??= new FogProcess(state.State);
@@ -454,6 +458,8 @@ public sealed class FogProcessGrain : Grain, IFogProcessGrain
     /// <inheritdoc/>
     public override async Task OnDeactivateAsync(DeactivationReason reason, CancellationToken cancellationToken)
     {
+        logger.LogInformation("fog process {Pid} deactivating: {Reason}", state.State.Pid, reason);
+
         // Stryker disable once Statement : deactivation tears the activation down before the run's
         // continuation can write, so this only stops the VM touching it afterwards, which the
         // in-memory cluster cannot observe

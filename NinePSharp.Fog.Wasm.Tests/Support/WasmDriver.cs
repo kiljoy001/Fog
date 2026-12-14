@@ -18,5 +18,5 @@ public sealed class WasmDriver
     internal RamFs Store { get; set; } = null!;
 
     [AfterScenario]
-    public void KillHelpers() => WasmHelper.KillAll();
+    public async Task KillHelpersAsync() => await WasmHelper.KillAllAsync();
 }
