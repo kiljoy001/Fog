@@ -1121,6 +1121,10 @@ public sealed partial class Process
         {
             reaper = helper;
             note = reapNote;
+            if (note is null && notes.Remove("kill"))
+            {
+                reapNote = note = "kill";
+            }
         }
 
         if (note is not null)

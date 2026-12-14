@@ -5,6 +5,26 @@ namespace NinePSharp.Fog.Kernel.Tests;
 public sealed class ReapTests
 {
     [Fact]
+    public async Task AKillNoteBeforeTheReaperIsRegisteredReapsWhenItRegisters()
+    {
+        Process init = await FogKernel.InMemory(new Dictionary<string, ProgramMain>()).BootAsync();
+        var fired = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+
+        Assert.True(init.PostNote("kill"));
+        Assert.False(init.IsReaped());
+
+        init.SetReaper(note =>
+        {
+            Assert.Equal("kill", note);
+            fired.SetResult();
+            return Task.CompletedTask;
+        });
+
+        await fired.Task.WaitAsync(TimeSpan.FromSeconds(1));
+        Assert.True(init.IsReaped());
+    }
+
+    [Fact]
     public async Task SettingTheReaperAfterAReapRunsItAtOnce()
     {
         Process init = await FogKernel.InMemory(new Dictionary<string, ProgramMain>()).BootAsync();
