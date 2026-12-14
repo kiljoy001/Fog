@@ -24,6 +24,7 @@ internal sealed class ComponentModule
         ComponentProfile.Validate(component);
         if (component.CoreModules.Count == 0)
         {
+            // Stryker disable once Statement : with no core module there is no run export either, so the final run check refuses it with the same status
             throw new SyscallException(ComponentBinary.Invalid);
         }
 
