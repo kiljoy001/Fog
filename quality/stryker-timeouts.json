@@ -2534,5 +2534,21 @@
     "commit": "2ca03650e89baa248f34636e00f55fed41a5b88d",
     "print": "1eed4b8b783dfc6e",
     "reason": "reviewed timeout on the merged main; the mutant loops until the test host timeout"
+  },
+  {
+    "file": "CanonicalMemory.cs",
+    "mutator": "Arithmetic mutation",
+    "line": "bytes.CopyTo(new Span<byte>((byte*)memory.Start + pointer, bytes.Length));",
+    "commit": "c9bc89e1a14b6496cb3382c4e1546ba51032045f",
+    "print": "a4cd2e1f662ee00b",
+    "reason": "the mutated pointer arithmetic makes the copy address unreadable, so the test host ends only at its timeout"
+  },
+  {
+    "file": "ComponentBinary.cs",
+    "mutator": "PostIncrementExpression to PostDecrementExpression mutation",
+    "line": "byte id = image[at++];",
+    "commit": "c9bc89e1a14b6496cb3382c4e1546ba51032045f",
+    "print": "a250eac76bd8ccad",
+    "reason": "the decrement walks at back over the header without end, so the mutant only ends by timing out"
   }
 ]

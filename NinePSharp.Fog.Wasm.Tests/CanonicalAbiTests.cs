@@ -92,4 +92,14 @@ public sealed class CanonicalAbiTests
         Assert.Equal(8, lowered.Length);
         Assert.Equal(0u, System.Buffers.Binary.BinaryPrimitives.ReadUInt32LittleEndian(lowered.AsSpan(4)));
     }
+
+    [Fact]
+    public void EveryOtherRefusalNamesItsReason()
+    {
+        Assert.Equal("bad stream-error", Assert.Throws<FormatException>(() => CanonicalAbi.LowerStreamResult(false, 2)).Message);
+        Assert.Equal("stream result needs two bytes", Assert.Throws<FormatException>(() => CanonicalAbi.LiftStreamResult([0])).Message);
+        Assert.Equal("ok stream result carries an error", Assert.Throws<FormatException>(() => CanonicalAbi.LiftStreamResult([0, 1])).Message);
+        Assert.Equal("result needs eight bytes", Assert.Throws<FormatException>(() => CanonicalAbi.LiftResult(new byte[4])).Message);
+        Assert.Equal("ok result carries a payload", Assert.Throws<FormatException>(() => CanonicalAbi.LiftResult([0, 0, 0, 0, 1, 0, 0, 0])).Message);
+    }
 }

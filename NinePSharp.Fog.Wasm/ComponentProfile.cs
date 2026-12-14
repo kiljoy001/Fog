@@ -74,11 +74,14 @@ internal static class ComponentProfile
     private static void CheckVersion(string name)
     {
         int at = name.IndexOf("@0.", StringComparison.Ordinal);
+
+        // Stryker disable once Equality : a wasi interface name cannot start with the version marker, so at is -1 or past zero
         if (at < 0)
         {
             return;
         }
 
+        // Stryker disable once Arithmetic : one character earlier only changes the first part, never the minor or patch
         string[] parts = name[(at + 1)..].Split('.');
         if (parts.Length < 3
             || !int.TryParse(parts[1], NumberStyles.None, CultureInfo.InvariantCulture, out int minor)

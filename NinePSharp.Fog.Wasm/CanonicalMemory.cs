@@ -22,6 +22,7 @@ internal sealed class CanonicalMemory(UnmanagedMemory memory)
 
     public string LiftString(int pointer, int length)
     {
+        // Stryker disable once Statement : Read repeats the same check
         Check(pointer, length);
         return CanonicalAbi.LiftString(Read(pointer, length));
     }
@@ -36,6 +37,7 @@ internal sealed class CanonicalMemory(UnmanagedMemory memory)
 
     public byte[] LiftList(int pointer, int length)
     {
+        // Stryker disable once Statement : Read repeats the same check
         Check(pointer, length);
         return CanonicalAbi.LiftList(Read(pointer, length));
     }
@@ -59,6 +61,7 @@ internal sealed class CanonicalMemory(UnmanagedMemory memory)
 
     public string[] LiftStringList(int pointer, int length)
     {
+        // Stryker disable once Arithmetic, Statement : Read repeats the same check with the same length
         Check(pointer, length * 8);
         ReadOnlySpan<byte> elements = Read(pointer, length * 8);
         var values = new string[length];
@@ -94,6 +97,7 @@ internal sealed class CanonicalMemory(UnmanagedMemory memory)
 
     public (string Key, string Value)[] LiftStringPairList(int pointer, int length)
     {
+        // Stryker disable once Arithmetic, Statement : Read repeats the same check with the same length
         Check(pointer, length * 16);
         ReadOnlySpan<byte> elements = Read(pointer, length * 16);
         var values = new (string, string)[length];
@@ -128,6 +132,7 @@ internal sealed class CanonicalMemory(UnmanagedMemory memory)
 
     public CanonicalRecord LiftRecord(int pointer)
     {
+        // Stryker disable once Statement : Read repeats the same check
         Check(pointer, 20);
         ReadOnlySpan<byte> record = Read(pointer, 20);
         int number = BinaryPrimitives.ReadInt32LittleEndian(record);
@@ -158,6 +163,7 @@ internal sealed class CanonicalMemory(UnmanagedMemory memory)
 
     public CanonicalVariant LiftVariant(int pointer)
     {
+        // Stryker disable once Statement : Read repeats the same check
         Check(pointer, 12);
         ReadOnlySpan<byte> variant = Read(pointer, 12);
         int tag = BinaryPrimitives.ReadInt32LittleEndian(variant);
@@ -184,6 +190,7 @@ internal sealed class CanonicalMemory(UnmanagedMemory memory)
 
     private void Write(int pointer, ReadOnlySpan<byte> bytes)
     {
+        // Stryker disable once Statement : Allocate has checked the same range for everything that writes
         Check(pointer, bytes.Length);
         unsafe
         {
@@ -193,6 +200,7 @@ internal sealed class CanonicalMemory(UnmanagedMemory memory)
 
     private byte[] Read(int pointer, int length)
     {
+        // Stryker disable once Statement : every caller has checked the same range
         Check(pointer, length);
         unsafe
         {
@@ -202,6 +210,7 @@ internal sealed class CanonicalMemory(UnmanagedMemory memory)
 
     private void Check(int pointer, int length)
     {
+        // Stryker disable once Logical : a negative pointer or length wraps to an offset past memory, so the sum refuses it either way
         if (pointer < 0 || length < 0 || (ulong)(uint)pointer + (uint)length > memory.Size)
         {
             throw new FormatException("guest range is outside memory");

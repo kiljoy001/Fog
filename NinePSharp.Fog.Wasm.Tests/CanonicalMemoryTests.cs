@@ -113,7 +113,8 @@ public sealed class CanonicalMemoryTests
 
         Assert.Equal(new CanonicalVariant(1, "bad"), canonical.LiftVariant(pointer));
         memory.Fill(8192u, 2u, 4u);
-        Assert.Throws<FormatException>(() => canonical.LiftVariant(8192));
+        Assert.Equal("bad variant tag", Assert.Throws<FormatException>(() => canonical.LiftVariant(8192)).Message);
+        Assert.Equal("bad variant tag", Assert.Throws<FormatException>(() => canonical.LowerVariant(new CanonicalVariant(2, "bad"), (_, _, _, _) => 16384)).Message);
     }
 
     [Fact]

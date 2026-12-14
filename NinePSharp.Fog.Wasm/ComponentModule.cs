@@ -64,6 +64,7 @@ internal sealed class ComponentModule
 
     public async Task RunAsync(Process process, IReadOnlyList<string> argv)
     {
+        // Stryker disable once Block : the list only disposes the instances after the run, and freeing them changes nothing the run observes
         foreach (Instance<object> instance in instances)
         {
             // Stryker disable once Statement : the list only disposes the instances after the run, and freeing them changes nothing the run observes

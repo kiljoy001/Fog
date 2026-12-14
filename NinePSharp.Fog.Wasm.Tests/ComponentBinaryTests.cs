@@ -35,7 +35,7 @@ public sealed class ComponentBinaryTests
     [Fact]
     public void AComponentWithoutRunIsRefused()
     {
-        ComponentImage image = ComponentBinary.Read(Component(Strings("wasi:io/streams@0.2.0"), Strings("wasi:io/streams@0.2.0")));
+        ComponentImage image = ComponentBinary.Read(Component(Strings("wasi:cli/environment@0.2.0"), Strings("wasi:cli/environment@0.2.0")));
 
         Assert.Throws<ComponentException>(() => ComponentProfile.Validate(image));
     }
@@ -214,6 +214,68 @@ public sealed class ComponentBinaryTests
         byte[] image = [0x00, 0x61, 0x73, 0x6d, 0x0d, 0x00, 0x01, 0x00, .. Section(1, [0x00]), .. Section(11, Strings("wasi:cli/run@0.2.12"))];
 
         Assert.Throws<ComponentException>(() => ComponentProfile.Validate(ComponentBinary.Read(image)));
+    }
+
+    [Fact]
+    public void AGatedInterfaceIsRefused()
+    {
+        ComponentImage image = ComponentBinary.Read(Component(
+            Strings("wasi:cli/environment-async@0.2.0", "wasi:cli/run@0.2.12"),
+            Strings("wasi:cli/run@0.2.12")));
+
+        Assert.Throws<ComponentException>(() => ComponentProfile.Validate(image));
+    }
+
+    [Theory]
+    [InlineData("wasi:cli/environment@0.1.0")]
+    [InlineData("wasi:cli/environment@0.1.13")]
+    [InlineData("wasi:cli/environment@0.2.11")]
+    [InlineData("wasi:cli/environment@0.2.12")]
+    [InlineData("wasi:cli/environment@0.2.12.4")]
+    [InlineData("wasi:cli/environment@1.0.0")]
+    public void AnAcceptableVersionPasses(string name)
+    {
+        ComponentImage image = ComponentBinary.Read(Component(Strings(name, "wasi:cli/run@0.2.12"), Strings("wasi:cli/run@0.2.12")));
+
+        ComponentProfile.Validate(image);
+    }
+
+    [Theory]
+    [InlineData("wasi:cli/environment@0.3.0")]
+    [InlineData("wasi:cli/environment@0.2.13")]
+    [InlineData("wasi:cli/environment@0.x")]
+    public void AnUnacceptableVersionIsRefused(string name)
+    {
+        ComponentImage image = ComponentBinary.Read(Component(Strings(name, "wasi:cli/run@0.2.12"), Strings("wasi:cli/run@0.2.12")));
+
+        Assert.Throws<ComponentException>(() => ComponentProfile.Validate(image));
+    }
+
+    [Fact]
+    public void AnAliasWithNoNameFitsExactly()
+    {
+        byte[] preamble = [0x00, 0x61, 0x73, 0x6d, 0x0d, 0x00, 0x01, 0x00];
+        ComponentImage empty = ComponentBinary.Read([.. preamble, .. Section(6, [0, 0, 0, 0, 0, 0])]);
+
+        Assert.Equal([(0u, string.Empty)], empty.Aliases);
+    }
+
+    [Fact]
+    public void AComponentWithNoCoreModuleDoesNotLoad()
+    {
+        byte[] image = [0x00, 0x61, 0x73, 0x6d, 0x0d, 0x00, 0x01, 0x00, .. Section(11, Strings("wasi:cli/run@0.2.12"))];
+
+        var error = Assert.Throws<SyscallException>(() => ComponentModule.Load(image));
+
+        Assert.Equal(ComponentBinary.Invalid, error.Message);
+    }
+
+    [Fact]
+    public void ACoreStartOnlyModuleIsFoundAsTheEntry()
+    {
+        ComponentModule module = ComponentModule.Load(ComponentFixture.WithCore(Fixture("component-start-only")));
+
+        Assert.NotNull(module);
     }
 
     private static byte[] Component(byte[] imports, byte[] exports)
