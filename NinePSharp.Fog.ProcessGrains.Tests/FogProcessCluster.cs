@@ -60,6 +60,7 @@ public sealed class FogProcessCluster
         Admission,
         WallLimit,
         FailureFault,
+        RegistryFault,
     }
 
     /// <summary>Gets the cluster's grain factory, for the group-grain coverage tests.</summary>
@@ -85,6 +86,13 @@ public sealed class FogProcessCluster
     {
         FaultOnceNotifier.Reset();
         return StartCoreAsync(WasmMode.FailureFault);
+    }
+
+    /// <summary>Starts the silos with a silo-failure sink that fails for a test window.</summary>
+    public static Task<FogProcessCluster> StartWithRegistryFaultAsync()
+    {
+        FaultOnceSiloFailureSink.Reset();
+        return StartCoreAsync(WasmMode.RegistryFault);
     }
 
     /// <summary>Spawns a child and forces its grain onto the named silo.</summary>
@@ -266,6 +274,9 @@ public sealed class FogProcessCluster
             case WasmMode.FailureFault:
                 builder.AddSiloBuilderConfigurator<FailureFaultSiloConfigurator>();
                 break;
+            case WasmMode.RegistryFault:
+                builder.AddSiloBuilderConfigurator<RegistryFaultSiloConfigurator>();
+                break;
             case WasmMode.Helper:
                 builder.AddSiloBuilderConfigurator<WasmHelperSiloConfigurator>();
                 break;
@@ -314,6 +325,10 @@ public sealed class FogProcessCluster
             if (mode == WasmMode.FailureFault)
             {
                 services.AddSingleton<IProcessFailureNotifier, FaultOnceNotifier>();
+            }
+            else if (mode == WasmMode.RegistryFault)
+            {
+                services.AddSingleton<ISiloFailureSink, FaultOnceSiloFailureSink>();
             }
         });
     }
@@ -469,5 +484,10 @@ public sealed class FogProcessCluster
     private sealed class FailureFaultSiloConfigurator : ISiloConfigurator
     {
         public void Configure(ISiloBuilder siloBuilder) => ConfigureSilo(siloBuilder, WasmMode.FailureFault, siloBuilder.Configuration["FogTestCluster"] ?? "fog-tests");
+    }
+
+    private sealed class RegistryFaultSiloConfigurator : ISiloConfigurator
+    {
+        public void Configure(ISiloBuilder siloBuilder) => ConfigureSilo(siloBuilder, WasmMode.RegistryFault, siloBuilder.Configuration["FogTestCluster"] ?? "fog-tests");
     }
 }

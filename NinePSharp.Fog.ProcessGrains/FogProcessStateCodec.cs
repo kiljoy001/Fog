@@ -41,6 +41,7 @@ public static class FogProcessStateCodec
         writer.Write(state.StateVersion);
         WriteList(writer, state.Argv);
         WriteList(writer, state.Notes);
+        WritePids(writer, state.DeliveredWaitPids);
         WriteString(writer, state.RootProvider);
         WriteString(writer, state.RootDevice);
         writer.Write(state.RootPath);
@@ -100,6 +101,7 @@ public static class FogProcessStateCodec
                 StateVersion = reader.ReadInt32(),
                 Argv = ReadList(reader),
                 Notes = ReadList(reader),
+                DeliveredWaitPids = ReadPids(reader),
                 RootProvider = ReadRequiredString(reader),
                 RootDevice = ReadRequiredString(reader),
                 RootPath = reader.ReadUInt64(),
@@ -189,6 +191,39 @@ public static class FogProcessStateCodec
         }
 
         return (ProcessPhase)phase;
+    }
+
+    private static void WritePids(BinaryWriter writer, IReadOnlyList<long> pids)
+    {
+        if (pids.Count > MaxListItems)
+        {
+            throw new FogProcessStateFormatException("list too long");
+        }
+
+        writer.Write(pids.Count);
+        foreach (long pid in pids)
+        {
+            writer.Write(pid);
+        }
+    }
+
+    private static List<long> ReadPids(BinaryReader reader)
+    {
+        int count = reader.ReadInt32();
+
+        // Stryker disable once all : every refused count ends in the same format exception
+        if (count < 0 || count > MaxListItems)
+        {
+            throw new FogProcessStateFormatException("invalid list length");
+        }
+
+        var values = new List<long>(count);
+        for (int i = 0; i < count; i++)
+        {
+            values.Add(reader.ReadInt64());
+        }
+
+        return values;
     }
 
     private static List<string> ReadList(BinaryReader reader)

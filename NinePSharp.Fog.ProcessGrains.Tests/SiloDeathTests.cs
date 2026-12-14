@@ -98,7 +98,7 @@ public sealed class SiloDeathTests
             await Task.Delay(200);
 
             await cluster.KillSiloAsync(TestSilo.One);
-            await Task.Delay(300);
+            await WaitForAdoptedAsync(cluster.Supervisor, child);
             IFogProcessGrain childGrain = Grain(cluster, child);
             FogProcessState childState = await childGrain.GetStateAsync().WaitAsync(TimeSpan.FromSeconds(10));
             Assert.Equal(ProcessPhase.Running, childState.Phase);
@@ -225,6 +225,46 @@ public sealed class SiloDeathTests
         {
             await cluster.StopAsync();
         }
+    }
+
+    [Fact]
+    public async Task AFailedRegistryCallIsRetriedUntilTheSiloIsFailed()
+    {
+        FogProcessCluster cluster = await FogProcessCluster.StartWithRegistryFaultAsync();
+        try
+        {
+            long parent = await cluster.SpawnAsync(0, RforkFlags.Proc, TestSilo.One);
+            long child = await cluster.SpawnAsync(parent, RforkFlags.Fdg, TestSilo.Two);
+            await cluster.InstallAsync(child, "/bin/spin", Fixture("spin.dis"));
+            await cluster.ExecAsync(child, "/bin/spin", ["spin"]);
+            await Task.Delay(200);
+
+            FaultOnceSiloFailureSink.Arm(TimeSpan.FromSeconds(3));
+            await cluster.KillSiloAsync(TestSilo.Two);
+            Waitmsg message = await cluster.WaitAsync(parent).WaitAsync(TimeSpan.FromSeconds(30));
+
+            Assert.False(string.IsNullOrEmpty(message.Message), "the parent did not get the error after the registry retry");
+        }
+        finally
+        {
+            FaultOnceSiloFailureSink.Reset();
+            await cluster.StopAsync();
+        }
+    }
+
+    private static async Task WaitForAdoptedAsync(ISupervisorGrain supervisor, long child)
+    {
+        for (int attempt = 0; attempt < 100; attempt++)
+        {
+            if ((await supervisor.AdoptedAsync()).Contains(child))
+            {
+                return;
+            }
+
+            await Task.Delay(100);
+        }
+
+        Assert.Fail($"the supervisor did not adopt {child}");
     }
 
     private static IFogProcessGrain Grain(FogProcessCluster cluster, long pid)

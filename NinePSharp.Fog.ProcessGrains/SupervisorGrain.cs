@@ -17,6 +17,10 @@ public sealed class SupervisorState
     /// <summary>Gets or sets the observed terminal messages.</summary>
     [Id(1)]
     public List<FogWaitmsgModel> Waits { get; set; } = [];
+
+    /// <summary>Gets or sets the child PIDs whose exit was already delivered.</summary>
+    [Id(2)]
+    public List<long> DeliveredPids { get; set; } = [];
 }
 
 /// <summary>The supervisor that receives an orphan's eventual exit.</summary>
@@ -44,6 +48,12 @@ public sealed class SupervisorGrain : Grain, ISupervisorGrain
     public async Task DeliverWaitAsync(FogWaitmsgModel message)
     {
         ArgumentNullException.ThrowIfNull(message);
+        if (state.State.DeliveredPids.Contains(message.Pid))
+        {
+            return;
+        }
+
+        state.State.DeliveredPids.Add(message.Pid);
         state.State.Waits.Add(message);
         waits.Writer.TryWrite(message);
         await state.WriteStateAsync();

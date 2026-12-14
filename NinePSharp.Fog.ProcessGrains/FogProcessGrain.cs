@@ -173,11 +173,17 @@ public sealed class FogProcessGrain : Grain, IFogProcessGrain
     }
 
     /// <inheritdoc/>
-    public Task DeliverWaitAsync(FogWaitmsgModel message)
+    public async Task DeliverWaitAsync(FogWaitmsgModel message)
     {
         RequireSpawned();
+        if (state.State.DeliveredWaitPids.Contains(message.Pid))
+        {
+            return;
+        }
+
+        state.State.DeliveredWaitPids.Add(message.Pid);
         Process.Deliver(new Waitmsg(message.Pid, message.Message));
-        return Task.CompletedTask;
+        await state.WriteStateAsync();
     }
 
     /// <inheritdoc/>

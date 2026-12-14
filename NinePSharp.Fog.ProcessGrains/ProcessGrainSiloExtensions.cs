@@ -13,6 +13,7 @@ public static class ProcessGrainSiloExtensions
         {
             services.AddSingleton<ISiloHealth, MembershipSiloHealth>();
             services.AddSingleton<IProcessFailureNotifier, ParentFailureNotifier>();
+            services.AddSingleton<ISiloFailureSink, RegistrySiloFailureSink>();
             services.AddHostedService<SiloFailureWatcher>();
         });
         return builder;

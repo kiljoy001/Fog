@@ -78,6 +78,10 @@ public sealed class FogProcessState
     [Id(17)]
     public List<string> Notes { get; set; } = [];
 
+    /// <summary>Gets or sets the child PIDs whose wait was already delivered.</summary>
+    [Id(21)]
+    public List<long> DeliveredWaitPids { get; set; } = [];
+
     /// <summary>Gets or sets the namespace root provider.</summary>
     [Id(18)]
     public string RootProvider { get; set; } = string.Empty;
