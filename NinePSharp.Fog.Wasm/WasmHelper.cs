@@ -107,17 +107,29 @@ internal static class WasmHelper
         parent.Dispose();
         await stream.DisposeAsync();
         await serving.WaitAsync(TimeSpan.FromSeconds(5));
-        if (helper.ExitCode == 125 && error.StartsWith("wasm-limit: ", StringComparison.Ordinal))
+        return Status(process.IsReaped(), helper.ExitCode, error);
+    }
+
+    // The status of one helper run. A reaped process keeps kill whatever the helper's exit says;
+    // a late trap from a 9P call the reap interrupted must not replace it.
+    internal static string Status(bool reaped, int exitCode, string error)
+    {
+        if (reaped)
+        {
+            return "kill";
+        }
+
+        if (exitCode == 125 && error.StartsWith("wasm-limit: ", StringComparison.Ordinal))
         {
             return error["wasm-limit: ".Length..].TrimEnd();
         }
 
-        if (helper.ExitCode == 134 && error.StartsWith("wasm-trap: ", StringComparison.Ordinal))
+        if (exitCode == 134 && error.StartsWith("wasm-trap: ", StringComparison.Ordinal))
         {
             return error.TrimEnd();
         }
 
-        return process.IsReaped() ? "kill" : helper.ExitCode == 0 ? string.Empty : $"wasm-exit {helper.ExitCode}";
+        return exitCode == 0 ? string.Empty : $"wasm-exit {exitCode}";
     }
 
     private static async Task<IReadOnlyList<string>> EnvironmentAsync(KernelProcess process)
