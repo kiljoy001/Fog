@@ -1,3 +1,5 @@
+using NinePSharp.Constants;
+using NinePSharp.Messages;
 using Xunit;
 
 namespace NinePSharp.Fog.Kernel.Tests;
@@ -167,6 +169,24 @@ public sealed class LocalProcessTests
         Assert.Equal(init.Pid, first.ParentPid);
         Assert.Equal(500, orphan.ParentPid);
         Assert.Equal("orphan", orphan.Text);
+    }
+
+    [Fact]
+    public async Task ARootProcessGetsARootAndACurrentDirectoryOfItsOwn()
+    {
+        FogKernel kernel = FogKernel.InMemory(new Dictionary<string, ProgramMain>());
+        Process init = await kernel.BootAsync();
+        var host = new LocalProcessHost(kernel, []);
+        long pid = await host.SpawnAsync(Request(0));
+        Process child = kernel.Processes[pid];
+
+        Stat root = await child.StatAsync("/");
+        Stat dev = await child.StatAsync("dev");
+        int directory = await child.OpenAsync("dev", NinePConstants.OREAD);
+        await child.CloseAsync(directory);
+        Assert.True((root.Qid.Type & QidType.QTDIR) != 0);
+        Assert.Equal("dev", dev.Name);
+        Assert.NotEqual(init.Pid, child.Pid);
     }
 
     private static ProcessSpawnRequest Request(long parent) => new(
