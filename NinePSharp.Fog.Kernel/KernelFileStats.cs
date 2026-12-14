@@ -47,6 +47,7 @@ internal sealed class KernelFileStats(ProcessDevices devices) : IFileStatOperati
             return (device[0], 0);
         }
 
+        // Stryker disable once Equality : a device named only "#x" has no number to parse, and the empty rest gives 0 either way
         return (device[1], device.Length > 2 && uint.TryParse(device[2..], NumberStyles.None, CultureInfo.InvariantCulture, out uint number) ? number : 0);
     }
 

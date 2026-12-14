@@ -332,6 +332,8 @@ public sealed partial class Process
         try
         {
             ReadOnlyMemory<byte> data = await calls.PReadAsync(fd, offset, (uint)count, interruptible.Token);
+
+            // Stryker disable once Equality, Negate : every move of the descriptor's offset mirrors it into the sink, so an explicit offset of 0 reports the current one anyway
             if (offset < 0)
             {
                 await SinkOffsetAsync(fd);
@@ -362,6 +364,8 @@ public sealed partial class Process
         try
         {
             int written = (int)await calls.PWriteAsync(fd, offset, data, interruptible.Token);
+
+            // Stryker disable once Equality, Negate : every move of the descriptor's offset mirrors it into the sink, so an explicit offset of 0 reports the current one anyway
             if (offset < 0)
             {
                 await SinkOffsetAsync(fd);
