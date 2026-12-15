@@ -63,6 +63,25 @@ public sealed class SyncTests
     }
 
     [Fact]
+    public async Task APlainFileMadeExclusiveByWstatCanBeOpened()
+    {
+        (GefsServer server, Store _, MemoryDevice _) = NewServer();
+        using (server)
+        {
+            GefsFs files = server.Attach("main", "adm");
+            ResourceOperationContext context = Context();
+            ResourceOpenHandle created = await files.CreateAndOpenAsync(files.Root, "plain", 0b110_110_110, NinePConstants.ORDWR, context, CancellationToken.None);
+            await files.WStatOpenAsync(created, ResourceWStat.Unchanged() with { Mode = 0x20000000u | 0b110_110_110 }, context, CancellationToken.None);
+            ResourceHandle handle = (await files.WalkAsync(files.Root, "plain", CancellationToken.None))!;
+
+            ResourceOpenHandle second = await files.OpenAsync(handle, NinePConstants.OREAD, context, CancellationToken.None);
+
+            await files.ClunkAsync(second, context, CancellationToken.None);
+            await files.ClunkAsync(created, context, CancellationToken.None);
+        }
+    }
+
+    [Fact]
     public async Task SyncCommitsAndWrapsACommitFailure()
     {
         (GefsServer server, Store store, MemoryDevice device) = NewServer();
