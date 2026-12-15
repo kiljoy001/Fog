@@ -66,6 +66,7 @@ internal static class WasmHelper
             throw new TimeoutException($"helpers owned by {owner} did not exit within {timeout}");
         }
 
+        // Stryker disable once Statement : Kill(helper) runs before this wait; the wait observes the dead process (completed) or catches InvalidOperationException, so the completed exited task cannot fault here; AWaitOnACancelledTokenThrows covers the wait itself
         await exited;
     }
 
@@ -77,6 +78,8 @@ internal static class WasmHelper
         if (Running.TryGetValue(owner, out System.Collections.Concurrent.ConcurrentDictionary<int, System.Diagnostics.Process>? helpers))
         {
             helpers.TryRemove(id, out _);
+
+            // Stryker disable once Block : RunningIds and RunningIdsOf project helper ids, so an empty inner dictionary contributes nothing; KillSiloAsync/KillAllAsync remove the owner and iterate zero processes, and AddRunning reuses it
             if (helpers.IsEmpty)
             {
                 Running.TryRemove(owner, out _);
@@ -106,7 +109,7 @@ internal static class WasmHelper
         }
     }
 
-    internal static async Task<string> RunAsync(KernelProcess process, byte[] image, IReadOnlyList<string> argv, string helperPath, string owner, WasmLimits? limits = null, CancellationToken cancellationToken = default)
+    internal static async Task<string> RunAsync(KernelProcess process, byte[] image, IReadOnlyList<string> argv, string helperPath, string owner, WasmLimits? limits = null, CancellationToken cancellationToken = default, Func<Stream, CancellationToken, Task>? serve = null)
     {
         cancellationToken.ThrowIfCancellationRequested();
         string token = Convert.ToHexString(RandomNumberGenerator.GetBytes(16));
@@ -115,15 +118,23 @@ internal static class WasmHelper
         byte[] spec = Spec(image, argv, await EnvironmentAsync(process), directories.Preopens);
         int[] pair = SocketPair();
         int[] parentPipe = ParentPipe();
+
+        // Stryker disable once Statement : pipe(2) and socketpair(2) do not set FD_CLOEXEC on this target; the child-inherits tests prove the child got both descriptors
         ClearCloseOnExec(pair[1]);
+
+        // Stryker disable once Statement : the parent-pipe read end is created without FD_CLOEXEC on this target; the parent-pipe test proves the child got it
         ClearCloseOnExec(parentPipe[0]);
         Fcntl(parentPipe[1], 2, Fcntl(parentPipe[1], 1, 0) | 1);
+
+        // Stryker disable once Boolean : the Socket created from this handle owns and closes the same descriptor; ownsHandle only controls a second close
         using var parentHandle = new SafeSocketHandle((IntPtr)pair[0], ownsHandle: true);
         using var parent = new Socket(parentHandle);
+
+        // Stryker disable once Boolean : NetworkStream does not own the socket; the enclosing Socket does
         await using var stream = new NetworkStream(parent, ownsSocket: false);
         var server = new WasmNinePServer(process, spec, token, limits);
         using var stop = new CancellationTokenSource();
-        Task serving = server.ServeAsync(stream, stop.Token);
+        Task serving = serve is null ? server.ServeAsync(stream, stop.Token) : serve(stream, stop.Token);
 
         using var helper = StartHelper(HelperArguments(helperPath, pair[1], token, parentPipe[0]));
         CloseNative(pair[1]);
@@ -141,8 +152,13 @@ internal static class WasmHelper
         RemoveRunning(owner, helper.Id);
         CloseNative(parentPipe[1]);
         stop.Cancel();
+
+        // Stryker disable once Statement : Dispose is idempotent; the end-of-scope using var parent performs the same close, so this is only a timing difference; the serving tests show RunAsync waits for the serving task
         parent.Dispose();
+
+        // Stryker disable once Statement : Dispose is idempotent; the end-of-scope await using var stream performs the same close, so this is only a timing difference; the serving tests show RunAsync waits for the serving task
         await stream.DisposeAsync();
+
         await serving.WaitAsync(TimeSpan.FromSeconds(5));
         return Status(process.IsReaped(), helper.ExitCode, error);
     }
@@ -169,6 +185,23 @@ internal static class WasmHelper
         return exitCode == 0 ? string.Empty : $"wasm-exit {exitCode}";
     }
 
+    internal static void ClearCloseOnExec(int fd) => Fcntl(fd, 2, Fcntl(fd, 1, 0) & ~1);
+
+    internal static async Task<IReadOnlyList<string>> EnvironmentAsync(KernelProcess process)
+    {
+        int directory = await process.OpenAsync("/env", NinePConstants.OREAD);
+        var environment = new List<string>();
+        foreach (Stat entry in await process.DirReadAsync(directory))
+        {
+            int fd = await process.OpenAsync($"/env/{entry.Name}", NinePConstants.OREAD);
+            environment.Add($"{entry.Name}={Encoding.UTF8.GetString((await process.ReadAsync(fd, (int)entry.Length)).Span)}");
+            await process.CloseAsync(fd);
+        }
+
+        await process.CloseAsync(directory);
+        return environment;
+    }
+
     // The helper's arguments: its 9P socket, the token Attach must name, its pipe back to this
     // process, and this process's pid.
     private static string[] HelperArguments(string helperPath, int socket, string token, int parent)
@@ -193,6 +226,7 @@ internal static class WasmHelper
         {
             try
             {
+                // Stryker disable once Boolean : the helper is a single dotnet process and starts no child; process and tree kill are the same
                 helper.Kill(entireProcessTree: true);
             }
             catch (InvalidOperationException)
@@ -213,21 +247,6 @@ internal static class WasmHelper
         {
             await process.ReapAsync("timeout");
         }
-    }
-
-    private static async Task<IReadOnlyList<string>> EnvironmentAsync(KernelProcess process)
-    {
-        int directory = await process.OpenAsync("/env", NinePConstants.OREAD);
-        var environment = new List<string>();
-        foreach (Stat entry in await process.DirReadAsync(directory))
-        {
-            int fd = await process.OpenAsync($"/env/{entry.Name}", NinePConstants.OREAD);
-            environment.Add($"{entry.Name}={Encoding.UTF8.GetString((await process.ReadAsync(fd, (int)entry.Length)).Span)}");
-            await process.CloseAsync(fd);
-        }
-
-        await process.CloseAsync(directory);
-        return environment;
     }
 
     private static byte[] Spec(byte[] image, IReadOnlyList<string> argv, IReadOnlyList<string> environment, IReadOnlyList<(int Fd, string Name)> preopens)
@@ -279,8 +298,6 @@ internal static class WasmHelper
 
         return pair;
     }
-
-    private static void ClearCloseOnExec(int fd) => Fcntl(fd, 2, Fcntl(fd, 1, 0) & ~1);
 
     [DllImport("libc", EntryPoint = "pipe", SetLastError = true)]
     private static extern int PipeNative(int[] pair);

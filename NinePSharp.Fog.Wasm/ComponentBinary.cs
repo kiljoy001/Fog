@@ -20,6 +20,7 @@ internal static class ComponentBinary
         int at = Preamble.Length;
         while (at < image.Length)
         {
+            // Stryker disable once Update : decrementing at after reading id makes Leb128 consume the byte before it and return to the same id, so Read never advances and the mutant only times out
             byte id = image[at++];
             uint size = WasmBinary.Leb128(image, ref at);
             if (id > 11 || size > (uint)(image.Length - at))

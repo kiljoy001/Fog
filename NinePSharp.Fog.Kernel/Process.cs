@@ -653,6 +653,7 @@ public sealed partial class Process
             }
         }
 
+        // Stryker disable once String : the frame name is read only by NameOf, which places it before a slash and passes through Clean, so "/" and "" give the same rooted path
         var source = new NamespaceMountSource(NamespaceChannel.Restore([new ChannelFrame("/", tree.Root)]), NinePConstants.ORDWR, aname, closeAsync: () => CloseAsync(fd));
         bool mounted = false;
         try
@@ -1125,6 +1126,10 @@ public sealed partial class Process
         {
             reaper = helper;
             note = reapNote;
+            if (note is null && notes.Remove("kill"))
+            {
+                reapNote = note = "kill";
+            }
         }
 
         if (note is not null)

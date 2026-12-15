@@ -30,4 +30,47 @@ public sealed class SrvDeviceTests
         SrvDevice srv = (await FogKernel.InMemory(new Dictionary<string, ProgramMain>(), "glenda").BootAsync()).Kernel.Srv;
         await Assert.ThrowsAsync<NotSupportedException>(() => srv.CreateAsync(SrvDevice.Root, "x", false, default).AsTask());
     }
+
+    [Fact]
+    public async Task OpeningAMissingPostedPathIsShutDown()
+    {
+        SrvDevice srv = (await FogKernel.InMemory(new Dictionary<string, ProgramMain>(), "glenda").BootAsync()).Kernel.Srv;
+        var missing = new ResourceHandle(new ResourceIdentity(SrvDevice.Provider, "#s", 1ul << 2), QidType.QTFILE);
+
+        IOException error = await Assert.ThrowsAsync<IOException>(
+            () => srv.OpenAsync(missing, NinePConstants.OREAD, Context, default).AsTask());
+
+        Assert.Equal(Errors.Shutdown, error.Message);
+    }
+
+    [Fact]
+    public async Task WritingThirtyTwoBytesIsTooBig()
+    {
+        SrvDevice srv = (await FogKernel.InMemory(new Dictionary<string, ProgramMain>(), "glenda").BootAsync()).Kernel.Srv;
+        ResourceOpenHandle file = await srv.CreateAndOpenAsync(
+            SrvDevice.Root, "f", 0b110_110_110, NinePConstants.OWRITE, Context, default);
+
+        IOException error = await Assert.ThrowsAsync<IOException>(
+            () => srv.WriteAsync(file, 0, new byte[32], Context, default).AsTask());
+
+        Assert.Equal(Errors.TooBig, error.Message);
+    }
+
+    [Fact]
+    public async Task AFailedSecondPostReleasesItsDescriptorLease()
+    {
+        var files = new NinePSharp.Fog.Kernel.Tests.Support.OpenCounter();
+        var kernel = new FogKernel(new Dictionary<string, ProgramMain>(), files, files.Root, "none");
+        Process init = await kernel.BootAsync();
+        int srvFile = await init.CreateAsync("/srv/s", NinePConstants.OWRITE, 0b110_110_110);
+        int data = await init.CreateAsync("/tmp/f", NinePConstants.ORDWR, 0b110_110_110);
+        int before = files.Open;
+        byte[] number = System.Text.Encoding.ASCII.GetBytes(data.ToString(System.Globalization.CultureInfo.InvariantCulture));
+        await init.WriteAsync(srvFile, number);
+        await Assert.ThrowsAsync<SyscallException>(() => init.WriteAsync(srvFile, number).AsTask());
+
+        await init.CloseAsync(data);
+        await init.RemoveAsync("/srv/s");
+        Assert.Equal(before - 1, files.Open);
+    }
 }
