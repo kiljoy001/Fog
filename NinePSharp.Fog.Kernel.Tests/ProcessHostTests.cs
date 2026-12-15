@@ -1,5 +1,6 @@
 using System.Reflection;
 using NinePSharp.Fog.Kernel.Tests.Support;
+using NinePSharp.Namespaces;
 using Xunit;
 
 namespace NinePSharp.Fog.Kernel.Tests;
@@ -362,6 +363,7 @@ public sealed class ProcessHostTests
         kernel.Processes[0] = init;
         try
         {
+            Assert.Throws<KeyNotFoundException>(() => kernel.Table.Get(0));
             Process child = kernel.ProcessFactory.Create(kernel, 100, 0, Request(0).Groups, "glenda", "child");
 
             Assert.Null(VProcessParentId(child));
@@ -374,6 +376,24 @@ public sealed class ProcessHostTests
 
         Process withParent = kernel.ProcessFactory.Create(kernel, 101, init.Pid, Request(init.Pid).Groups, "glenda", "child");
         Assert.Same(init, ParentProcess(withParent));
+    }
+
+    [Fact]
+    public async Task FactoryChildSharesTheParentsNamespaceBindThroughItsGroup()
+    {
+        FogKernel kernel = FogKernel.InMemory(new Dictionary<string, ProgramMain>());
+        Process init = await kernel.BootAsync();
+        var parentGroups = new ProcessGroupIds("ns-bind", "fd-bind", "env-bind", init.Pid);
+        var otherGroups = new ProcessGroupIds("ns-other", "fd-other", "env-other", init.Pid);
+        Process parent = kernel.ProcessFactory.Create(kernel, 100, init.Pid, parentGroups, "glenda", "parent");
+        await parent.BindAsync("/dev", "/n", MountFlags.Replace);
+
+        Process sameGroup = kernel.ProcessFactory.Create(kernel, 101, parent.Pid, parentGroups, "glenda", "same");
+        Process otherGroup = kernel.ProcessFactory.Create(kernel, 102, parent.Pid, otherGroups, "glenda", "other");
+        ulong bound = (await parent.StatAsync("/dev")).Qid.Path;
+
+        Assert.Equal(bound, (await sameGroup.StatAsync("/n")).Qid.Path);
+        Assert.NotEqual(bound, (await otherGroup.StatAsync("/n")).Qid.Path);
     }
 
     [Fact]

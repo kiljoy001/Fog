@@ -56,9 +56,15 @@ internal sealed class ProcessDevices(Process caller, IResourceDataOperations fil
 
     // The kernel's device of the provider, the process's environment, or else the store's files.
     internal IResourceDataOperations Device(ResourceHandle handle)
-        => byProvider.Value.TryGetValue(handle.Identity.Provider, out IResourceDataOperations? device) ? device
-        : handle.Identity.Provider == caller.Environment.Provider ? caller.Environment
-        : files;
+    {
+        if (byProvider.Value.TryGetValue(handle.Identity.Provider, out IResourceDataOperations? device))
+        {
+            return device;
+        }
+
+        // Stryker disable once Conditional : Build adds caller.Environment.Provider to byProvider below, so no handle reaches this fallback through that provider; every other provider falls to files in both branches
+        return handle.Identity.Provider == caller.Environment.Provider ? caller.Environment : files;
+    }
 
     // Whether one of the kernel's own devices serves a provider, so a process with the group's
     // namespace keeps that device in this activation.

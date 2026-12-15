@@ -47,6 +47,7 @@ internal sealed class KernelFileStats(ProcessDevices devices) : IFileStatOperati
             return (device[0], 0);
         }
 
+        // Stryker disable once Equality : at length 2 device[2..] is empty and uint.TryParse fails, so > 2 and >= 2 both give device number 0
         return (device[1], device.Length > 2 && uint.TryParse(device[2..], NumberStyles.None, CultureInfo.InvariantCulture, out uint number) ? number : 0);
     }
 

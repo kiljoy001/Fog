@@ -1,3 +1,4 @@
+using System.Reflection;
 using NinePSharp.Constants;
 using NinePSharp.Fog.Kernel.Tests.Support;
 using NinePSharp.Namespaces;
@@ -283,9 +284,17 @@ public sealed class ProcessTests
     {
         var sink = new RecordingSink();
         Process init = await FogKernel.InMemory(new Dictionary<string, ProgramMain>(), descriptorSink: sink).BootAsync();
+        await init.ChdirAsync("/tmp");
         sink.Clear();
         int opened = await init.OpenAsync("/tmp", NinePConstants.OREAD);
         Assert.Contains(sink.Installs, entry => entry.Fd == opened && entry.Path == "/tmp" && entry.Mode == NinePConstants.OREAD && entry.Offset == 0 && !entry.CloseOnExec);
+        sink.Clear();
+        int relative = await init.OpenAsync(".", NinePConstants.OREAD);
+        Assert.Contains(sink.Installs, entry => entry.Fd == relative && entry.Path == "/tmp");
+        sink.Clear();
+        MethodInfo install = typeof(Process).GetMethod("SinkInstallAsync", BindingFlags.Instance | BindingFlags.NonPublic)!;
+        await (ValueTask)install.Invoke(init, [opened, null, NinePConstants.OREAD, 0L, false])!;
+        Assert.Contains(sink.Installs, entry => entry.Fd == opened && entry.Path is null);
         sink.Clear();
         int created = await init.CreateAsync("/tmp/sink", NinePConstants.ORDWR, 0b110_110_110);
         Assert.Contains(sink.Installs, entry => entry.Fd == created && entry.Path == "/tmp/sink" && entry.Mode == NinePConstants.ORDWR && entry.Offset == 0 && !entry.CloseOnExec);
@@ -372,10 +381,11 @@ public sealed class ProcessTests
         var fake = new ResourceHandle(new ResourceIdentity("fake", "#f", 0), QidType.QTDIR);
         VProcess vprocess = kernel.Table.CreateInitial(new NamespaceNavigator(new MountTable(), kernel.Files).Attach(fake));
         Process probe = kernel.CreateProcess(vprocess, null, "probe", "eve", 0);
+        int fd = await probe.OpenAsync("/", NinePConstants.OREAD);
 
-        NinePSharp.Messages.Stat stat = await probe.StatAsync("/");
+        NinePSharp.Messages.Stat stat = await probe.FStatAsync(fd);
 
-        Assert.Equal(0b100_100_100u, stat.Mode);
+        Assert.Equal((ushort)'f', stat.Type);
     }
 
     [Fact]
@@ -389,6 +399,45 @@ public sealed class ProcessTests
         int read = await init.OpenAsync("/env/beside", NinePConstants.OREAD);
 
         Assert.Equal("value", System.Text.Encoding.UTF8.GetString((await init.ReadAsync(read, 16)).Span));
+        await Assert.ThrowsAsync<SyscallException>(() => init.StatAsync("/beside").AsTask());
+    }
+
+    [Fact]
+    public async Task ExecLoadedClosesOnExecSetsTextArgsAndClearsNotify()
+    {
+        Process init = await FogKernel.InMemory(new Dictionary<string, ProgramMain>()).BootAsync();
+        int fd = await init.OpenAsync("/dev/null", NinePConstants.OREAD | NinePConstants.OCEXEC);
+        Func<string, bool> handler = _ => true;
+        init.Notify(handler);
+        string? text = null;
+        string? args = null;
+        Func<string, bool>? previous = handler;
+        bool closed = false;
+
+        ExitException error = await Assert.ThrowsAsync<ExitException>(() => init.ExecLoadedAsync(
+            async (process, _) =>
+            {
+                text = process.Text;
+                args = process.Args;
+                previous = process.Notify(null);
+                try
+                {
+                    await process.CloseAsync(fd);
+                }
+                catch (SyscallException)
+                {
+                    closed = true;
+                }
+            },
+            "/bin/tool",
+            ["tool", "arg"]));
+
+        Assert.Equal("tool", text);
+        Assert.Contains("tool", args, StringComparison.Ordinal);
+        Assert.Contains("arg", args, StringComparison.Ordinal);
+        Assert.Null(previous);
+        Assert.True(closed);
+        Assert.Equal("main", error.Message);
     }
 
     private static async Task<string> TextAsync(Process p, string path)
@@ -415,7 +464,7 @@ public sealed class ProcessTests
             => ValueTask.FromResult(new NamespaceWalkResult(channel, []));
 
         public ValueTask<ResourceOpenHandle> OpenAsync(NamespaceChannel channel, byte mode, ResourceOperationContext context, CancellationToken cancellationToken)
-            => throw new NotSupportedException();
+            => ValueTask.FromResult(new ResourceOpenHandle(channel.Current, "fake", mode, 0));
 
         public ValueTask<ReadOnlyMemory<byte>> ReadAsync(ResourceOpenHandle handle, ulong offset, uint count, CancellationToken cancellationToken)
             => throw new NotSupportedException();
@@ -430,7 +479,7 @@ public sealed class ProcessTests
             => ValueTask.FromResult(new ResourceStat(channel.Current, "fake", 0b100_100_100, 0, 0, 0, "eve", "eve", "eve"));
 
         public ValueTask<ResourceStat> StatAsync(ResourceOpenHandle handle, CancellationToken cancellationToken)
-            => throw new NotSupportedException();
+            => ValueTask.FromResult(new ResourceStat(handle.Resource, "fake", 0b100_100_100, 0, 0, 0, "eve", "eve", "eve"));
 
         public ValueTask<NamespaceCreateResult> CreateAndOpenAsync(NamespaceChannel channel, string name, uint permissions, byte mode, ResourceOperationContext context, CancellationToken cancellationToken)
             => throw new NotSupportedException();

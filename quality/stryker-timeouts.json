@@ -1579,8 +1579,8 @@
     "file": "Process.cs",
     "mutator": "UnaryMinusExpression to UnaryPlusExpression mutation",
     "line": "=> await PReadAsync(fd, count, -1, cancellationToken);",
-    "commit": "f466eef77d20",
-    "print": "42b5143e4d8e9340",
+    "commit": "b2c5e78",
+    "print": "1344bfd0723fc101",
     "reason": "a read at offset 1 gives the same bytes again, and a program reading to the end never meets it"
   },
   {
@@ -2294,5 +2294,13 @@
     "commit": "ff0528cfbd08",
     "print": "6c2d7190d4b6ad56",
     "reason": "lp never moves on, so a left list of two or more words keeps the loop going, adding a word each time round"
+  },
+  {
+    "file": "SrvDevice.cs",
+    "mutator": "Equality mutation",
+    "line": "while (b.Srv.Exists(sp => sp.Name == Number(path)));",
+    "commit": "b2c5e78",
+    "print": "c2f0904e48f96ebe",
+    "reason": "the duplicate-name probe matches every entry whose name differs from the new path, so once any posted name exists the loop advances path forever"
   }
 ]
