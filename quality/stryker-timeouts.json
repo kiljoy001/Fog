@@ -2302,5 +2302,13 @@
     "commit": "b2c5e78",
     "print": "c2f0904e48f96ebe",
     "reason": "the duplicate-name probe matches every entry whose name differs from the new path, so once any posted name exists the loop advances path forever"
+  },
+  {
+    "file": "Guest.cs",
+    "mutator": "Statement mutation",
+    "line": "new Thread(() => ended.SetResult(Run(start))).Start();",
+    "commit": "de4f647",
+    "print": "f2fa05301a0c1172",
+    "reason": "dropping the thread start leaves the guest never run and ended.Task never completed, so every waiting WASM process hangs forever"
   }
 ]
