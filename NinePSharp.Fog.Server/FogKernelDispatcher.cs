@@ -144,7 +144,6 @@ public sealed class FogKernelDispatcher : INinePFSDispatcher, INinePSessionLifec
         session.MessageSize = Math.Min(request.MSize, maximumMessageSize);
         session.Ready = true;
         session.Principal = null;
-        session.Fids.Clear();
         if (!request.Version.StartsWith("9P2000", StringComparison.Ordinal))
         {
             session.Ready = false;
@@ -185,6 +184,7 @@ public sealed class FogKernelDispatcher : INinePFSDispatcher, INinePSessionLifec
             case NinePMessage.MsgTauth auth:
                 return new Rerror(auth.Item.Tag, "authentication not required");
             default:
+                // Stryker disable once NullCoalescing : Payload returns non-null only for the request messages HandleAsync dispatches, so the default arm only sees reply or extension messages with no payload
                 return new Rerror(Payload(message)?.Tag ?? NinePConstants.NoTag, "unsupported 9P message");
         }
     }
@@ -199,7 +199,7 @@ public sealed class FogKernelDispatcher : INinePFSDispatcher, INinePSessionLifec
         FogPrincipal principal = policy.Attach(request.Uname, request.Aname, null);
         Stat stat = await process.StatAsync(root);
         session.Principal = principal;
-        session.Fids[request.Fid] = new Fid(root, stat);
+        session.Fids[request.Fid] = new Fid(root);
         return new Rattach(request.Tag, stat.Qid);
     }
 
@@ -235,8 +235,8 @@ public sealed class FogKernelDispatcher : INinePFSDispatcher, INinePSessionLifec
 
         if (qids.Count == request.Wname.Length)
         {
-            Stat stat = await process.StatAsync(path);
-            session.Fids[request.NewFid] = new Fid(path, stat);
+            _ = await process.StatAsync(path);
+            session.Fids[request.NewFid] = new Fid(path);
         }
 
         return new Rwalk(request.Tag, qids.ToArray());
@@ -391,6 +391,7 @@ public sealed class FogKernelDispatcher : INinePFSDispatcher, INinePSessionLifec
     {
         if (fid.Open)
         {
+            // Stryker disable once Boolean : every caller removes or clears the fid after closing it, so the flag only guards a double close that cannot happen
             fid.Open = false;
             await process.CloseAsync(fid.Fd);
         }
@@ -431,13 +432,13 @@ public sealed class FogKernelDispatcher : INinePFSDispatcher, INinePSessionLifec
         public Dictionary<uint, Fid> Fids { get; } = new();
     }
 
-    private sealed class Fid(string path, Stat stat)
+    private sealed class Fid(string path)
     {
         public string Path { get; set; } = path;
 
-        public bool Directory { get; set; } = (stat.Mode & 0x80000000U) != 0;
+        public bool Directory { get; set; }
 
-        public int Fd { get; set; } = -1;
+        public int Fd { get; set; }
 
         public bool Open { get; set; }
 

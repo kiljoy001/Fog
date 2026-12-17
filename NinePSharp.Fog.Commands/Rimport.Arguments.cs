@@ -15,11 +15,11 @@ public static partial class Rimport
         ['C'] = (_, state) => state.Flag |= MountFlags.Cache,
         ['n'] = (_, _) => { },
         ['q'] = (_, state) => state.Quiet = true,
-        ['s'] = (arguments, state) => state.Service = Value(arguments, state, ServiceName),
-        ['u'] = (arguments, state) => state.User = Value(arguments, state, null),
-        ['k'] = (arguments, state) => state.Keyspec = Value(arguments, state, null),
+        ['s'] = (arguments, state) => state.Service = Value(arguments, ServiceName),
+        ['u'] = (arguments, state) => state.User = Value(arguments, null),
+        ['k'] = (arguments, state) => state.Keyspec = Value(arguments, null),
         ['p'] = (_, state) => state.Aan = true,
-        ['t'] = (arguments, state) => state.Timeout = TimeoutValue(arguments, state),
+        ['t'] = (arguments, state) => state.Timeout = TimeoutValue(arguments),
     };
 
     // ARGBEGIN's flags, the mount order, and the host, tree and mount point.
@@ -54,8 +54,7 @@ public static partial class Rimport
     // The last element of -s's name, as rimport names the /srv file.
     internal static string ServiceName(string service)
     {
-        int slash = service.LastIndexOf('/');
-        return slash < 0 ? service : service[(slash + 1)..];
+        return service[(service.LastIndexOf('/') + 1)..];
     }
 
     // auth_proxy's key: proto and role, then the user and any key pattern given.
@@ -84,28 +83,20 @@ public static partial class Rimport
             ? $"'{word.Replace("'", "''", StringComparison.Ordinal)}'"
             : word;
 
-    private static string Value(Arguments arguments, State state, Func<string, string>? map)
+    private static string Value(Arguments arguments, Func<string, string>? map)
     {
         string? value = arguments.Value();
         if (value is null)
         {
-            state.Usage = true;
             return string.Empty;
         }
 
         return map is null ? value : map(value);
     }
 
-    private static int TimeoutValue(Arguments arguments, State state)
+    private static int TimeoutValue(Arguments arguments)
     {
-        string? value = arguments.Value();
-        if (value is null)
-        {
-            state.Usage = true;
-            return 0;
-        }
-
-        _ = int.TryParse(value, out int timeout);
+        _ = int.TryParse(arguments.Value(), out int timeout);
         return timeout;
     }
 

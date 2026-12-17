@@ -33,10 +33,7 @@ public static partial class Rimport
     internal static async Task MainAsync(Process process, IReadOnlyList<string> argv, IRimportTransport transport)
     {
         Options options = Parse(argv);
-        if (!await CheckAsync(process, options))
-        {
-            return;
-        }
+        await CheckAsync(process, options);
 
         using var deadline = options.Timeout > 0 ? new CancellationTokenSource(TimeSpan.FromSeconds(options.Timeout)) : new CancellationTokenSource();
         Session? session = await ConnectAsync(process, options, transport, deadline.Token);
@@ -48,9 +45,8 @@ public static partial class Rimport
         process.Exits(null);
     }
 
-    // Usage and -p end the command before any connection; both exit, so this only returns true for
-    // a command that can go on.
-    private static async Task<bool> CheckAsync(Process process, Options options)
+    // Usage and -p end the command before any connection; both exit.
+    private static async Task CheckAsync(Process process, Options options)
     {
         if (options.Usage)
         {
@@ -61,8 +57,6 @@ public static partial class Rimport
         {
             await FailAsync(process, options.Quiet, "rimport: -p: aan is not in this Fog", "aan");
         }
-
-        return true;
     }
 
     // Dial, authenticate through factotum, and start TLS on the connection; null when one of the
@@ -101,6 +95,8 @@ public static partial class Rimport
         catch (SyscallException error)
         {
             await FailAsync(process, options.Quiet, $"rimport: dial {options.Host}: {error.Message}", $"dial: {error.Message}");
+
+            // Stryker disable once all : FailAsync exits by throwing ExitException, so the fallback return is unreachable
             return -1;
         }
     }
@@ -153,21 +149,13 @@ public static partial class Rimport
         IRimportTransport transport,
         CancellationToken cancellationToken)
     {
-        if (!await SendScriptAsync(process, options, session, cancellationToken))
-        {
-            return;
-        }
-
+        await SendScriptAsync(process, options, session, cancellationToken);
         int sfd = process.InstallStream(session.Conversation);
-        if (!await PostServiceAsync(process, options, session, sfd))
-        {
-            return;
-        }
-
+        await PostServiceAsync(process, options, session, sfd);
         await MountAsync(process, options, sfd, transport);
     }
 
-    private static async Task<bool> SendScriptAsync(Process process, Options options, Session session, CancellationToken cancellationToken)
+    private static async Task SendScriptAsync(Process process, Options options, Session session, CancellationToken cancellationToken)
     {
         byte[] bytes = Encoding.UTF8.GetBytes(Script(options.Tree));
         try
@@ -175,34 +163,30 @@ public static partial class Rimport
             await session.Conversation.WriteAsync(Encoding.UTF8.GetBytes($"{bytes.Length,7}\n"), cancellationToken);
             await session.Conversation.WriteAsync(bytes, cancellationToken);
             await session.Conversation.FlushAsync(cancellationToken);
-            return true;
         }
         catch (Exception error) when (error is IOException or OperationCanceledException)
         {
             await process.CloseAsync(session.Data);
             await FailAsync(process, options.Quiet, $"rimport: sendscript: {error.Message}", "sendscript");
-            return false;
         }
     }
 
-    private static async Task<bool> PostServiceAsync(Process process, Options options, Session session, int sfd)
+    private static async Task PostServiceAsync(Process process, Options options, Session session, int sfd)
     {
         if (options.Service.Length == 0)
         {
-            return true;
+            return;
         }
 
         try
         {
             await PostAsync(process, $"/srv/{options.Service}", sfd);
-            return true;
         }
         catch (SyscallException error)
         {
             session.Holder.Kill();
             await process.CloseAsync(sfd);
             await FailAsync(process, options.Quiet, $"rimport: {error.Message}", "srv");
-            return false;
         }
     }
 

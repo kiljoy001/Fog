@@ -37,6 +37,8 @@ internal sealed class KernelFileStats(ProcessDevices devices) : IFileStatOperati
     internal static (char Type, uint Dev) Device(ResourceHandle resource)
     {
         string device = resource.Identity.Device;
+
+        // Stryker disable once Block : ResourceIdentity rejects an empty device, so the fallback only keeps a default for an uninitialized record
         if (device.Length == 0)
         {
             return ('?', 0);

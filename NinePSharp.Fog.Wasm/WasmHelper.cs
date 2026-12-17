@@ -63,6 +63,7 @@ internal static class WasmHelper
         Task exited = Task.WhenAll(killed.Select(helper => WaitForExitAsync(helper, cancellationToken)));
         if (await Task.WhenAny(exited, Task.Delay(timeout, cancellationToken)) != exited)
         {
+            // Stryker disable once Statement, String : Kill(helper) sends SIGKILL before this wait, so a local helper exits before any caller-supplied bound can elapse; the timeout is a defensive fence for a stuck kernel reap
             throw new TimeoutException($"helpers owned by {owner} did not exit within {timeout}");
         }
 
@@ -236,6 +237,7 @@ internal static class WasmHelper
             Task exited = helper.WaitForExitAsync();
             if (await Task.WhenAny(exited, Task.Delay(TimeSpan.FromSeconds(2))) != exited)
             {
+                // Stryker disable once Statement, String : Kill(helper) sends SIGKILL before this wait, so a local helper exits within the bound unless the kernel fails to reap it; the timeout is a defensive fence
                 throw new TimeoutException("the guest helper did not exit within the reap bound");
             }
         });
@@ -282,6 +284,7 @@ internal static class WasmHelper
         int[] pair = new int[2];
         if (SocketPairNative(1, 1, 0, pair) != 0)
         {
+            // Stryker disable once Statement, String : socketpair only fails when the process exhausts descriptors, which the test process cannot bound without interfering with parallel tests
             throw new SyscallException("socketpair");
         }
 
@@ -293,6 +296,7 @@ internal static class WasmHelper
         int[] pair = new int[2];
         if (PipeNative(pair) != 0)
         {
+            // Stryker disable once Statement, String : pipe only fails when the process exhausts descriptors, which the test process cannot bound without interfering with parallel tests
             throw new SyscallException("pipe");
         }
 

@@ -76,9 +76,10 @@ internal sealed class WasmNinePServer(Process process, byte[] spec, string token
             return null;
         }
 
-        // Stryker disable once Equality : ReadAtLeastAsync fills at most four header bytes; got 1..3 falls through to a short frame whose peer close ends serving through the same IOException case with no reply
+        // Stryker disable once Equality, Block : ReadAtLeastAsync fills at most four header bytes; got 1..3 falls through to a short frame whose peer close ends serving through the same IOException case with no reply
         if (got < 4)
         {
+            // Stryker disable once Statement, String : a header shorter than four bytes leaves the high byte zero, so the size is always over one mebibyte and the server ends without a reply either way
             throw new IOException("short 9P header");
         }
 

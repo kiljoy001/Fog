@@ -32,7 +32,7 @@ public sealed class LocalProcessHost : IProcessHost
         groups[pid] = request.Groups;
         Process child = kernel.ProcessFactory.Create(kernel, pid, request.ParentPid, request.Groups, request.User, request.Text);
 
-        // Stryker disable once Equality, Negate : a parent pid of zero or less is never in the process table, so adopting it is the same as not
+        // Stryker disable once Equality, Unary : a parent pid of zero or less is never in the process table, so adopting it is the same as not
         if (request.ParentPid > 0)
         {
             kernel.Processes.GetValueOrDefault(request.ParentPid)?.Adopt(child.Pid);

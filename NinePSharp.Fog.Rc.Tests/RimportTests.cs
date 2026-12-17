@@ -4,6 +4,7 @@ using NinePSharp.Fog.Commands;
 using NinePSharp.Fog.Kernel;
 using NinePSharp.Fog.Rc;
 using NinePSharp.Fog.Rc.Tests.Support;
+using NinePSharp.Messages;
 using NinePSharp.Namespaces;
 using Xunit;
 
@@ -177,19 +178,54 @@ public sealed class RimportTests : IAsyncLifetime
     public async Task TheCommandDialAuthTlsPostAndMountRunThroughItsTransport()
     {
         int data = await init.OpenAsync("/dev/null", NinePConstants.ORDWR);
+        int[] before = DescriptorNumbers(init);
+        int? mounted = null;
         var transport = new FakeTransport
         {
             Dial = (_, _) => Task.FromResult(data),
             Authenticate = (_, _, _) => Task.FromResult(new AuthInfo { Secret = [] }),
-            StartTls = (_, _, _, _, _) => Task.FromResult<Stream>(new MemoryStream()),
-            Mount = (_, _, _, _) => Task.CompletedTask,
+            StartTls = (_, _, _, _, _) => Task.FromResult<Stream>(new TrackingStream()),
+            Mount = (_, fd, _, _) =>
+            {
+                mounted = fd;
+                return Task.CompletedTask;
+            },
         };
 
         ExitException exit = await Assert.ThrowsAsync<ExitException>(
             () => Rimport.MainAsync(init, ["rimport", "-q", "-s", "coin", "host", "/tree"], transport));
 
         Assert.Equal(string.Empty, exit.Message);
-        await init.StatAsync("/srv/coin");
+        Assert.NotNull(mounted);
+        Assert.Equal(before.Append(mounted!.Value).Order().ToArray(), DescriptorNumbers(init));
+        int posted = await init.OpenAsync("/srv/coin", NinePConstants.ORDWR);
+        await init.CloseAsync(posted);
+    }
+
+    [Fact]
+    public async Task PostingAServiceReplacesAnExistingFile()
+    {
+        int data = await init.OpenAsync("/dev/null", NinePConstants.ORDWR);
+        int existing = await init.CreateAsync("/srv/coin", NinePConstants.OWRITE, 0b110_110_110);
+        await init.CloseAsync(existing);
+        int? mounted = null;
+        var transport = new FakeTransport
+        {
+            Dial = (_, _) => Task.FromResult(data),
+            Authenticate = (_, _, _) => Task.FromResult(new AuthInfo { Secret = [] }),
+            StartTls = (_, _, _, _, _) => Task.FromResult<Stream>(new TrackingStream()),
+            Mount = (_, fd, _, _) =>
+            {
+                mounted = fd;
+                return Task.CompletedTask;
+            },
+        };
+
+        await Assert.ThrowsAsync<ExitException>(
+            () => Rimport.MainAsync(init, ["rimport", "-s", "coin", "host", "/tree"], transport));
+
+        int posted = await init.OpenAsync("/srv/coin", NinePConstants.ORDWR);
+        await init.CloseAsync(posted);
     }
 
     [Fact]
@@ -220,23 +256,32 @@ public sealed class RimportTests : IAsyncLifetime
             () => Rimport.MainAsync(init, ["rimport", "host", "/tree"], transport));
 
         Assert.Equal("auth_proxy", exit.Message);
+        await AssertClosedAsync(data);
     }
 
     [Fact]
     public async Task ATlsFailureIsTheCommandsTlsStatus()
     {
         int data = await init.OpenAsync("/dev/null", NinePConstants.ORDWR);
+        Process? holder = null;
         var transport = new FakeTransport
         {
             Dial = (_, _) => Task.FromResult(data),
             Authenticate = (_, _, _) => Task.FromResult(new AuthInfo { Secret = [] }),
-            StartTls = (_, _, _, _, _) => Task.FromException<Stream>(new IOException("tls broke")),
+            StartTls = (_, _, process, _, _) =>
+            {
+                holder = process;
+                return Task.FromException<Stream>(new IOException("tls broke"));
+            },
         };
 
         ExitException exit = await Assert.ThrowsAsync<ExitException>(
             () => Rimport.MainAsync(init, ["rimport", "host", "/tree"], transport));
 
         Assert.Equal("tls", exit.Message);
+        Assert.NotNull(holder);
+        Assert.Contains("kill", await NoteAsync(holder.Pid), StringComparison.Ordinal);
+        await AssertClosedAsync(data);
     }
 
     [Fact]
@@ -254,6 +299,7 @@ public sealed class RimportTests : IAsyncLifetime
             () => Rimport.MainAsync(init, ["rimport", "host", "/tree"], transport));
 
         Assert.Equal("sendscript", exit.Message);
+        await AssertClosedAsync(data);
     }
 
     [Fact]
@@ -366,6 +412,22 @@ public sealed class RimportTests : IAsyncLifetime
     public void AFlagNotInTheTableIsUsage()
     {
         Assert.True(Rimport.Parse(["rimport", "-z", "host", "/tree"]).Usage);
+    }
+
+    [Fact]
+    public void MissingFlagValuesLeaveEmptyFieldsAndUsage()
+    {
+        Rimport.Options service = Rimport.Parse(["rimport", "-s"]);
+        Rimport.Options user = Rimport.Parse(["rimport", "-u"]);
+        Rimport.Options keys = Rimport.Parse(["rimport", "-k"]);
+        Rimport.Options timeout = Rimport.Parse(["rimport", "-t"]);
+
+        Assert.True(service.Usage);
+        Assert.Equal(string.Empty, service.Service);
+        Assert.Equal(string.Empty, user.User);
+        Assert.Equal(string.Empty, keys.Keyspec);
+        Assert.Equal(0, timeout.Timeout);
+        Assert.True(timeout.Usage);
     }
 
     [Fact]
@@ -486,11 +548,17 @@ public sealed class RimportTests : IAsyncLifetime
     public async Task ASrvPostFailureWritesItsMessageAndStatus()
     {
         int data = await init.OpenAsync("/dev/null", NinePConstants.ORDWR);
+        int[] before = DescriptorNumbers(init);
+        Process? holder = null;
         var transport = new FakeTransport
         {
             Dial = (_, _) => Task.FromResult(data),
             Authenticate = (_, _, _) => Task.FromResult(new AuthInfo { Secret = [] }),
-            StartTls = (_, _, _, _, _) => Task.FromResult<Stream>(new MemoryStream()),
+            StartTls = (_, _, process, _, _) =>
+            {
+                holder = process;
+                return Task.FromResult<Stream>(new TrackingStream());
+            },
             Mount = (_, _, _, _) => Task.CompletedTask,
         };
 
@@ -498,23 +566,66 @@ public sealed class RimportTests : IAsyncLifetime
 
         Assert.StartsWith("rimport: ", error, StringComparison.Ordinal);
         Assert.Equal("srv", exit.Message);
+        Assert.NotNull(holder);
+        Assert.Contains("kill", await NoteAsync(holder.Pid), StringComparison.Ordinal);
+        Assert.Equal(before, DescriptorNumbers(init));
     }
 
     [Fact]
     public async Task ADialThatGivesDescriptorZeroIsASuccess()
     {
+        bool authenticated = false;
+        bool mounted = false;
         var transport = new FakeTransport
         {
             Dial = (_, _) => Task.FromResult(0),
-            Authenticate = (_, _, _) => Task.FromResult(new AuthInfo { Secret = [] }),
-            StartTls = (_, _, _, _, _) => Task.FromResult<Stream>(new MemoryStream()),
-            Mount = (_, _, _, _) => Task.CompletedTask,
+            Authenticate = (_, _, _) =>
+            {
+                authenticated = true;
+                return Task.FromResult(new AuthInfo { Secret = [] });
+            },
+            StartTls = (_, _, _, _, _) => Task.FromResult<Stream>(new TrackingStream()),
+            Mount = (_, _, _, _) =>
+            {
+                mounted = true;
+                return Task.CompletedTask;
+            },
         };
 
         ExitException exit = await Assert.ThrowsAsync<ExitException>(
             () => Rimport.MainAsync(init, ["rimport", "host", "/tree"], transport));
 
         Assert.Equal(string.Empty, exit.Message);
+        Assert.True(authenticated);
+        Assert.True(mounted);
+    }
+
+    [Fact]
+    public async Task ADialThatReturnsNegativeEndsWithoutAuthOrMount()
+    {
+        bool authenticated = false;
+        bool mounted = false;
+        var transport = new FakeTransport
+        {
+            Dial = (_, _) => Task.FromResult(-1),
+            Authenticate = (_, _, _) =>
+            {
+                authenticated = true;
+                return Task.FromResult(new AuthInfo { Secret = [] });
+            },
+            Mount = (_, _, _, _) =>
+            {
+                mounted = true;
+                return Task.CompletedTask;
+            },
+        };
+
+        ExitException exit = await Assert.ThrowsAsync<ExitException>(
+            () => Rimport.MainAsync(init, ["rimport", "host", "/tree"], transport));
+
+        Assert.Equal(string.Empty, exit.Message);
+        Assert.False(authenticated);
+        Assert.False(mounted);
     }
 
     [Fact]
@@ -549,7 +660,7 @@ public sealed class RimportTests : IAsyncLifetime
         string? keys = null;
         string? mountPoint = null;
         MountFlags? flags = null;
-        var conversation = new MemoryStream();
+        var conversation = new TrackingStream();
         var transport = new FakeTransport
         {
             Dial = (_, value) =>
@@ -578,9 +689,134 @@ public sealed class RimportTests : IAsyncLifetime
         Assert.Equal("proto=p9any role=client user=glenda dom=x", keys);
         Assert.Equal("/mnt", mountPoint);
         Assert.Equal(MountFlags.Replace, flags);
+        Assert.True(conversation.Flushed);
         conversation.Position = 0;
         string script = Encoding.UTF8.GetString(conversation.ToArray());
         Assert.EndsWith("\nexec /bin/exportfs -r /tree\n", script, StringComparison.Ordinal);
+    }
+
+    [Fact]
+    public async Task ATimeoutCancelsTheConnection()
+    {
+        int data = await init.OpenAsync("/dev/null", NinePConstants.ORDWR);
+        var transport = new FakeTransport
+        {
+            Dial = (_, _) => Task.FromResult(data),
+            Authenticate = (_, _, _) => Task.FromResult(new AuthInfo { Secret = [] }),
+            StartTls = async (_, _, _, _, token) =>
+            {
+                await Task.Delay(3000, token);
+                return new TrackingStream();
+            },
+        };
+
+        var (error, exit) = await RunCapturingErrorAsync(transport, ["rimport", "-t", "1", "host", "/tree"]);
+
+        Assert.Equal("tls", exit.Message);
+        Assert.Contains("tls:", error, StringComparison.Ordinal);
+    }
+
+    [Fact]
+    public async Task ANullAuthenticationResultEndsWithoutTlsOrMount()
+    {
+        int data = await init.OpenAsync("/dev/null", NinePConstants.ORDWR);
+        bool started = false;
+        bool mounted = false;
+        var transport = new FakeTransport
+        {
+            Dial = (_, _) => Task.FromResult(data),
+            Authenticate = (_, _, _) => Task.FromResult<AuthInfo>(null!),
+            StartTls = (_, _, _, _, _) =>
+            {
+                started = true;
+                return Task.FromResult<Stream>(new TrackingStream());
+            },
+            Mount = (_, _, _, _) =>
+            {
+                mounted = true;
+                return Task.CompletedTask;
+            },
+        };
+
+        ExitException exit = await Assert.ThrowsAsync<ExitException>(
+            () => Rimport.MainAsync(init, ["rimport", "host", "/tree"], transport));
+
+        Assert.Equal(string.Empty, exit.Message);
+        Assert.False(started);
+        Assert.False(mounted);
+    }
+
+    [Fact]
+    public async Task TheHolderCopiesDescriptorsAndNamespaceForTls()
+    {
+        int data = await init.OpenAsync("/dev/null", NinePConstants.ORDWR);
+        Process? holder = null;
+        var transport = new FakeTransport
+        {
+            Dial = (_, _) => Task.FromResult(data),
+            Authenticate = (_, _, _) => Task.FromResult(new AuthInfo { Secret = [] }),
+            StartTls = (_, _, process, _, _) =>
+            {
+                holder = process;
+                return Task.FromResult<Stream>(new TrackingStream());
+            },
+            Mount = (_, _, _, _) => Task.CompletedTask,
+        };
+
+        await Assert.ThrowsAsync<ExitException>(
+            () => Rimport.MainAsync(init, ["rimport", "host", "/tree"], transport));
+
+        Assert.NotNull(holder);
+        VProcess parent = init.Kernel.Table.Get(init.Pid);
+        VProcess child = init.Kernel.Table.Get(holder.Pid);
+        Assert.NotSame(parent.Descriptors, child.Descriptors);
+        Assert.NotSame(parent.ProcessGroup, child.ProcessGroup);
+    }
+
+    [Fact]
+    public async Task RealTlsReadsThroughTheHolderRatherThanTheParent()
+    {
+        Process holder = init.ForkProcess(RforkFlags.Proc | RforkFlags.Fdg | RforkFlags.Nameg, child => Task.Delay(System.Threading.Timeout.Infinite));
+        (int data, int peer) = await init.PipeAsync();
+        await init.WriteAsync(peer, new byte[] { 1, 2, 3 });
+        await init.CloseAsync(peer);
+
+        Exception? error = await Record.ExceptionAsync(
+            () => new Rimport.RealTransport().StartTlsAsync(init, data, holder, new byte[32], CancellationToken.None));
+
+        IOException io = Assert.IsType<IOException>(error);
+        Assert.Equal("fd out of range or not open", io.Message);
+    }
+
+    [Fact]
+    public async Task TheRealTransportMountsAWorkingConversation()
+    {
+        string? aname = null;
+        var srv = new Srv
+        {
+            Attach = async r =>
+            {
+                aname = ((Tattach)r.Ifcall).Aname;
+                r.Qid = new Qid(QidType.QTDIR, 0, 0);
+                r.Fid!.Qid = r.Qid;
+                await r.Srv.RespondAsync(r, null);
+            },
+        };
+        var posted = new TaskCompletionSource<int>(TaskCreationOptions.RunContinuationsAsynchronously);
+        init.Fork(RforkFlags.Proc, async child =>
+        {
+            Srv.Enter(child);
+            posted.SetResult(await srv.PostAsync("rimount"));
+        });
+        int end = await posted.Task.WaitAsync(TimeSpan.FromSeconds(2));
+        await init.WaitAsync().WaitAsync(TimeSpan.FromSeconds(2));
+        int fd = await init.OpenAsync("/srv/rimount", NinePConstants.ORDWR);
+        await init.CloseAsync(end);
+
+        await new Rimport.RealTransport().MountAsync(init, fd, "/n/rimount", MountFlags.Replace | MountFlags.Create);
+
+        Assert.Equal(string.Empty, aname);
+        await init.UnmountAsync(null, "/n/rimount");
     }
 
     [Fact]
@@ -600,6 +836,20 @@ public sealed class RimportTests : IAsyncLifetime
         var transport = new Rimport.RealTransport();
 
         await Assert.ThrowsAsync<SyscallException>(() => transport.DialAsync(init, "tcp!127.0.0.1!1"));
+    }
+
+    private static int[] DescriptorNumbers(Process process)
+        => process.Kernel.Table.Get(process.Pid).Descriptors.Snapshot().Select(slot => slot.Number).Order().ToArray();
+
+    private async Task AssertClosedAsync(int fd)
+        => await Assert.ThrowsAsync<SyscallException>(async () => await init.CloseAsync(fd));
+
+    private async Task<string> NoteAsync(long pid)
+    {
+        int fd = await init.OpenAsync($"/proc/{pid}/note", NinePConstants.OREAD);
+        ReadOnlyMemory<byte> read = await init.ReadAsync(fd, 64);
+        await init.CloseAsync(fd);
+        return Encoding.UTF8.GetString(read.Span);
     }
 
     private async Task<(string Error, ExitException Exit)> RunCapturingErrorAsync(FakeTransport transport, params string[] argv)
@@ -665,6 +915,17 @@ public sealed class RimportTests : IAsyncLifetime
             => StartTls(process, data, holder, secret, cancellationToken);
 
         public Task MountAsync(Process process, int fd, string mountPoint, MountFlags flags) => Mount(process, fd, mountPoint, flags);
+    }
+
+    private sealed class TrackingStream : MemoryStream
+    {
+        public bool Flushed { get; private set; }
+
+        public override Task FlushAsync(CancellationToken cancellationToken)
+        {
+            Flushed = true;
+            return Task.CompletedTask;
+        }
     }
 
     private sealed class FailingStream : MemoryStream

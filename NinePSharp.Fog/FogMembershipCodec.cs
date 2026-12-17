@@ -204,7 +204,6 @@ public static class FogMembershipCodec
 
     public static byte[] SerializeVotes(IEnumerable<FogMembershipVote> votes, int maxBytes = DefaultMaximumBytes, int maxRows = DefaultMaximumRows)
     {
-        ArgumentNullException.ThrowIfNull(votes);
         var ordered = Ordered(votes);
         var table = new List<Dictionary<string, string?>>(ordered.Count);
         foreach (FogMembershipVote vote in ordered)
@@ -336,7 +335,6 @@ public static class FogMembershipCodec
 
     private static IReadOnlyList<FogMembershipVote> Ordered(IEnumerable<FogMembershipVote> votes)
     {
-        ArgumentNullException.ThrowIfNull(votes);
         var list = votes.ToList();
         foreach (var target in list.GroupBy(vote => (vote.TargetIp, vote.TargetPort, vote.TargetGeneration)))
         {

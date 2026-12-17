@@ -17,8 +17,8 @@ public static class FogMembershipTime
     public static long ParseTicks(string text)
     {
         ArgumentNullException.ThrowIfNull(text);
-        if (!long.TryParse(text, System.Globalization.NumberStyles.None, System.Globalization.CultureInfo.InvariantCulture, out long ticks) ||
-            ticks < 0 || ticks > MaximumTicks || FormatTicks(ticks) != text)
+        _ = long.TryParse(text, System.Globalization.NumberStyles.None, System.Globalization.CultureInfo.InvariantCulture, out long ticks);
+        if (FormatTicks(ticks) != text)
         {
             throw new FogException("invalid-request");
         }

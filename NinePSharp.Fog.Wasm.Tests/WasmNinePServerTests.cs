@@ -1,6 +1,7 @@
 using System.Buffers.Binary;
 using System.Net.Sockets;
 using System.Runtime.InteropServices;
+using System.Text;
 using NinePSharp.Client;
 using NinePSharp.Constants;
 using NinePSharp.Fog.Kernel;
@@ -12,7 +13,7 @@ namespace NinePSharp.Fog.Wasm.Tests;
 
 public sealed class WasmNinePServerTests
 {
-    [Fact]
+    [Fact(Timeout = 15000)]
     public async Task ARequestAfterReapIsFenced()
     {
         Process init = await FogKernel.InMemory(new Dictionary<string, ProgramMain>()).BootAsync();
@@ -33,7 +34,7 @@ public sealed class WasmNinePServerTests
         await serving.WaitAsync(TimeSpan.FromSeconds(1));
     }
 
-    [Fact]
+    [Fact(Timeout = 15000)]
     public async Task ADelayedReadFinishingAfterReapDoesNotReachTheGuest()
     {
         Process init = await FogKernel.InMemory(new Dictionary<string, ProgramMain>()).BootAsync();
@@ -55,7 +56,7 @@ public sealed class WasmNinePServerTests
         await serving.WaitAsync(TimeSpan.FromSeconds(1));
     }
 
-    [Fact]
+    [Fact(Timeout = 15000)]
     public async Task ANewGenerationDoesNotSeeAnOldFid()
     {
         Process init = await FogKernel.InMemory(new Dictionary<string, ProgramMain>()).BootAsync();
@@ -77,7 +78,7 @@ public sealed class WasmNinePServerTests
         await next.WaitAsync(TimeSpan.FromSeconds(1));
     }
 
-    [Fact]
+    [Fact(Timeout = 15000)]
     public async Task AReapedSameProcessGenerationRefusesOldFids()
     {
         Process init = await FogKernel.InMemory(new Dictionary<string, ProgramMain>()).BootAsync();
@@ -93,7 +94,7 @@ public sealed class WasmNinePServerTests
         await Assert.ThrowsAsync<NinePException>(async () => await ConnectAsync(init, "two"));
     }
 
-    [Fact]
+    [Fact(Timeout = 15000)]
     public async Task ClunkClosesTheProcessDescriptorOnce()
     {
         Process init = await FogKernel.InMemory(new Dictionary<string, ProgramMain>()).BootAsync();
@@ -113,7 +114,7 @@ public sealed class WasmNinePServerTests
         await serving.WaitAsync(TimeSpan.FromSeconds(1));
     }
 
-    [Fact]
+    [Fact(Timeout = 15000)]
     public async Task TheHelperMeterEndsAProcessThatCallsTooOften()
     {
         Process init = await FogKernel.InMemory(new Dictionary<string, ProgramMain>()).BootAsync();
@@ -125,7 +126,7 @@ public sealed class WasmNinePServerTests
         await serving.WaitAsync(TimeSpan.FromSeconds(1));
     }
 
-    [Fact]
+    [Fact(Timeout = 15000)]
     public async Task ServingEndClosesOpenFids()
     {
         Process init = await FogKernel.InMemory(new Dictionary<string, ProgramMain>()).BootAsync();
@@ -145,7 +146,7 @@ public sealed class WasmNinePServerTests
         Assert.Equal(before, await OpenDescriptorsAsync(init));
     }
 
-    [Fact]
+    [Fact(Timeout = 15000)]
     public async Task VersionKeepsTheSmallerMsizeAndCapsReads()
     {
         Process init = await FogKernel.InMemory(new Dictionary<string, ProgramMain>()).BootAsync();
@@ -166,7 +167,7 @@ public sealed class WasmNinePServerTests
         await serving.WaitAsync(TimeSpan.FromSeconds(1));
     }
 
-    [Fact]
+    [Fact(Timeout = 15000)]
     public async Task ReadingASpecFileMetersBytes()
     {
         Process init = await FogKernel.InMemory(new Dictionary<string, ProgramMain>()).BootAsync();
@@ -183,7 +184,7 @@ public sealed class WasmNinePServerTests
         await serving.WaitAsync(TimeSpan.FromSeconds(1));
     }
 
-    [Fact]
+    [Fact(Timeout = 15000)]
     public async Task WritingAFileMetersBytes()
     {
         Process init = await FogKernel.InMemory(new Dictionary<string, ProgramMain>()).BootAsync();
@@ -202,7 +203,7 @@ public sealed class WasmNinePServerTests
         await serving.WaitAsync(TimeSpan.FromSeconds(1));
     }
 
-    [Fact]
+    [Fact(Timeout = 15000)]
     public async Task ReadingAStandardInputSpecialCapsAtMsize()
     {
         Process init = await FogKernel.InMemory(new Dictionary<string, ProgramMain>()).BootAsync();
@@ -224,7 +225,7 @@ public sealed class WasmNinePServerTests
         await serving.WaitAsync(TimeSpan.FromSeconds(1));
     }
 
-    [Fact]
+    [Fact(Timeout = 15000)]
     public async Task WalkFromASpecFileIsNotADirectory()
     {
         Process init = await FogKernel.InMemory(new Dictionary<string, ProgramMain>()).BootAsync();
@@ -242,7 +243,7 @@ public sealed class WasmNinePServerTests
         await serving.WaitAsync(TimeSpan.FromSeconds(1));
     }
 
-    [Fact]
+    [Fact(Timeout = 15000)]
     public async Task ASizeSixFrameFaultsServing()
     {
         Process init = await FogKernel.InMemory(new Dictionary<string, ProgramMain>()).BootAsync();
@@ -258,7 +259,7 @@ public sealed class WasmNinePServerTests
         }
     }
 
-    [Fact]
+    [Fact(Timeout = 15000)]
     public async Task ASizeSevenFrameIsAnswered()
     {
         Process init = await FogKernel.InMemory(new Dictionary<string, ProgramMain>()).BootAsync();
@@ -278,7 +279,7 @@ public sealed class WasmNinePServerTests
         }
     }
 
-    [Fact]
+    [Fact(Timeout = 15000)]
     public async Task ASizeOneMebibyteFrameIsAnswered()
     {
         Process init = await FogKernel.InMemory(new Dictionary<string, ProgramMain>()).BootAsync();
@@ -300,7 +301,7 @@ public sealed class WasmNinePServerTests
         }
     }
 
-    [Fact]
+    [Fact(Timeout = 15000)]
     public async Task AttachWithTheWrongTokenIsRefused()
     {
         Process init = await FogKernel.InMemory(new Dictionary<string, ProgramMain>()).BootAsync();
@@ -315,7 +316,7 @@ public sealed class WasmNinePServerTests
         await serving.WaitAsync(TimeSpan.FromSeconds(1));
     }
 
-    [Fact]
+    [Fact(Timeout = 15000)]
     public async Task AFuzzedRequestAfterReapSaysKill()
     {
         Process init = await FogKernel.InMemory(new Dictionary<string, ProgramMain>()).BootAsync();
@@ -329,7 +330,7 @@ public sealed class WasmNinePServerTests
         Assert.Equal("kill", error.Ename);
     }
 
-    [Fact]
+    [Fact(Timeout = 15000)]
     public async Task AnUnsupportedMessageSaysUnsupported()
     {
         Process init = await FogKernel.InMemory(new Dictionary<string, ProgramMain>()).BootAsync();
@@ -342,7 +343,7 @@ public sealed class WasmNinePServerTests
         Assert.Equal("unsupported message", error.Ename);
     }
 
-    [Fact]
+    [Fact(Timeout = 15000)]
     public async Task StatReportsASpecAStreamAnOpenFileAndAWalkedPath()
     {
         Process init = await FogKernel.InMemory(new Dictionary<string, ProgramMain>()).BootAsync();
@@ -360,7 +361,12 @@ public sealed class WasmNinePServerTests
 
         uint spec = client.GetNextFid();
         await client.WalkAsync(root, spec, ["spec"]);
-        Assert.Equal("spec", (await client.StatAsync(spec)).Stat.Name);
+        Stat specStat = (await client.StatAsync(spec)).Stat;
+        Assert.Equal("spec", specStat.Name);
+        Assert.Equal(1ul, specStat.Qid.Path);
+        Assert.Equal("none", specStat.Uid);
+        Assert.Equal("none", specStat.Gid);
+        Assert.Equal("none", specStat.Muid);
 
         uint stdin = client.GetNextFid();
         await client.WalkAsync(root, stdin, ["stdin"]);
@@ -376,14 +382,17 @@ public sealed class WasmNinePServerTests
         Assert.Equal("f", (await client.StatAsync(file)).Stat.Name);
 
         Stat none = Process.NullDir;
-        await client.WstatAsync(file, new Stat(0, none.Type, none.Dev, none.Qid, none.Mode, none.Atime, none.Mtime, none.Length, "f", none.Uid, none.Gid, none.Muid));
+        await client.WstatAsync(file, new Stat(0, none.Type, none.Dev, none.Qid, none.Mode, none.Atime, none.Mtime, none.Length, "g", none.Uid, none.Gid, none.Muid));
+        Assert.Equal("g", (await init.StatAsync("/tmp/g")).Name);
+        await Assert.ThrowsAsync<SyscallException>(() => init.StatAsync("/tmp/f").AsTask());
         await client.FlushAsync(0xFFFF);
-        await Assert.ThrowsAsync<NinePException>(async () => await client.StatAsync(999));
+        NinePException badStat = await Assert.ThrowsAsync<NinePException>(async () => await client.StatAsync(999));
+        Assert.Equal("bad fid", badStat.Message);
         client.Dispose();
         await serving.WaitAsync(TimeSpan.FromSeconds(1));
     }
 
-    [Fact]
+    [Fact(Timeout = 15000)]
     public async Task DispatchRefusesAnUnknownMessageAndAMalformedStat()
     {
         Process init = await FogKernel.InMemory(new Dictionary<string, ProgramMain>()).BootAsync();
@@ -391,6 +400,216 @@ public sealed class WasmNinePServerTests
 
         Assert.IsType<Rerror>(await server.DispatchForFuzz(Frame(0x7f)));
         Assert.IsType<Rerror>(await server.DispatchForFuzz(Frame((byte)MessageTypes.Tstat)));
+    }
+
+    [Fact(Timeout = 15000)]
+    public async Task AShortHeaderEndsServingWithoutAReply()
+    {
+        Process init = await FogKernel.InMemory(new Dictionary<string, ProgramMain>()).BootAsync();
+        (Socket client, Task serving) = await RawConnectAsync(init);
+        try
+        {
+            await client.SendAsync(new byte[] { 1, 2, 3 }, SocketFlags.None);
+            client.Shutdown(SocketShutdown.Send);
+            await serving.WaitAsync(TimeSpan.FromSeconds(2));
+            byte[] response = new byte[8];
+            Assert.Equal(0, await client.ReceiveAsync(response, SocketFlags.None).WaitAsync(TimeSpan.FromSeconds(2)));
+        }
+        finally
+        {
+            client.Dispose();
+        }
+    }
+
+    [Fact(Timeout = 15000)]
+    public async Task UnknownFidsAreRefusedByEveryFileOperation()
+    {
+        Process init = await FogKernel.InMemory(new Dictionary<string, ProgramMain>()).BootAsync();
+        var server = new WasmNinePServer(init, [], "one");
+        Stat stat = Process.NullDir;
+        byte[][] frames =
+        [
+            Frame(MessageTypes.Twalk, 1, writer =>
+            {
+                writer.Write(99u);
+                writer.Write(100u);
+                writer.Write((ushort)0);
+            }),
+            Frame(MessageTypes.Topen, 2, writer =>
+            {
+                writer.Write(99u);
+                writer.Write((byte)NinePConstants.OREAD);
+            }),
+            Frame(MessageTypes.Tcreate, 3, writer =>
+            {
+                writer.Write(99u);
+                WriteString(writer, "x");
+                writer.Write(0b110_110_110u);
+                writer.Write((uint)NinePConstants.OWRITE);
+            }),
+            Frame(MessageTypes.Tread, 4, writer =>
+            {
+                writer.Write(99u);
+                writer.Write(0ul);
+                writer.Write(4u);
+            }),
+            Frame(MessageTypes.Twrite, 5, writer =>
+            {
+                writer.Write(99u);
+                writer.Write(0ul);
+                writer.Write(1u);
+                writer.Write((byte)'x');
+            }),
+            Frame(MessageTypes.Tclunk, 6, writer => writer.Write(99u)),
+            Frame(MessageTypes.Tremove, 7, writer => writer.Write(99u)),
+            Frame(MessageTypes.Tstat, 8, writer => writer.Write(99u)),
+            Frame(MessageTypes.Twstat, 9, writer =>
+            {
+                writer.Write(99u);
+                writer.Write(stat.Size);
+                WriteStat(writer, stat);
+            }),
+        ];
+
+        foreach (byte[] frame in frames)
+        {
+            Rerror error = Assert.IsType<Rerror>(await server.DispatchForFuzz(frame));
+            Assert.Equal("bad fid", error.Ename);
+        }
+    }
+
+    [Fact(Timeout = 15000)]
+    public async Task UnopenedFilesRefuseReadAndWriteAndSpecRefusesWrite()
+    {
+        Process init = await FogKernel.InMemory(new Dictionary<string, ProgramMain>()).BootAsync();
+        await init.CloseAsync(await init.CreateAsync("/tmp/f", NinePConstants.ORDWR, 0b110_110_110));
+        var server = new WasmNinePServer(init, [], "one");
+        await AttachAsync(server);
+        Assert.IsType<Rwalk>(await server.DispatchForFuzz(Twalk(0, 1, ["tmp", "f"])));
+        Assert.IsType<Rwalk>(await server.DispatchForFuzz(Twalk(0, 2, ["spec"])));
+        byte[] read = Frame(MessageTypes.Tread, 2, writer =>
+        {
+            writer.Write(1u);
+            writer.Write(0ul);
+            writer.Write(4u);
+        });
+        byte[] write = Frame(MessageTypes.Twrite, 3, writer =>
+        {
+            writer.Write(1u);
+            writer.Write(0ul);
+            writer.Write(1u);
+            writer.Write((byte)'x');
+        });
+        byte[] specWrite = Frame(MessageTypes.Twrite, 4, writer =>
+        {
+            writer.Write(2u);
+            writer.Write(0ul);
+            writer.Write(1u);
+            writer.Write((byte)'x');
+        });
+        byte[] specRead = Frame(MessageTypes.Tread, 5, writer =>
+        {
+            writer.Write(2u);
+            writer.Write(0ul);
+            writer.Write(4u);
+        });
+
+        Assert.Equal("fd not open", Assert.IsType<Rerror>(await server.DispatchForFuzz(read)).Ename);
+        Assert.Equal("fd not open", Assert.IsType<Rerror>(await server.DispatchForFuzz(write)).Ename);
+        Assert.Equal("read only", Assert.IsType<Rerror>(await server.DispatchForFuzz(specWrite)).Ename);
+        Assert.IsType<Rread>(await server.DispatchForFuzz(specRead));
+    }
+
+    [Fact(Timeout = 15000)]
+    public async Task RemovingAnOpenFidClosesAndDeletesItsFile()
+    {
+        Process init = await FogKernel.InMemory(new Dictionary<string, ProgramMain>()).BootAsync();
+        await init.CloseAsync(await init.CreateAsync("/tmp/gone", NinePConstants.ORDWR, 0b110_110_110));
+        var server = new WasmNinePServer(init, [], "one");
+        await AttachAsync(server);
+        Assert.IsType<Rwalk>(await server.DispatchForFuzz(Twalk(0, 1, ["tmp", "gone"])));
+        int before = await DescriptorCountAsync(init);
+        Assert.IsType<Ropen>(await server.DispatchForFuzz(Frame(MessageTypes.Topen, 2, writer =>
+        {
+            writer.Write(1u);
+            writer.Write((byte)NinePConstants.ORDWR);
+        })));
+        Assert.Equal(before + 1, await DescriptorCountAsync(init));
+
+        byte[] remove = Frame(MessageTypes.Tremove, 3, writer => writer.Write(1u));
+        Assert.IsType<Rremove>(await server.DispatchForFuzz(remove));
+
+        Assert.Equal(before, await DescriptorCountAsync(init));
+        await Assert.ThrowsAsync<SyscallException>(() => init.StatAsync("/tmp/gone").AsTask());
+        Assert.Equal("bad fid", Assert.IsType<Rerror>(await server.DispatchForFuzz(remove)).Ename);
+    }
+
+    private static async Task AttachAsync(WasmNinePServer server)
+    {
+        var reply = await server.DispatchForFuzz(Frame(MessageTypes.Tattach, 1, writer =>
+        {
+            writer.Write(0u);
+            writer.Write(uint.MaxValue);
+            WriteString(writer, "none");
+            WriteString(writer, "one");
+        }));
+        Assert.IsType<Rattach>(reply);
+    }
+
+    private static byte[] Twalk(uint fid, uint newFid, params string[] names)
+        => Frame(MessageTypes.Twalk, 2, writer =>
+        {
+            writer.Write(fid);
+            writer.Write(newFid);
+            writer.Write((ushort)names.Length);
+            foreach (string name in names)
+            {
+                WriteString(writer, name);
+            }
+        });
+
+    private static byte[] Frame(MessageTypes type, ushort tag, Action<BinaryWriter> body)
+    {
+        using var stream = new MemoryStream();
+        using (var writer = new BinaryWriter(stream, Encoding.UTF8, leaveOpen: true))
+        {
+            writer.Write(0u);
+            writer.Write((byte)type);
+            writer.Write(tag);
+            body(writer);
+        }
+
+        byte[] bytes = stream.ToArray();
+        BinaryPrimitives.WriteUInt32LittleEndian(bytes, (uint)bytes.Length);
+        return bytes;
+    }
+
+    private static void WriteString(BinaryWriter writer, string value)
+    {
+        byte[] bytes = Encoding.UTF8.GetBytes(value);
+        writer.Write((ushort)bytes.Length);
+        writer.Write(bytes);
+    }
+
+    private static void WriteStat(BinaryWriter writer, Stat stat)
+    {
+        byte[] bytes = new byte[stat.Size];
+        int offset = 0;
+        stat.WriteTo(bytes, ref offset);
+        writer.Write(bytes);
+    }
+
+    private static async Task<int> DescriptorCountAsync(Process init)
+    {
+        int fd = await init.OpenAsync("/fd", NinePConstants.OREAD);
+        try
+        {
+            return (await init.DirReadAsync(fd)).Count(entry => !entry.Name.EndsWith("ctl", StringComparison.Ordinal));
+        }
+        finally
+        {
+            await init.CloseAsync(fd);
+        }
     }
 
     private static byte[] Frame(byte type)

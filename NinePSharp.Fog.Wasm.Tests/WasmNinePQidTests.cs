@@ -127,6 +127,26 @@ public sealed class WasmNinePQidTests
     }
 
     [Fact]
+    public async Task ReadingASpecAtOffsetsClampsToItsLength()
+    {
+        Process init = await FogKernel.InMemory(new Dictionary<string, ProgramMain>()).BootAsync();
+        var server = new WasmNinePServer(init, "abcdef"u8.ToArray(), "one", null);
+        await AttachAsync(server);
+        Assert.IsType<Rwalk>(await server.DispatchForFuzz(Twalk(0, 1, "spec")));
+        Assert.IsType<Ropen>(await server.DispatchForFuzz(Topen(1)));
+
+        Rread middle = Assert.IsType<Rread>(await server.DispatchForFuzz(Tread(1, 2, 2)));
+        Rread tail = Assert.IsType<Rread>(await server.DispatchForFuzz(Tread(1, 4, 10)));
+        Rread past = Assert.IsType<Rread>(await server.DispatchForFuzz(Tread(1, 100, 10)));
+        Rread all = Assert.IsType<Rread>(await server.DispatchForFuzz(Tread(1, 0, 100)));
+
+        Assert.Equal("cd", Encoding.ASCII.GetString(middle.Data.Span));
+        Assert.Equal("ef", Encoding.ASCII.GetString(tail.Data.Span));
+        Assert.True(past.Data.IsEmpty);
+        Assert.Equal("abcdef", Encoding.ASCII.GetString(all.Data.Span));
+    }
+
+    [Fact]
     public async Task CreatingUnderAnUnknownFidSaysBadFid()
     {
         Process init = await FogKernel.InMemory(new Dictionary<string, ProgramMain>()).BootAsync();
@@ -177,6 +197,17 @@ public sealed class WasmNinePQidTests
             {
                 writer.Write(fid);
                 writer.Write((byte)NinePConstants.OREAD);
+            });
+
+    private static byte[] Tread(uint fid, ulong offset, uint count)
+        => Frame(
+            MessageTypes.Tread,
+            6,
+            writer =>
+            {
+                writer.Write(fid);
+                writer.Write(offset);
+                writer.Write(count);
             });
 
     private static byte[] Tcreate(uint fid, string name)

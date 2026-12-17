@@ -440,6 +440,134 @@ public sealed class ProcessTests
         Assert.Equal("main", error.Message);
     }
 
+    [Fact]
+    public async Task PipeHostInstallsBothEndsReaderAndWriterThroughTheSink()
+    {
+        var sink = new RecordingSink();
+        var host = new FakePipeHost();
+        FogKernel kernel = FogKernel.InMemory(new Dictionary<string, ProgramMain>(), descriptorSink: sink, pipeHost: host);
+        Process init = await kernel.BootAsync();
+        sink.Clear();
+
+        (int first, int second) = await init.PipeAsync();
+
+        Assert.Contains(sink.Installs, entry => entry.Fd == first && entry.Path is null && entry.Mode == NinePConstants.OREAD && entry.Offset == 0 && !entry.CloseOnExec);
+        Assert.Contains(sink.Installs, entry => entry.Fd == second && entry.Path is null && entry.Mode == NinePConstants.OWRITE && entry.Offset == 0 && !entry.CloseOnExec);
+        await init.CloseAsync(first);
+        await init.CloseAsync(second);
+        sink.Clear();
+
+        (int write, string readId) = await init.InstallWritingPipeAsync();
+
+        Assert.Contains(sink.Installs, entry => entry.Fd == write && entry.Path is null && entry.Mode == NinePConstants.OWRITE && entry.Offset == 0 && !entry.CloseOnExec);
+        Assert.Equal(host.LastRead!.Resource.Identity.Device, readId);
+        await init.CloseAsync(write);
+        var states = new List<string?>();
+        kernel.Traced = (process, state) =>
+        {
+            if (process == init)
+            {
+                states.Add(state);
+            }
+        };
+        sink.Clear();
+
+        int reader = await init.InstallPipeReaderAsync();
+
+        Assert.Contains(sink.Installs, entry => entry.Fd == reader && entry.Path is null && entry.Mode == NinePConstants.OREAD && entry.Offset == 0 && !entry.CloseOnExec);
+        Assert.Contains("Pipe", states);
+        await init.CloseAsync(reader);
+    }
+
+    [Fact]
+    public async Task PipeHostClosesItsFirstEndAndRethrowsWhenTheSinkFails()
+    {
+        var sink = new FailingSink();
+        var host = new FakePipeHost();
+        Process init = await FogKernel.InMemory(new Dictionary<string, ProgramMain>(), descriptorSink: sink, pipeHost: host).BootAsync();
+        sink.InstallCalls.Clear();
+        sink.Closed.Clear();
+        sink.Throw = true;
+
+        SyscallException error = await Assert.ThrowsAsync<SyscallException>(() => init.PipeAsync().AsTask());
+
+        Assert.Equal("sink failed", error.Message);
+        Assert.Single(sink.InstallCalls);
+        Assert.Contains(sink.InstallCalls[0], sink.Closed);
+    }
+
+    [Fact]
+    public async Task PipeHostRefusesWhenNoDescriptorIsFree()
+    {
+        var host = new FakePipeHost();
+        Process init = await FogKernel.InMemory(new Dictionary<string, ProgramMain>(), pipeHost: host).BootAsync();
+        DescriptorGroup group = init.Kernel.Table.Get(init.Pid).Descriptors;
+        FieldInfo capacityField = typeof(DescriptorGroup).GetField("capacity", BindingFlags.Instance | BindingFlags.NonPublic)!;
+        object? original = capacityField.GetValue(group);
+        capacityField.SetValue(group, -100);
+        try
+        {
+            SyscallException error = await Assert.ThrowsAsync<SyscallException>(() => init.PipeAsync().AsTask());
+
+            Assert.Equal(Errors.NoFd, error.Message);
+            Assert.NotEmpty(host.Closed);
+        }
+        finally
+        {
+            capacityField.SetValue(group, original);
+        }
+    }
+
+    [Fact]
+    public async Task ImportDescriptorReusesTheTargetAndClosesTheTemporaryDescriptor()
+    {
+        Process init = await FogKernel.InMemory(new Dictionary<string, ProgramMain>()).BootAsync();
+        int file = await init.CreateAsync("/tmp/import", NinePConstants.OWRITE, 0b110_110_110);
+        await init.WriteAsync(file, "abc"u8.ToArray());
+        await init.CloseAsync(file);
+        DescriptorGroup group = init.Kernel.Table.Get(init.Pid).Descriptors;
+        int[] before = group.Snapshot().Select(slot => slot.Number).Order().ToArray();
+
+        await init.ImportDescriptorAsync(15, "/tmp/import", NinePConstants.OREAD, 2);
+
+        int[] after = group.Snapshot().Select(slot => slot.Number).Order().ToArray();
+        Assert.Equal(before.Append(15).Order().ToArray(), after);
+        Assert.Equal("c", System.Text.Encoding.ASCII.GetString((await init.ReadAsync(15, 10)).Span));
+        await init.CloseAsync(15);
+    }
+
+    [Fact]
+    public async Task KillPostsTheKillNoteAndForkProcessReturnsTheChild()
+    {
+        Process init = await FogKernel.InMemory(new Dictionary<string, ProgramMain>()).BootAsync();
+        Process child = init.ForkProcess(RforkFlags.Proc, async process => await process.SleepAsync(60000));
+
+        child.Kill();
+
+        Waitmsg wait = await init.WaitAsync().WaitAsync(KernelDriver.Bound);
+        Assert.Equal(child.Pid, wait.Pid);
+        Assert.Contains("kill", wait.Message, StringComparison.Ordinal);
+    }
+
+    [Fact]
+    public async Task InstallStreamLeavesItsDescriptorOpenAcrossExec()
+    {
+        Process init = await FogKernel.InMemory(new Dictionary<string, ProgramMain>()).BootAsync();
+        int fd = init.InstallStream(new MemoryStream());
+        bool open = false;
+
+        await Assert.ThrowsAsync<ExitException>(() => init.ExecLoadedAsync(
+            async (process, _) =>
+            {
+                await process.CloseAsync(fd);
+                open = true;
+            },
+            "/bin/tool",
+            ["tool"]));
+
+        Assert.True(open);
+    }
+
     private static async Task<string> TextAsync(Process p, string path)
     {
         int fd = await p.OpenAsync(path, NinePConstants.OREAD);
@@ -544,5 +672,76 @@ public sealed class ProcessTests
             Renumbers.Clear();
             Offsets.Clear();
         }
+    }
+
+    private sealed class FakePipeHost : IPipeHost
+    {
+        private long sequence;
+
+        public string Provider => "pipehost";
+
+        public IResourceDataOperations Operations { get; } = new RootDevice(() => "glenda");
+
+        public List<ResourceOpenHandle> Closed { get; } = [];
+
+        public ResourceOpenHandle? LastRead { get; private set; }
+
+        public ValueTask<(ResourceOpenHandle Read, ResourceOpenHandle Write)> CreateAsync(CancellationToken cancellationToken)
+        {
+            ResourceOpenHandle read = Handle("read", NinePConstants.OREAD);
+            ResourceOpenHandle write = Handle("write", NinePConstants.OWRITE);
+            LastRead = read;
+            return ValueTask.FromResult((read, write));
+        }
+
+        public ValueTask<ResourceOpenHandle> CreateReaderAsync(CancellationToken cancellationToken)
+            => ValueTask.FromResult(Handle("reader", NinePConstants.OREAD));
+
+        public ValueTask CloseAsync(ResourceOpenHandle handle, CancellationToken cancellationToken)
+        {
+            Closed.Add(handle);
+            return ValueTask.CompletedTask;
+        }
+
+        private ResourceOpenHandle Handle(string prefix, byte mode)
+        {
+            string id = prefix + "-" + (++sequence).ToString(System.Globalization.CultureInfo.InvariantCulture);
+            return new ResourceOpenHandle(new ResourceHandle(new ResourceIdentity(Provider, id, 0), QidType.QTFILE), id, mode, 0);
+        }
+    }
+
+    private sealed class FailingSink : IDescriptorGroupSink
+    {
+        public List<int> InstallCalls { get; } = [];
+
+        public List<int> Closed { get; } = [];
+
+        public bool Throw { get; set; }
+
+        public ValueTask InstallAsync(int fd, string? path, int mode, long offset, bool closeOnExec)
+        {
+            InstallCalls.Add(fd);
+            if (Throw)
+            {
+                throw new SyscallException("sink failed");
+            }
+
+            return ValueTask.CompletedTask;
+        }
+
+        public ValueTask CloseAsync(int fd)
+        {
+            Closed.Add(fd);
+            return ValueTask.CompletedTask;
+        }
+
+        public ValueTask DuplicateAsync(int source, int destination) => ValueTask.CompletedTask;
+
+        public ValueTask RenumberAsync(int source, int destination) => ValueTask.CompletedTask;
+
+        public ValueTask OffsetAsync(int fd, long offset) => ValueTask.CompletedTask;
+
+        public ValueTask<IReadOnlyList<DescriptorSlotInfo>> SnapshotAsync()
+            => ValueTask.FromResult<IReadOnlyList<DescriptorSlotInfo>>([]);
     }
 }

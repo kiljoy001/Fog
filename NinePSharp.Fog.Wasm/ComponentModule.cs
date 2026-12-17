@@ -22,9 +22,10 @@ internal sealed class ComponentModule
     {
         ComponentImage component = ComponentBinary.Read(image);
         ComponentProfile.Validate(component);
+
+        // Stryker disable once Block, Statement : with no core module there is no run export either, so the final run check refuses it with the same status
         if (component.CoreModules.Count == 0)
         {
-            // Stryker disable once Block, Statement : with no core module there is no run export either, so the final run check refuses it with the same status
             throw new SyscallException(ComponentBinary.Invalid);
         }
 

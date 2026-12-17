@@ -131,6 +131,20 @@ public sealed class ComponentBinaryTests
     }
 
     [Fact]
+    public void APreview1CoreImportNeedsNoComponentAlias()
+    {
+        Assert.Throws<ComponentException>(() => ComponentModule.Load(ComponentFixture.WithCore(CoreImporting("wasi_snapshot_preview1", "proc_exit"))));
+    }
+
+    [Fact]
+    public void ACrossModuleImportWithAMatchingAliasLinks()
+    {
+        ComponentModule module = ComponentModule.Load(ComponentFixture.WithCores([Fixture("component-link-a"), Fixture("component-link-b")]));
+
+        Assert.NotNull(module);
+    }
+
+    [Fact]
     public void ACoreInstanceAndAliasAreRead()
     {
         byte[] instance = [0, 0, 0, 0];

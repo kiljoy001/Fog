@@ -126,6 +126,49 @@ public sealed class AanTests : IAsyncLifetime
         Assert.Equal("back\n", await ReadExactAsync(init, clientOutRead, 5));
     }
 
+    [Fact(Timeout = 30000)]
+    public async Task ClosingClientInputEndsTheClientAndServerNormally()
+    {
+        var listener = new TcpListener(IPAddress.Loopback, 0);
+        listener.Start();
+        int port = ((IPEndPoint)listener.LocalEndpoint).Port;
+        try
+        {
+            (int inRead, int inWrite) = await init.PipeAsync();
+            (int outRead, int outWrite) = await init.PipeAsync();
+            (int errRead, int errWrite) = await init.PipeAsync();
+            init.Fork(
+                RforkFlags.Proc | RforkFlags.Fdg,
+                async child =>
+                {
+                    await child.DupAsync(inRead, 0);
+                    await child.DupAsync(outWrite, 1);
+                    await child.DupAsync(errWrite, 2);
+                    await child.CloseAsync(inRead);
+                    await child.CloseAsync(inWrite);
+                    await child.CloseAsync(outWrite);
+                    await child.CloseAsync(errWrite);
+                    await child.CloseAsync(outRead);
+                    await child.CloseAsync(errRead);
+                    await child.ExecAsync("/bin/aan", ["aan", "-c", $"tcp!127.0.0.1!{port}"]);
+                });
+            using TcpClient accepted = await listener.AcceptTcpClientAsync().WaitAsync(TimeSpan.FromSeconds(5));
+            await Task.Delay(1200);
+            await init.CloseAsync(inWrite);
+            Waitmsg status = await init.WaitAsync().WaitAsync(TimeSpan.FromSeconds(5));
+            Assert.Equal(string.Empty, status.Message);
+            await init.CloseAsync(inRead);
+            await init.CloseAsync(outWrite);
+            await init.CloseAsync(errWrite);
+            await init.CloseAsync(outRead);
+            await init.CloseAsync(errRead);
+        }
+        finally
+        {
+            listener.Stop();
+        }
+    }
+
     [Fact]
     public void TheFlagsChooseTheSideTheDebugAndTheMaximumTimeout()
     {
