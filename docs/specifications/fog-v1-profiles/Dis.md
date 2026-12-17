@@ -157,6 +157,19 @@ open makes `load` return nil and sets the error string. Built-in modules are nam
 (`$Sys`, `$Math`, ...): `$Sys` is Fog's; the others are the VM's own native modules, which need no
 kernel.
 
+* `load` opens the path for reading, as `readmod`'s `kopen(path, OREAD)` does: a module needs read
+  permission, not execute, and the open, the reads and the close are the process's own kernel
+  calls, so a namespace change (`bind`, `mount`, `unmount`) is seen by the next `load`.
+* The silo host's disk is never read: a path that names a host file but nothing in the namespace
+  fails as any missing file does.
+* A module is read whole up to exec's image limit (`DisLoader.ImageLimit`); a longer file fails
+  with `implausible length`, as `readmod` refuses one, so a file that never ends cannot hold the
+  Prog or the silo's memory.
+* A failure is the kernel's own error text, or the VM's when the bytes do not parse or link
+  (disvm-sharp `docs/HOSTING.md` H7.3); `load` of a `$` name the VM does not have fails with
+  `module not built-in` and asks the kernel nothing.
+* Nothing is kept by path: every `load` reads the file again.
+
 ## Display: draw9 is a device
 
 A Dis program draws by writing files, not by calling a VM module. Fog serves draw9, the display
@@ -237,7 +250,8 @@ the Fog slice that uses it:
    the Prog's `Osenv`.
 3. **A Prog id source** the host supplies, for the kernel's id space.
 4. **A module source** the host supplies: `load` asks the host for a module's bytes by path and
-   parks the Prog while the host reads them, in place of the VM's `ModuleRoot` directory.
+   parks the Prog while the host reads them, in place of the VM's `ModuleRoot` directory. Present
+   in 0.1.5 (`DisVm.ModuleSource`, HOSTING.md H7).
 5. **External kill**: the host can end the VM, and every parked Prog, from outside.
 6. **An FD finalizer**: the VM tells the host when a `ref FD` becomes unreachable.
 7. **Public marshaling helpers** for native authors: strings, arrays, lists, tuples, `Sys->Dir`
@@ -271,12 +285,18 @@ before the next starts.
    `seek`, `readn`, `pread`, `pwrite`, `stat`, `fstat`, `wstat`, `fwstat`, `dirread`, `remove`,
    `chdir`, `fd2path`, `dup`, `bind`, `mount`, `unmount`, `iounit`, `pipe`, `fauth`, `werrstr`,
    `sleep`, `millisec`, and `fversion` as the failing stub above. `dial`, `announce`, `listen`,
-   `stream`, `spawn` and `pctl`, `load`, kill, `export` and `file2chan` stay unbound. Proof: the
+   `stream`, `spawn` and `pctl`, kill, `export` and `file2chan` stay unbound. Proof: the
    slice 2 scenarios in [Dis.feature](Dis.feature), every fixture compiled by purgatorio's 32-bit
    `limbo` and purgatorio-64's 64-bit `limbo` and run in a VM of its own word size, with the
    kernel's own error texts.
+
+   `load` reads through the process's namespace as "Modules come from the namespace" says,
+   brought ahead of slice 4: until then the VM read the path a program gave from the silo host's
+   disk, so a Dis program could run any module on the host and learn which host files exist.
+   Proof: FOG_DIS_35, in both word sizes.
 3. `spawn` and per-Prog environments: the kernel syscall context, `pctl` with every flag.
-4. `load` through the namespace; `ref FD` finalization.
+4. `load` through each Prog's own namespace (FOG_DIS_12), on slice 3's per-Prog environments;
+   `ref FD` finalization.
 5. `dial`, `announce`, `listen`, `stream`.
 6. Kill and notes as above.
 7. The draw9 device in the namespace. Proof: Vaultfall, unchanged, exec'd in Fog, draws

@@ -202,6 +202,9 @@ fuzz() {
   step "SharpFuzz/AFL Dis module admission campaign"
   FUZZ_SECONDS="${FUZZ_SECONDS:-10}" bash scripts/fuzz.sh fog-dis
 
+  step "SharpFuzz/AFL Dis load-through-the-namespace campaign"
+  FUZZ_SECONDS="${FUZZ_SECONDS:-10}" bash scripts/fuzz.sh fog-dis-load
+
   step "SharpFuzz/AFL process state codec campaign"
   FUZZ_SECONDS="${FUZZ_SECONDS:-10}" bash scripts/fuzz.sh fog-process-state
 }

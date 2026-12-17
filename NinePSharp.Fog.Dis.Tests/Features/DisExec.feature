@@ -414,3 +414,28 @@ Feature: Exec runs a Dis module's init as a Fog process
       | bits |
       | 64   |
       | 32   |
+
+  # load through the process's namespace, brought ahead of slice 4
+
+  @FOG_DIS_35
+  Scenario Outline: load reads a module through the process's namespace and never the host's disk
+    Given the <bits>-bit fixture "greet.b" installed at /tmp/greet.dis
+    And the <bits>-bit fixture "sysload.b" installed at /bin/sysload
+    When a process execs /bin/sysload with argv "sysload" and the host path of the greet fixture
+    Then it prints, with the kernel's own error texts
+      """
+      namespace hello from greet
+      bound hello from greet
+      unbound nil: file does not exist: '/tmp/b/greet.dis'
+      readonly hello from greet
+      writeonly nil: permission denied: '/tmp/wo.dis'
+      missing nil: file does not exist: '/dis'
+      builtin nil: module not built-in
+      host nil: <no such host file>
+
+      """
+
+    Examples:
+      | bits |
+      | 64   |
+      | 32   |

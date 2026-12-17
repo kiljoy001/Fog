@@ -27,6 +27,7 @@ public sealed class DisExecSteps
     private bool childBound;
     private string piped = string.Empty;
     private string bits = "64";
+    private string? hostPath;
     private FileServerHarness? server;
 
     [Given("a kernel that runs Dis modules")]
@@ -151,6 +152,16 @@ public sealed class DisExecSteps
     [When(@"^a process execs (\S+) with argv ""(.*)""$")]
     public Task WhenExec(string path, string argv) => PipedAsync(path, argv.Split(' '));
 
+    // FOG_DIS_35: the last argument is where greet's fixture lies on the silo host's own disk, a
+    // file the process's namespace does not hold.
+    [When(@"^a process execs (\S+) with argv ""(.*)"" and the host path of the greet fixture$")]
+    public Task WhenExecWithHostPath(string path, string argv)
+    {
+        hostPath = Path.Combine(AppContext.BaseDirectory, "Fixtures", $"greet.{bits}.dis");
+        Assert.True(File.Exists(hostPath));
+        return PipedAsync(path, [.. argv.Split(' '), hostPath]);
+    }
+
     [When(@"^a process with ""(.*)"" open as descriptor 3 and /tmp bound on /usr execs (\S+)$")]
     public async Task WhenFailingExec(string file, string path)
     {
@@ -218,7 +229,8 @@ public sealed class DisExecSteps
 
     // <no such file>, <empty path> and <bad fd> are the kernel's texts for opening a missing file,
     // for opening "" (a nil Limbo string, as string2c makes it) and for a descriptor that is not
-    // open, asked of the kernel itself.
+    // open, asked of the kernel itself. <no such host file> is its text for opening the host path
+    // FOG_DIS_35 passes, which names whichever of the path's elements the namespace lacks first.
     [Then("it prints, with the kernel's own error texts")]
     public async Task ThenPrints(string expected)
     {
@@ -226,6 +238,13 @@ public sealed class DisExecSteps
         string empty = (await Assert.ThrowsAsync<SyscallException>(async () => await init.OpenAsync(string.Empty, NinePConstants.OREAD))).Message;
         string badFd = (await Assert.ThrowsAsync<SyscallException>(async () => await init.DupAsync(99, -1))).Message;
         Assert.NotEqual(missing, empty);
+        if (hostPath is not null)
+        {
+            string host = (await Assert.ThrowsAsync<SyscallException>(async () => await init.OpenAsync(hostPath, NinePConstants.OREAD))).Message;
+            Assert.StartsWith("file does not exist", host, StringComparison.Ordinal);
+            expected = expected.Replace("<no such host file>", host, StringComparison.Ordinal);
+        }
+
         Assert.Equal(
             expected.Replace("<no such file>", missing, StringComparison.Ordinal).Replace("<empty path>", empty, StringComparison.Ordinal).Replace("<bad fd>", badFd, StringComparison.Ordinal),
             piped);
