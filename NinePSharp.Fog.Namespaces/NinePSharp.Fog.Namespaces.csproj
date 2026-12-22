@@ -12,6 +12,7 @@
   </ItemGroup>
 
   <ItemGroup>
+    <ProjectReference Include="..\NinePSharp.Fog.Security\NinePSharp.Fog.Security.csproj" />
     <ProjectReference Include="..\NinePSharp.Fog.Server\NinePSharp.Fog.Server.csproj" />
     <PackageReference Include="NinePSharp.Namespaces.Authorization" Version="$(NinePSharpVersion)" />
     <PackageReference Include="NinePSharp.Namespaces.Orleans" Version="$(NinePSharpVersion)" />

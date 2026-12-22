@@ -1,5 +1,6 @@
 using System.Security.Cryptography.X509Certificates;
 using NinePSharp.Constants;
+using NinePSharp.Fog.Security;
 using NinePSharp.Interfaces;
 using NinePSharp.Messages;
 using NinePSharp.Parser;
@@ -57,27 +58,30 @@ public sealed class BoundedNamespaceExport : INinePFSDispatcher, INinePSessionLi
                 return new Rerror(request.Tag, "not-ready");
             }
 
-            if (Expired(session))
-            {
-                return new Rerror(request.Tag, "denied");
-            }
-
-            if (request.Size > session.MessageSize || request.Tag == NinePConstants.NoTag)
+            if (request.Tag == NinePConstants.NoTag)
             {
                 return new Rerror(request.Tag, "invalid-request");
             }
 
             bool flush = request is Tflush;
+            bool allocatesNewFid = NewFid(request) is uint fid && !session.Fids.Contains(fid);
 
-            // One reserved flush slot lets a saturated client cancel, without unlimited waiters.
-            if (flush ? session.Flushes != 0 : session.Pending - session.Flushes >= limits.RequestsPerSession)
+            if (!FogSecurityGuard.CheckExportAdmission(
+                negotiatedSize: (int)session.MessageSize,
+                fids: session.Fids.Count,
+                pending: session.Pending,
+                flushes: session.Flushes,
+                expired: Expired(session),
+                maxSessions: limits.Sessions,
+                fidsPerSession: limits.FidsPerSession,
+                requestsPerSession: limits.RequestsPerSession,
+                maxMessageSize: (int)limits.MessageSize,
+                msgSize: (int)request.Size,
+                isFlush: flush,
+                allocatesNewFid: allocatesNewFid,
+                out string? rejectionReason))
             {
-                return new Rerror(request.Tag, "busy");
-            }
-
-            if (NewFid(request) is uint fid && !session.Fids.Contains(fid) && session.Fids.Count >= limits.FidsPerSession)
-            {
-                return new Rerror(request.Tag, "limit");
+                return new Rerror(request.Tag, rejectionReason ?? "denied");
             }
 
             session.Pending++;
