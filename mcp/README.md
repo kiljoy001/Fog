@@ -16,9 +16,12 @@ A Model Context Protocol (MCP) server written in **Limbo** for Inferno / `disvm-
 
 | Tool | Purpose |
 |---|---|
+| `fog_ns_mount` | Mount another application's 9P namespace (`/srv/...`, `net!host!port`, or local `bind`) into `/n/...` or `/work/...` |
 | `fog_rc` | Run an `rc` script inside an isolated namespace (`FORKNS`), optionally forking a `gefs` CoW scratchpad |
 | `fog_ns_check` | Confined path normalization matching `FogSecurity.dfy`'s `ResolveConfined` |
 | `fog_gefs_snap` | Fork, commit, or delete a `gefs` CoW snapshot via `/srv/gefs.ctl` |
+
+Pass `session_id` to `fog_ns_mount` and `fog_rc` to share a persistent, isolated `FORKNS` session actor across multiple tool calls.
 
 ## Build
 

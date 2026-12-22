@@ -63,6 +63,19 @@ ActiveReq: adt {
 	cancel: chan of int;
 };
 
+SessionMsg: adt {
+	idjson: string;
+	name: string;
+	args: ref JVal;
+	cancel: chan of int;
+	donech: chan of ref WorkerDone;
+};
+
+SessionActor: adt {
+	sid: string;
+	ch: chan of ref SessionMsg;
+};
+
 WorkerDone: adt {
 	id: string;
 	jsonResp: string;
@@ -86,17 +99,20 @@ init(nil: ref Draw->Context, nil: list of string)
 	spawn writer(respch);
 
 	active: list of ref ActiveReq;
+	sessions: list of ref SessionActor;
 
 	for(;;) alt {
 	line := <-reqch =>
 		if(line == nil) {
-			# EOF on stdin: signal any in-flight workers to cancel and exit writer
+			# EOF on stdin: signal any in-flight workers and session actors to exit
 			for(l := active; l != nil; l = tl l)
 				(hd l).cancel <-= 1;
+			for(s := sessions; s != nil; s = tl s)
+				(hd s).ch <-= nil;
 			respch <-= nil;
 			return;
 		}
-		active = handleline(line, respch, donech, active);
+		(active, sessions) = handleline(line, respch, donech, active, sessions);
 
 	done := <-donech =>
 		active = removeactive(active, done.id);
@@ -145,12 +161,12 @@ writer(respch: chan of string)
 	}
 }
 
-handleline(line: string, respch: chan of string, donech: chan of ref WorkerDone, active: list of ref ActiveReq): list of ref ActiveReq
+handleline(line: string, respch: chan of string, donech: chan of ref WorkerDone, active: list of ref ActiveReq, sessions: list of ref SessionActor): (list of ref ActiveReq, list of ref SessionActor)
 {
 	(v, err) := parsejson(line);
 	if(err != nil || v == nil) {
 		respch <-= mkerror("null", ERR_PARSE, "Parse error", nil);
-		return active;
+		return (active, sessions);
 	}
 
 	pick o := v {
@@ -158,19 +174,19 @@ handleline(line: string, respch: chan of string, donech: chan of ref WorkerDone,
 		;
 	* =>
 		respch <-= mkerror("null", ERR_INVALID_REQ, "Invalid Request", nil);
-		return active;
+		return (active, sessions);
 	}
 
 	rpcver := getstr(v, "jsonrpc");
 	if(rpcver != "2.0") {
 		respch <-= mkerror("null", ERR_INVALID_REQ, "jsonrpc must be 2.0", nil);
-		return active;
+		return (active, sessions);
 	}
 
 	method := getstr(v, "method");
 	if(method == nil) {
 		respch <-= mkerror("null", ERR_INVALID_REQ, "missing method", nil);
-		return active;
+		return (active, sessions);
 	}
 
 	(hasid, idjson) := getrawid(v);
@@ -186,7 +202,7 @@ handleline(line: string, respch: chan of string, donech: chan of ref WorkerDone,
 			}
 		}
 		# notifications/initialized (legacy 2025-11-25) and others: no response
-		return active;
+		return (active, sessions);
 	}
 
 	# MCP 2026-07-28 per-request protocol version check in params._meta
@@ -196,54 +212,104 @@ handleline(line: string, respch: chan of string, donech: chan of ref WorkerDone,
 		if(reqver != nil && !issupportedversion(reqver)) {
 			data := "{\"supported\":[\"" + PROTOCOL_LATEST + "\",\"" + PROTOCOL_LEGACY + "\"],\"requested\":" + jstr(reqver) + "}";
 			respch <-= mkerror(idjson, ERR_UNSUPPORTED_PROTOCOL, "Unsupported protocol version", data);
-			return active;
+			return (active, sessions);
 		}
 	}
 
 	# Fast synchronous protocol methods
 	if(method == "server/discover") {
 		respch <-= mkresult(idjson, discoverjson());
-		return active;
+		return (active, sessions);
 	}
 	if(method == "initialize") {
 		reqver := getstr(params, "protocolVersion");
 		if(reqver != nil && !issupportedversion(reqver)) {
 			data := "{\"supported\":[\"" + PROTOCOL_LATEST + "\",\"" + PROTOCOL_LEGACY + "\"]}";
 			respch <-= mkerror(idjson, ERR_UNSUPPORTED_PROTOCOL, "Unsupported protocol version", data);
-			return active;
+			return (active, sessions);
 		}
 		respch <-= mkresult(idjson, initializejson(reqver));
-		return active;
+		return (active, sessions);
 	}
 	if(method == "ping") {
 		respch <-= mkresult(idjson, "{}");
-		return active;
+		return (active, sessions);
 	}
 	if(method == "tools/list") {
 		respch <-= mkresult(idjson, toolslistjson());
-		return active;
+		return (active, sessions);
 	}
 	if(method == "resources/list") {
 		respch <-= mkresult(idjson, resourceslistjson());
-		return active;
+		return (active, sessions);
 	}
 
 	# Concurrent isolated methods (spawned with own namespace + cancellation channel)
 	if(method == "tools/call") {
 		cch := chan of int;
 		active = ref ActiveReq(idjson, cch) :: active;
-		spawn toolworker(idjson, params, cch, donech);
-		return active;
+		name := getstr(params, "name");
+		args := getfield(params, "arguments");
+		sid := getstr(args, "session_id");
+		if(sid != nil && sid != "") {
+			sch := findsess(sessions, sid);
+			if(sch == nil) {
+				sch = chan of ref SessionMsg;
+				sessions = ref SessionActor(sid, sch) :: sessions;
+				spawn sessionproc(sch);
+			}
+			sch <-= ref SessionMsg(idjson, name, args, cch, donech);
+		} else {
+			spawn toolworker(idjson, params, cch, donech);
+		}
+		return (active, sessions);
 	}
 	if(method == "resources/read") {
 		cch := chan of int;
 		active = ref ActiveReq(idjson, cch) :: active;
 		spawn resourceworker(idjson, params, cch, donech);
-		return active;
+		return (active, sessions);
 	}
 
 	respch <-= mkerror(idjson, ERR_METHOD_NOT_FOUND, "Method not found: " + method, nil);
-	return active;
+	return (active, sessions);
+}
+
+#
+# Persistent session namespace actor:
+#   Holds one isolated FORKNS namespace across multiple tool calls for the same session_id,
+#   so fog_ns_mount can mount application 9P namespaces and subsequent fog_rc calls see them.
+#
+sessionproc(sch: chan of ref SessionMsg)
+{
+	sys->pctl(Sys->FORKNS | Sys->NEWPGRP, nil);
+	for(;;) {
+		m := <-sch;
+		if(m == nil)
+			return;
+		if(m.name == nil) {
+			m.donech <-= ref WorkerDone(m.idjson, mkerror(m.idjson, ERR_INVALID_PARAMS, "missing tool name", nil));
+			continue;
+		}
+		workch := chan of string;
+		spawn runtool(m.name, m.args, workch);
+		alt {
+		res := <-workch =>
+			m.donech <-= ref WorkerDone(m.idjson, mkresult(m.idjson, res));
+		<-m.cancel =>
+			m.donech <-= ref WorkerDone(m.idjson, nil);
+		}
+	}
+}
+
+findsess(sessions: list of ref SessionActor, sid: string): chan of ref SessionMsg
+{
+	for(l := sessions; l != nil; l = tl l) {
+		s := hd l;
+		if(s.sid == sid)
+			return s.ch;
+	}
+	return nil;
 }
 
 #
@@ -313,6 +379,21 @@ runtool(name: string, args: ref JVal, workch: chan of string)
 		(ok, msg) := gefsctl(op, label, target);
 		if(ok)
 			workch <-= toolok(msg, "{\"op\":" + jstr(op) + ",\"label\":" + jstr(label) + "}");
+		else
+			workch <-= toolerror(msg);
+
+	"fog_ns_mount" =>
+		src := getstr(args, "source");
+		mtpt := getstr(args, "mountpoint");
+		mode := getstr(args, "mode");
+		aname := getstr(args, "aname");
+		if(src == nil || mtpt == nil) {
+			workch <-= toolerror("missing required arguments: source, mountpoint");
+			return;
+		}
+		(ok, msg) := mountappns(src, mtpt, mode, aname);
+		if(ok)
+			workch <-= toolok(msg, "{\"source\":" + jstr(src) + ",\"mountpoint\":" + jstr(mtpt) + "}");
 		else
 			workch <-= toolerror(msg);
 
@@ -397,6 +478,44 @@ gefsctl(op: string, label: string, target: string): (int, string)
 	if(sys->write(fd, b, len b) != len b)
 		return (0, sys->sprint("gefsctl write failed: %r"));
 	return (1, "ok: " + cmd);
+}
+
+# Mount another application's 9P namespace (via /srv/..., net!host!port dial, or local bind)
+# confined under /n or /work inside the caller's FORKNS namespace.
+mountappns(src: string, mtpt: string, mode: string, aname: string): (int, string)
+{
+	confined := resolveconfined("/n", mtpt);
+	if(len mtpt >= 5 && mtpt[0:5] == "/work")
+		confined = resolveconfined("/work", mtpt[5:]);
+
+	flags := Sys->MREPL;
+	case mode {
+	"before" => flags = Sys->MBEFORE;
+	"after" => flags = Sys->MAFTER;
+	"create" => flags = Sys->MREPL | Sys->MCREATE;
+	}
+
+	if(len src >= 5 && src[0:5] == "/srv/") {
+		fd := sys->open(src, Sys->ORDWR);
+		if(fd == nil)
+			return (0, sys->sprint("open %s failed: %r", src));
+		if(sys->mount(fd, nil, confined, flags, aname) < 0)
+			return (0, sys->sprint("mount %s -> %s failed: %r", src, confined));
+		return (1, "mounted " + src + " at " + confined);
+	}
+
+	if(len src >= 4 && src[0:4] == "net!") {
+		(ok, conn) := sys->dial(src, nil);
+		if(ok < 0 || conn.dfd == nil)
+			return (0, sys->sprint("dial %s failed: %r", src));
+		if(sys->mount(conn.dfd, nil, confined, flags, aname) < 0)
+			return (0, sys->sprint("mount %s -> %s failed: %r", src, confined));
+		return (1, "mounted " + src + " at " + confined);
+	}
+
+	if(sys->bind(src, confined, flags) < 0)
+		return (0, sys->sprint("bind %s -> %s failed: %r", src, confined));
+	return (1, "bound " + src + " at " + confined);
 }
 
 # Mirrors FogSecurity.dfy ResolveConfined: clamps '..' traversal at root
@@ -491,7 +610,8 @@ initializejson(reqver: string): string
 toolslistjson(): string
 {
 	return "{\"tools\":[" +
-		"{\"name\":\"fog_rc\",\"description\":\"Execute an rc script inside an isolated Plan 9/Fog namespace (FORKNS) with an optional gefs CoW scratchpad.\",\"inputSchema\":{\"type\":\"object\",\"properties\":{\"script\":{\"type\":\"string\"},\"scratch_label\":{\"type\":\"string\"}},\"required\":[\"script\"]}}," +
+		"{\"name\":\"fog_rc\",\"description\":\"Execute an rc script inside an isolated Plan 9/Fog namespace (FORKNS) with an optional gefs CoW scratchpad and session_id.\",\"inputSchema\":{\"type\":\"object\",\"properties\":{\"script\":{\"type\":\"string\"},\"scratch_label\":{\"type\":\"string\"},\"session_id\":{\"type\":\"string\"}},\"required\":[\"script\"]}}," +
+		"{\"name\":\"fog_ns_mount\",\"description\":\"Mount another application's 9P namespace (/srv/..., net!host!port, or local path) into a confined /n or /work mountpoint.\",\"inputSchema\":{\"type\":\"object\",\"properties\":{\"source\":{\"type\":\"string\"},\"mountpoint\":{\"type\":\"string\"},\"mode\":{\"type\":\"string\",\"enum\":[\"replace\",\"before\",\"after\",\"create\"]},\"aname\":{\"type\":\"string\"},\"session_id\":{\"type\":\"string\"}},\"required\":[\"source\",\"mountpoint\"]}}," +
 		"{\"name\":\"fog_ns_check\",\"description\":\"Resolve a relative path confined to a namespace root (clamping .. traversal).\",\"inputSchema\":{\"type\":\"object\",\"properties\":{\"root\":{\"type\":\"string\"},\"path\":{\"type\":\"string\"}},\"required\":[\"root\",\"path\"]}}," +
 		"{\"name\":\"fog_gefs_snap\",\"description\":\"Fork, commit, or delete a gefs copy-on-write snapshot via /srv/gefs.ctl.\",\"inputSchema\":{\"type\":\"object\",\"properties\":{\"op\":{\"type\":\"string\",\"enum\":[\"fork\",\"commit\",\"delete\"]},\"label\":{\"type\":\"string\"},\"target\":{\"type\":\"string\"}},\"required\":[\"op\",\"label\"]}}" +
 	"]}";
