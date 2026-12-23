@@ -65,22 +65,27 @@ internal sealed class Export : INinePFSDispatcher, INinePSessionLifecycle
     public async Task<object> DispatchAsync(string sessionId, NinePMessage message, NinePDialect dialect, X509Certificate2? certificate = null)
     {
         object reply = await server.DispatchAsync(sessionId, message, dialect, certificate);
-        switch (message)
+        if (message is NinePMessage.MsgTopen open && reply is Ropen opened)
         {
-            // The tree's own opens ignore OTRUNC; a fork's file is emptied as gefs's open empties it.
-            case NinePMessage.MsgTopen open when reply is Ropen truncated && (open.Item.Mode & NinePConstants.OTRUNC) != 0:
-                await fork.TruncateAsync(truncated.Qid.Path, CancellationToken.None);
-                break;
-            case NinePMessage.MsgTopen open when reply is Ropen opened && opened.Qid.Path == consctl.GetStat(dialect).Qid.Path:
+            // The tree's own opens ignore OTRUNC; a fork's file is emptied as gefs's open empties
+            // it, and the fork leaves any other file as it is. consctl is counted however it is
+            // opened, as rc's > opens it with OTRUNC.
+            if ((open.Item.Mode & NinePConstants.OTRUNC) != 0)
+            {
+                await fork.TruncateAsync(opened.Qid.Path, CancellationToken.None);
+            }
+
+            if (opened.Qid.Path == consctl.GetStat(dialect).Qid.Path)
+            {
                 lock (consctls)
                 {
                     consctls.Add((sessionId, open.Item.Fid));
                 }
-
-                break;
-            case NinePMessage.MsgTclunk clunk:
-                Closed(f => f == (sessionId, clunk.Item.Fid));
-                break;
+            }
+        }
+        else if (message is NinePMessage.MsgTclunk clunk)
+        {
+            Closed(f => f == (sessionId, clunk.Item.Fid));
         }
 
         return reply;

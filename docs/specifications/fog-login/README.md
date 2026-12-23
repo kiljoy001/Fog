@@ -57,7 +57,8 @@ fog -h fog.example -c 'ls /bin'
 cat notes.txt | fog -h fog.example -c 'wc -l'
 ```
 
-`fog [-u user] [-h host] [-c cmd arg ...]` is `rcpu`'s usage, without `-k`, `-P`, `-p` and `-t`.
+`fog [-b] [-u user] [-h host] [-c cmd arg ...]` is `rcpu`'s usage, without `-k`, `-P`, `-p` and
+`-t`, and with fog's own `-b`, below.
 `$cpu` names the host when `-h` does not, and the user is the local login name when `-u` does not
 give one. As drawterm takes them, `$auth` names the auth server, the host when it is not set, and
 `$PASS` gives the password, which is then not asked for; a wrong `$PASS` ends `fog`. A host is
@@ -67,9 +68,11 @@ named as rconnect names one: `host` is `net!host!rcpu`, `host!port` is on that p
 status is empty and 1 otherwise, as an rcpu client in a Unix shell can only say whether the
 status was empty.
 
-rc starts in the local working directory, seen through `/mnt/term`. The local file system is
-`/mnt/term/root`, as drawterm puts it: `/` on Linux and macOS, and on Windows a directory of
-the drives, named as drawterm names them (`C:`).
+rc starts in `/mnt/term/root`, which is never the machine's own files: it is a fork of fog's gefs
+scratch store (`~/.fog/scratch.gefs`), labelled `rcpu.N`, seeded with a copy of the local working
+directory, or blank with `-b`. When the session ends, `fog` lists what the host changed in a
+seeded fork and copies it back to the working directory only when the user answers `y`, and says
+on its standard error which label the fork is kept as.
 
 ## The listener
 

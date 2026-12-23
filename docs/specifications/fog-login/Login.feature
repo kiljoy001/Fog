@@ -163,7 +163,7 @@ Feature: A user logs in to Fog and gets rc, from 9front, drawterm or any shell
   @FOG_LOGIN_005
   Scenario Outline: fog takes rcpu's usage without -k, -P, -p and -t
     When fog runs "<args>"
-    Then fog prints "usage: fog [-u user] [-h host] [-c cmd arg ...]" on its standard error
+    Then fog prints "usage: fog [-b] [-u user] [-h host] [-c cmd arg ...]" on its standard error
     And fog exits 1
 
     Examples:

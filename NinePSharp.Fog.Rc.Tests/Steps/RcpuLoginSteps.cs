@@ -64,7 +64,9 @@ public sealed class RcpuLoginSteps
     private string? fogPass;
     private bool fogWithoutPass;
     private AnonymousPipeServerStream? fogTyping;
-    private (string Output, int Code)? program;
+    private (string Output, string Errors, int Code)? program;
+    private string? programHome;
+    private string? programDirectory;
 
     private int Port => host.HostPort(17019);
 
@@ -506,7 +508,17 @@ public sealed class RcpuLoginSteps
     [When(@"^the shell runs fog ""([^""]*)"" with the standard input ""([^""]*)""$")]
     public async Task WhenShellRunsFogAsync(string args, string input)
     {
-        var start = new System.Diagnostics.ProcessStartInfo("dotnet") { RedirectStandardInput = true, RedirectStandardOutput = true, RedirectStandardError = true, UseShellExecute = false };
+        // Its own home and working directory, so its scratch store is the test's, never the
+        // user's ~/.fog, and its fork is seeded from an empty directory.
+        programHome = System.IO.Directory.CreateTempSubdirectory("fog-home-").FullName;
+        var start = new System.Diagnostics.ProcessStartInfo("dotnet")
+        {
+            RedirectStandardInput = true,
+            RedirectStandardOutput = true,
+            RedirectStandardError = true,
+            UseShellExecute = false,
+            WorkingDirectory = programDirectory = System.IO.Directory.CreateTempSubdirectory("fog-local-").FullName,
+        };
         start.ArgumentList.Add(Path.Combine(AppContext.BaseDirectory, "NinePSharp.Fog.Client.dll"));
         foreach (string word in Words(args))
         {
@@ -516,6 +528,7 @@ public sealed class RcpuLoginSteps
         start.Environment["cpu"] = $"tcp!127.0.0.1!{Port}";
         start.Environment["auth"] = $"tcp!127.0.0.1!{host.HostPort(567)}";
         start.Environment["PASS"] = passwords["glenda"];
+        start.Environment["HOME"] = programHome;
         using System.Diagnostics.Process shell = System.Diagnostics.Process.Start(start)!;
         await shell.StandardInput.WriteAsync(Unescape(input));
         shell.StandardInput.Close();
@@ -531,14 +544,20 @@ public sealed class RcpuLoginSteps
             throw new TimeoutException($"{await DescriptorsAsync()}\n{await output}\n{await error}\n{Failure()}", hung);
         }
 
-        program = (await output + await error, shell.ExitCode);
+        program = (await output, await error, shell.ExitCode);
     }
 
     [Then(@"^the program prints ""(.*)""$")]
-    public void ThenProgramPrints(string text) => Assert.True(program!.Value.Output.TrimEnd('\n') == Unescape(text), program.Value.Output);
+    public void ThenProgramPrints(string text) => Assert.True(program!.Value.Output.TrimEnd('\n') == Unescape(text), program.Value.Output + program.Value.Errors);
 
     [Then(@"^the program exits (\d+)$")]
-    public void ThenProgramExits(int code) => Assert.True(program!.Value.Code == code, program.Value.Output);
+    public void ThenProgramExits(int code) => Assert.True(program!.Value.Code == code, program.Value.Output + program.Value.Errors);
+
+    [Then(@"^the program says on its standard error that the session's files are kept as ""(\S+)"" in its home's scratch store$")]
+    public void ThenProgramKept(string label)
+        => Assert.True(
+            program!.Value.Errors == $"fog: the session's files are kept as {label} in {Path.Combine(programHome!, ".fog", "scratch.gefs")}\n",
+            program.Value.Errors);
 
     [Then(@"^it prints ""(.*)""$")]
     public void ThenPrints(string text) => Assert.True(printed.TrimEnd('\n') == Unescape(text), Failure());
@@ -607,7 +626,7 @@ public sealed class RcpuLoginSteps
         authsrv?.Stop();
         call?.Dispose();
         fogTyping?.Dispose();
-        foreach (string made in new[] { fogScratch, fogDirectory ?? string.Empty }.Where(d => d.StartsWith(Path.GetTempPath(), StringComparison.Ordinal)))
+        foreach (string made in new[] { fogScratch, fogDirectory ?? string.Empty, programHome ?? string.Empty, programDirectory ?? string.Empty }.Where(d => d.StartsWith(Path.GetTempPath(), StringComparison.Ordinal)))
         {
             System.IO.Directory.Delete(made, recursive: true);
         }
