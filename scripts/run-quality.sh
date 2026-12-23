@@ -4,9 +4,10 @@ set -euo pipefail
 ROOT="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
 cd "$ROOT"
 
-# No argument runs the build, tests, coverage and CRAP gates; --full adds every mutation scope, the
-# Coyote interleavings, the fuzz campaigns and WASI conformance; --mutate SCOPE, --coyote, --fuzz
-# and --conformance run one alone.
+# No argument runs the build, tests, security checks, coverage and CRAP gates; --full adds every mutation scope, the
+# Coyote interleavings, the fuzz campaigns and WASI conformance; --mutate SCOPE, --coyote, --fuzz,
+# --conformance and --security run one alone (--security with the security tests, as the gate's
+# security job runs it).
 MODE=quality
 SCOPE=""
 case "${1:-}" in
@@ -16,7 +17,8 @@ case "${1:-}" in
   --coyote) MODE=coyote ;;
   --fuzz) MODE=fuzz ;;
   --conformance) MODE=conformance ;;
-  *) echo "usage: $0 [--full | --mutate SCOPE | --coyote | --fuzz | --conformance]" >&2; exit 2 ;;
+  --security) MODE=security ;;
+  *) echo "usage: $0 [--full | --mutate SCOPE | --coyote | --fuzz | --conformance | --security]" >&2; exit 2 ;;
 esac
 
 MIN_LINE="${MIN_LINE:-25}"
@@ -51,7 +53,8 @@ quality() {
       "${merge_args[@]}" \
       "${resource_filter[@]}" \
       /p:Include="[NinePSharp.Fog*]*" \
-      /p:Exclude="[*.Tests]*%2c[*.Fuzzer]*"
+      /p:Exclude="[*.Tests]*%2c[*.Fuzzer]*" \
+      /p:ExcludeByFile="**/NinePSharp.Fog.Security/Generated/*.cs"
   }
 
   # A scenario tagged for a resource boots or launches it on this machine. Each tag is filtered
@@ -101,6 +104,7 @@ quality() {
   coverage_test NinePSharp.Fog.Tests/NinePSharp.Fog.Tests.csproj json "$ROOT/.artifacts/coverage/merged.json"
   coverage_test NinePSharp.Fog.Server.Tests/NinePSharp.Fog.Server.Tests.csproj json "$ROOT/.artifacts/coverage/merged.json"
   coverage_test NinePSharp.Fog.Namespaces.Tests/NinePSharp.Fog.Namespaces.Tests.csproj json "$ROOT/.artifacts/coverage/merged.json"
+  coverage_test NinePSharp.Fog.Security.Tests/NinePSharp.Fog.Security.Tests.csproj json "$ROOT/.artifacts/coverage/merged.json"
   coverage_test NinePSharp.Fog.Auth.Tests/NinePSharp.Fog.Auth.Tests.csproj json "$ROOT/.artifacts/coverage/merged.json"
   coverage_test NinePSharp.Fog.Rc.Tests/NinePSharp.Fog.Rc.Tests.csproj json "$ROOT/.artifacts/coverage/merged.json"
   coverage_test NinePSharp.Fog.Thread.Tests/NinePSharp.Fog.Thread.Tests.csproj json "$ROOT/.artifacts/coverage/merged.json"
@@ -108,6 +112,8 @@ quality() {
   coverage_test NinePSharp.Fog.Gefs.Tests/NinePSharp.Fog.Gefs.Tests.csproj json "$ROOT/.artifacts/coverage/merged.json"
   coverage_test NinePSharp.Fog.Host.Tests/NinePSharp.Fog.Host.Tests.csproj json "$ROOT/.artifacts/coverage/merged.json"
   coverage_test NinePSharp.Fog.Kernel.Tests/NinePSharp.Fog.Kernel.Tests.csproj cobertura "$ROOT/.artifacts/coverage/dotnet.xml"
+
+  security
 
   step "gate self-tests"
   python3 tools/test_crap.py
@@ -122,6 +128,44 @@ quality() {
     --threshold "$CRAP_LIMIT" --fail-over "$CRAP_LIMIT" \
     --accepted quality/crap-accepted.json \
     --json .artifacts/crap-dotnet.json
+}
+
+# The security TCB and the agent-facing MCP server. Dafny's proofs are checked, and the C# the
+# build compiles must be what this spec translates to: a spec edited without regenerating, or
+# generated code edited by hand, fails here. (Coverage leaves Generated/ out: it is the Dafny
+# runtime and the translation, whose properties the proofs carry, not code tests are written for.)
+# The MCP harness runs mcp.b under a headless Inferno emu. Both tools are required, not filtered
+# out when missing: a gate that skips its security checks without failing would pass unchecked.
+security() {
+  local dafny="${FOG_DAFNY:-$(command -v dafny || echo "$HOME/.dotnet/tools/dafny")}"
+  local inferno="${FOG_INFERNO:-$HOME/Repo/infernode-amd64}"
+  local spec=NinePSharp.Fog.Security/FogSecurity.dfy
+  local generated=NinePSharp.Fog.Security/Generated/FogSecurity.cs
+
+  step "Dafny: verify the FogSecurity spec"
+  [ -x "$dafny" ] || { echo "FAIL: no dafny at $dafny (set FOG_DAFNY)" >&2; return 1; }
+  if grep -nE '\bassume\b|\{:axiom\}|\{:verify +false\}' "$spec"; then
+    echo "FAIL: $spec assumes what it does not prove" >&2
+    return 1
+  fi
+  "$dafny" verify "$spec"
+
+  step "Dafny: the generated C# is the spec's translation"
+  local fresh
+  fresh="$(mktemp -d)"
+  "$dafny" translate cs --include-runtime --no-verify "$spec" --output "$fresh/FogSecurity" >/dev/null
+  if ! diff -q <(grep -v '^// Command-line arguments:' "$fresh/FogSecurity.cs") <(grep -v '^// Command-line arguments:' "$generated") >/dev/null; then
+    rm -rf "$fresh"
+    echo "FAIL: $generated is not what $spec translates to; regenerate it with:" >&2
+    echo "  dafny translate cs --include-runtime $spec --output ${generated%.cs}" >&2
+    return 1
+  fi
+  rm -rf "$fresh"
+
+  step "MCP server security cases (Inferno emu)"
+  [ -x "$inferno/Linux/amd64/bin/limbo" ] && [ -x "$inferno/emu/Linux/o.emu" ] ||
+    { echo "FAIL: no Inferno limbo and emu under $inferno (set FOG_INFERNO)" >&2; return 1; }
+  INFERNO="$inferno" sh mcp/mcptest.sh
 }
 
 mutate() {
@@ -141,6 +185,7 @@ scope() {
     fog) mutate NinePSharp.Fog.Tests stryker-config-fog.json stryker-fog ;;
     fog-server) mutate NinePSharp.Fog.Server.Tests stryker-config-fog-server.json stryker-fog-server ;;
     fog-namespaces) mutate NinePSharp.Fog.Namespaces.Tests stryker-config-fog-namespaces.json stryker-fog-namespaces ;;
+    fog-security) mutate NinePSharp.Fog.Security.Tests stryker-config-fog-security.json stryker-fog-security ;;
     # The keyfs tests need swtpm and python3 (for a stale socket); see NinePSharp.Fog.Auth.Tests.
     fog-auth) mutate NinePSharp.Fog.Auth.Tests stryker-config-fog-auth.json stryker-fog-auth ;;
     fog-rc) mutate NinePSharp.Fog.Rc.Tests stryker-config-fog-rc.json stryker-fog-rc ;;
@@ -202,7 +247,7 @@ case "$MODE" in
   full)
     quality
     step "mutation testing"
-    for each in fog fog-server fog-namespaces fog-auth fog-rc fog-commands fog-commands-factotum fog-commands-auth fog-commands-net fog-kernel fog-thread fog-wasm fog-gefs fog-host fog-client; do
+    for each in fog fog-server fog-namespaces fog-security fog-auth fog-rc fog-commands fog-commands-factotum fog-commands-auth fog-commands-net fog-kernel fog-thread fog-wasm fog-gefs fog-host fog-client; do
       scope "$each"
     done
     coyote
@@ -216,6 +261,13 @@ case "$MODE" in
   coyote) coyote ;;
   fuzz) fuzz ;;
   conformance) conformance ;;
+  security)
+    step "security tests"
+    dotnet test NinePSharp.Fog.Security.Tests/NinePSharp.Fog.Security.Tests.csproj -c Release -v minimal
+    dotnet test NinePSharp.Fog.Namespaces.Tests/NinePSharp.Fog.Namespaces.Tests.csproj -c Release -v minimal \
+      --filter "FullyQualifiedName~BoundedNamespaceExportTests"
+    security
+    ;;
 esac
 
 printf '\n\033[32mquality pipeline passed\033[0m\n'
