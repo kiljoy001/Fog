@@ -250,7 +250,7 @@ case "$MODE" in
   full)
     quality
     step "mutation testing"
-    for each in fog fog-server fog-namespaces fog-security fog-auth fog-rc fog-commands fog-commands-factotum fog-commands-auth fog-commands-net fog-kernel fog-thread fog-wasm fog-gefs fog-host fog-client; do
+    for each in fog fog-server fog-namespaces fog-security fog-auth fog-rc fog-commands fog-commands-factotum fog-commands-auth fog-commands-net fog-commands-srv fog-commands-rimport fog-commands-aan fog-kernel fog-thread fog-wasm fog-gefs fog-host fog-client; do
       scope "$each"
     done
     coyote
