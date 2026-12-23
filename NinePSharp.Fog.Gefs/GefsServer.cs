@@ -1,3 +1,5 @@
+using NinePSharp.Namespaces;
+
 namespace NinePSharp.Fog.Gefs;
 
 // main.c and fs.c's attach: a store's trees served by attach name, all through the store's one
@@ -79,28 +81,7 @@ public sealed class GefsServer : IDisposable
     public GefsFs Mount(string aname, string user)
     {
         string label = aname.StartsWith('%') ? aname[1..] : aname;
-        label = label.Length == 0 ? "main" : label;
-        GefsFs fs;
-        lock (store.Gate)
-        {
-            if (served.TryGetValue(label, out Served? s))
-            {
-                fs = s.Fs;
-                s.Refs++;
-            }
-            else
-            {
-                if (store.FindLabel(label) is null)
-                {
-                    throw new GefsException("attach -- bad specifier");
-                }
-
-                fs = new GefsFs(store, label, $"#M{Interlocked.Increment(ref mounts)}", inGroup, clock);
-                served[label] = new Served(fs);
-                released.Remove(label);
-            }
-        }
-
+        GefsFs fs = Hold(label.Length == 0 ? "main" : label);
         if (!HasUser(user))
         {
             Release(fs);
@@ -108,6 +89,47 @@ public sealed class GefsServer : IDisposable
         }
 
         return fs;
+    }
+
+    // A rollback of a mutable tree to a snapshot: the tree becomes a new fork of it, refused while
+    // any file of the tree is open. What the tree held stays only while another label keeps it.
+    public Task Rollback(string label, string snap) => store.Writer.Run(() =>
+    {
+        if (served.TryGetValue(label, out Served? s))
+        {
+            s.Fs.Swap(() => store.Retarget(label, snap));
+        }
+        else
+        {
+            store.Retarget(label, snap);
+            store.Unmount(label);
+        }
+    });
+
+    // What differs between two trees, from the first to the second: a line for each file added
+    // (a), deleted (d) or changed (m), by its path, in order; a directory added or deleted brings
+    // what it holds with it.
+    public IReadOnlyList<string> Changes(string from, string to)
+    {
+        GefsFs a = Hold(from);
+        try
+        {
+            GefsFs b = Hold(to);
+            try
+            {
+                var lines = new List<string>();
+                Compare(a, a.Root, b, b.Root, string.Empty, lines);
+                return lines;
+            }
+            finally
+            {
+                Release(b);
+            }
+        }
+        finally
+        {
+            Release(a);
+        }
     }
 
     // dupfid's ainc of the mount: another fid holds the tree.
@@ -208,6 +230,79 @@ public sealed class GefsServer : IDisposable
 
     // aincv(&fs->nextqid, 1): a qid for an auth file, from the store's count.
     internal Task<long> NewQidAsync() => store.Writer.Run(store.NewQid);
+
+    private static void Compare(GefsFs a, ResourceHandle? ad, GefsFs b, ResourceHandle? bd, string path, List<string> lines)
+    {
+        Dictionary<string, Dir> old = ad is null ? [] : a.Entries(ad, null).ToDictionary(e => e.Dir.Name, e => e.Dir, StringComparer.Ordinal);
+        Dictionary<string, Dir> now = bd is null ? [] : b.Entries(bd, null).ToDictionary(e => e.Dir.Name, e => e.Dir, StringComparer.Ordinal);
+        foreach (string name in old.Keys.Union(now.Keys).Order(StringComparer.Ordinal))
+        {
+            string at = $"{path}/{name}";
+            old.TryGetValue(name, out Dir? o);
+            now.TryGetValue(name, out Dir? n);
+            bool od = o is not null && IsDirectory(o), nd = n is not null && IsDirectory(n);
+            if (o is not null && n is not null && od == nd)
+            {
+                if (od)
+                {
+                    Compare(a, a.HandleOf(o), b, b.HandleOf(n), at, lines);
+                }
+                else if (o.Qid != n.Qid || o.Length != n.Length || o.Mtime != n.Mtime)
+                {
+                    lines.Add($"m {at}");
+                }
+
+                continue;
+            }
+
+            if (o is not null)
+            {
+                lines.Add($"d {at}");
+                if (od)
+                {
+                    Compare(a, a.HandleOf(o), b, null, at, lines);
+                }
+            }
+
+            if (n is not null)
+            {
+                lines.Add($"a {at}");
+                if (nd)
+                {
+                    Compare(a, null, b, b.HandleOf(n), at, lines);
+                }
+            }
+        }
+    }
+
+    private static bool IsDirectory(Dir d) => (d.Mode & 0x80000000) != 0;
+
+    // getmount: the tree a label names, held for one fid until Release.
+    private GefsFs Hold(string label)
+    {
+        GefsFs fs;
+        lock (store.Gate)
+        {
+            if (served.TryGetValue(label, out Served? s))
+            {
+                fs = s.Fs;
+                s.Refs++;
+            }
+            else
+            {
+                if (store.FindLabel(label) is null)
+                {
+                    throw new GefsException("attach -- bad specifier");
+                }
+
+                fs = new GefsFs(store, label, $"#M{Interlocked.Increment(ref mounts)}", inGroup, clock);
+                served[label] = new Served(fs);
+                released.Remove(label);
+            }
+        }
+
+        return fs;
+    }
 
     // A failed commit leaves the store read only, holding why, and the next tick finds it so.
     private void Tick()

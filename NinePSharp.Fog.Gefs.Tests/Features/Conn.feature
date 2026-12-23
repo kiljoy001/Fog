@@ -251,6 +251,103 @@ Feature: A store is served over 9P, as gefs's fs.c serves a connection
     Then the server ends the connection without hanging up
     And the server deletes work
 
+  @FOG_GEFS_719
+  Scenario: A tree is rolled back to a snapshot only once no file of it is open
+    Given the server forks main as work
+    And the client has versioned the connection with a message size of 8216
+    And the client has attached fid 1 as adm to "work"
+    When the client sends:
+      | message               | reply             |
+      | Twalk 1 2             | Rwalk             |
+      | Tcreate 2 f 0644 2    | Rcreate file 8216 |
+      | Twrite 2 0 first      | Rwrite 5          |
+      | Tclunk 2              | Rclunk            |
+    And the server snapshots work as kept
+    And the client sends:
+      | message               | reply             |
+      | Twalk 1 3 f           | Rwalk file        |
+      | Topen 3 1             | Ropen file 8216   |
+      | Twrite 3 0 later      | Rwrite 5          |
+    Then rolling work back to kept fails with "rollback -- files are open"
+    When the client sends:
+      | message               | reply             |
+      | Tclunk 3              | Rclunk            |
+    And the server rolls work back to kept
+    Then the client sends:
+      | message               | reply             |
+      | Twalk 1 4 f           | Rwalk file        |
+      | Topen 4 0             | Ropen file 8216   |
+      | Tread 4 0 100         | Rread first       |
+
+  @FOG_GEFS_719
+  Scenario: A rollback is undone by rolling back to a snapshot taken before it
+    Given the server forks main as work
+    And the client has versioned the connection with a message size of 8216
+    And the client has attached fid 1 as adm to "work"
+    When the server snapshots work as before
+    And the client sends:
+      | message               | reply             |
+      | Twalk 1 2             | Rwalk             |
+      | Tcreate 2 f 0644 1    | Rcreate file 8216 |
+      | Twrite 2 0 kept       | Rwrite 4          |
+      | Tclunk 2              | Rclunk            |
+    And the server snapshots work as after
+    And the server rolls work back to before
+    Then the client sends:
+      | message               | reply             |
+      | Twalk 1 3 f           | Rerror directory entry not found |
+    When the server rolls work back to after
+    Then the client sends:
+      | message               | reply             |
+      | Twalk 1 3 f           | Rwalk file        |
+      | Topen 3 0             | Ropen file 8216   |
+      | Tread 3 0 100         | Rread kept        |
+      | Tclunk 3              | Rclunk            |
+    And the changes from before to work are "a /f"
+    And rolling work back to work fails with "rollback -- to itself"
+    And rolling work back to nowhere fails with "snap -- does not exist"
+    And rolling before back to after fails with "rollback -- not a mutable tree"
+    When the client hangs up
+    And the server deletes before
+    And the server is closed
+    And the device is opened again, served by a server
+    Then every block of the device is held, in a log or free
+
+  @FOG_GEFS_719
+  Scenario: The changes between two trees are each file added, deleted or changed
+    Given the server forks main as work
+    And the client has versioned the connection with a message size of 8216
+    And the client has attached fid 1 as adm to "work"
+    When the client sends:
+      | message                   | reply             |
+      | Twalk 1 2                 | Rwalk             |
+      | Tcreate 2 same 0644 1     | Rcreate file 8216 |
+      | Tclunk 2                  | Rclunk            |
+      | Twalk 1 2                 | Rwalk             |
+      | Tcreate 2 edited 0644 1   | Rcreate file 8216 |
+      | Tclunk 2                  | Rclunk            |
+      | Twalk 1 2                 | Rwalk             |
+      | Tcreate 2 gone 0644 1     | Rcreate file 8216 |
+      | Tclunk 2                  | Rclunk            |
+      | Twalk 1 2                 | Rwalk             |
+      | Tcreate 2 dir d0755 0         | Rcreate dir 8216  |
+      | Tclunk 2                  | Rclunk            |
+    And the server snapshots work as kept
+    And the client sends:
+      | message                   | reply             |
+      | Twalk 1 2 edited          | Rwalk file        |
+      | Topen 2 1                 | Ropen file 8216   |
+      | Twrite 2 0 more           | Rwrite 4          |
+      | Tclunk 2                  | Rclunk            |
+      | Twalk 1 2 gone            | Rwalk file        |
+      | Tremove 2                 | Rremove           |
+      | Twalk 1 2 dir             | Rwalk dir         |
+      | Tcreate 2 new 0644 1      | Rcreate file 8216 |
+      | Tclunk 2                  | Rclunk            |
+    Then the changes from kept to work are "a /dir/new, m /edited, d /gone"
+    And the changes from work to kept are "d /dir/new, m /edited, a /gone"
+    And the changes from kept to kept are ""
+
   @FOG_GEFS_712
   Scenario: A member of adm attached to %main has the permit
     Given the client has versioned the connection with a message size of 8216

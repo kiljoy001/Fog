@@ -190,19 +190,41 @@ internal sealed class Store : IDeadlists
             throw new GefsException("snap -- is currently mounted");
         }
 
-        var (gen, _) = FindLabel(name) ?? throw new GefsException("snap -- does not exist");
-        TreeEntry s = Snapshot(gen);
-        for (bool sweep = Delete(s, s.Succ, name); sweep; sweep = Delete(s, s.Succ, null))
-        {
-            long older = Older(s);
-            Sweep(s, older);
-            if (older == -1 || Snapshot(older) is not { Labels: 0, Refs: 0 } next)
-            {
-                break;
-            }
+        DeleteLabel(name);
+    }
 
-            s = next;
+    // A rollback: a mutable label put on a new fork of the snapshot another names, its changes
+    // committed to its snapshot first, which stays while another label keeps it. The tree is
+    // mounted again on the fork.
+    public Tree Retarget(string label, string snap)
+    {
+        Unreserved(label);
+        if (label == snap)
+        {
+            throw new GefsException("rollback -- to itself");
         }
+
+        var (_, flags) = FindLabel(label) ?? throw new GefsException("snap -- does not exist");
+        if ((flags & Mutable) == 0)
+        {
+            throw new GefsException("rollback -- not a mutable tree");
+        }
+
+        var (gen, _) = FindLabel(snap) ?? throw new GefsException("snap -- does not exist");
+        if (mounts.TryGetValue(label, out Mounted? m) && m.Tree.Dirty)
+        {
+            Update(m);
+        }
+
+        mounts.Remove(label);
+        DeleteLabel(label);
+        TreeEntry s = Snapshot(gen);
+        long fork = nextGen++;
+        Snaps.Upsert(
+            Retag(MessageOp.Incref, s.Gen, 0, 0, 1),
+            Label(label, fork, Mutable),
+            Entry(new TreeEntry(0, 1, s.Height, s.Flag, fork, -1, -1, s.Gen, s.Root)));
+        return Mount(label);
     }
 
     public void Kill(Tree t, Bptr bp) => Append((t.Gen, bp.Gen), bp.Addr);
@@ -329,6 +351,24 @@ internal sealed class Store : IDeadlists
 
     // The newest snapshot older than s that it shares blocks with.
     private static long Older(TreeEntry s) => s.Pred != -1 ? s.Pred : s.Base;
+
+    // The name deleted, and the snapshots nothing keeps any longer with it.
+    private void DeleteLabel(string name)
+    {
+        var (gen, _) = FindLabel(name) ?? throw new GefsException("snap -- does not exist");
+        TreeEntry s = Snapshot(gen);
+        for (bool sweep = Delete(s, s.Succ, name); sweep; sweep = Delete(s, s.Succ, null))
+        {
+            long older = Older(s);
+            Sweep(s, older);
+            if (older == -1 || Snapshot(older) is not { Labels: 0, Refs: 0 } next)
+            {
+                break;
+            }
+
+            s = next;
+        }
+    }
 
     // updatesnap: the tree's state becomes the snapshot its generation names. The old snapshot keeps
     // its place in the chain if another label or a fork keeps it, and is deleted otherwise.

@@ -132,6 +132,18 @@ public sealed class ServerSteps(StoreContext context)
     [Then(@"^the server deletes (\w+)$")]
     public void WhenDeletes(string label) => context.Server!.Delete(label);
 
+    [When(@"^the server rolls (\w+) back to (\w+)$")]
+    [Then(@"^the server rolls (\w+) back to (\w+)$")]
+    public Task WhenRollsBack(string label, string snap) => context.Server!.Rollback(label, snap);
+
+    [Then(@"^rolling (\w+) back to (\w+) fails with ""(.*)""$")]
+    public async Task ThenRollbackFails(string label, string snap, string error)
+        => Assert.Equal(error, (await Assert.ThrowsAsync<GefsException>(() => context.Server!.Rollback(label, snap))).Message);
+
+    [Then(@"^the changes from (\w+) to (\w+) are ""(.*)""$")]
+    public void ThenChanges(string from, string to, string changes)
+        => Assert.Equal(changes, string.Join(", ", context.Server!.Changes(from, to)));
+
     [Then(@"^the store is at generation (\d+)$")]
     public void ThenGeneration(long generation) => Assert.Equal(generation, context.Store!.Generation);
 

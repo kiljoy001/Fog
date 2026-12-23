@@ -25,7 +25,7 @@ public sealed class GefsFs : IResourceDataOperations, IResourceWStatOperations
     private const int Batch = 64;
 
     private readonly Store store;
-    private readonly Tree tree;
+    private readonly Current current;
     private readonly string device;
     private readonly string owner;
     private readonly Func<string, string, bool> inGroup;
@@ -43,8 +43,8 @@ public sealed class GefsFs : IResourceDataOperations, IResourceWStatOperations
         this.inGroup = inGroup;
         this.clock = clock;
         Label = label;
-        tree = store.Mount(label);
-        owner = Find(tree, 0).Dir.User;
+        current = new Current(store.Mount(label));
+        owner = Find(Tree, 0).Dir.User;
         exclusive = [];
     }
 
@@ -56,7 +56,7 @@ public sealed class GefsFs : IResourceDataOperations, IResourceWStatOperations
         inGroup = plain.inGroup;
         clock = plain.clock;
         Label = plain.Label;
-        tree = plain.tree;
+        current = plain.current;
         owner = plain.owner;
         exclusive = plain.exclusive;
         permit = true;
@@ -67,11 +67,17 @@ public sealed class GefsFs : IResourceDataOperations, IResourceWStatOperations
     // The owner of the tree's root.
     public string Owner => owner;
 
+    // The files of the tree open, through any fid: a rollback is refused while there are any.
+    internal int Opens => current.Opens;
+
     // The label whose tree this is.
     internal string Label { get; }
 
     // A snapshot's tree, or a store whose commit failed, takes no changes.
-    internal bool ReadOnly => tree.ReadOnly || store.Broken;
+    internal bool ReadOnly => Tree.ReadOnly || store.Broken;
+
+    // The tree as it is now: a rollback puts another in its place.
+    private Tree Tree => current.Tree;
 
     private long Now => Store.Nanoseconds(clock);
 
@@ -107,41 +113,10 @@ public sealed class GefsFs : IResourceDataOperations, IResourceWStatOperations
 
     // fscreate: refused as gefs refuses, then an entry owned by its creator in the directory's group.
     public ValueTask<ResourceOpenHandle> CreateAndOpenAsync(ResourceHandle directory, string name, uint permissions, byte mode, ResourceOperationContext context, CancellationToken cancellationToken)
-        => new(store.Writer.Run(() =>
-        {
-            Dir d;
-            try
-            {
-                d = Create(Qid(directory), name, permissions, context.User);
-            }
-            catch (IOException refused)
-            {
-                throw new ResourceCreateRejectedException(refused.Message);
-            }
+        => Counted(() => CreateAndOpen(directory, name, permissions, mode, context));
 
-            if ((d.Qid.Type & (byte)QidType.QTEXCL) != 0)
-            {
-                lock (exclusive)
-                {
-                    exclusive.Add(d.Qid.Path);
-                }
-            }
-
-            return new ResourceOpenHandle(Handle(d), HandleId(context), mode, 0);
-        }));
-
-    // fsopen: a directory opens only to read; removing on close needs what removing needs; opening
-    // with truncation empties the file. An exclusive file opens once at a time. As in gefs, an open
-    // that truncates or removes on close is a change, and the rest are reads.
     public ValueTask<ResourceOpenHandle> OpenAsync(ResourceHandle resource, byte mode, ResourceOperationContext context, CancellationToken cancellationToken)
-    {
-        if ((mode & (NinePConstants.OTRUNC | NinePConstants.ORCLOSE)) == 0)
-        {
-            return ValueTask.FromResult(Reading(view => Open(view, resource, mode, context)));
-        }
-
-        return new(store.Writer.Run(() => Open(tree, resource, mode, context)));
-    }
+        => Counted(() => Open(resource, mode, context));
 
     // readfile: up to the file's end, holes as zeros.
     public ValueTask<ReadOnlyMemory<byte>> ReadAsync(ResourceOpenHandle openHandle, ulong offset, uint count, CancellationToken cancellationToken)
@@ -176,7 +151,7 @@ public sealed class GefsFs : IResourceDataOperations, IResourceWStatOperations
             }
 
             Writable();
-            var (key, d) = Find(tree, Qid(openHandle.Resource));
+            var (key, d) = Find(Tree, Qid(openHandle.Resource));
             long start = (d.Mode & Append) != 0 ? d.Length : (long)offset;
             var changes = new List<Message>();
             for (int done = 0; done < data.Length;)
@@ -185,8 +160,8 @@ public sealed class GefsFs : IResourceDataOperations, IResourceWStatOperations
                 long fb = at - (at % B);
                 int within = (int)(at - fb);
                 int n = Math.Min((int)B - within, data.Length - done);
-                Blk b = store.Allocator.New(BlockType.Data, tree.Gen);
-                if (n != B && tree.Lookup(Keys.Data(d.Qid.Path, fb)) is { } old)
+                Blk b = store.Allocator.New(BlockType.Data, Tree.Gen);
+                if (n != B && Tree.Lookup(Keys.Data(d.Qid.Path, fb)) is { } old)
                 {
                     store.Allocator.ReadData(Bptr.Read(old)).CopyTo(b.Buffer, 0);
                 }
@@ -214,20 +189,21 @@ public sealed class GefsFs : IResourceDataOperations, IResourceWStatOperations
     // A file opened to be removed on close goes now; it was checked when it was opened.
     public ValueTask ClunkAsync(ResourceOpenHandle openHandle, ResourceOperationContext context, CancellationToken cancellationToken)
     {
+        current.Closed();
         long qid = Qid(openHandle.Resource);
         lock (exclusive)
         {
             exclusive.Remove(qid);
         }
 
-        return (openHandle.Mode & NinePConstants.ORCLOSE) != 0 ? new(store.Writer.Run(() => Remove(Find(tree, qid)))) : ValueTask.CompletedTask;
+        return (openHandle.Mode & NinePConstants.ORCLOSE) != 0 ? new(store.Writer.Run(() => Remove(Find(Tree, qid)))) : ValueTask.CompletedTask;
     }
 
     // fsremove: an empty directory or a file, by a user who may write its directory; not the root.
     public ValueTask RemoveAsync(ResourceHandle resource, ResourceOpenHandle? openHandle, ResourceOperationContext context, CancellationToken cancellationToken)
         => new(store.Writer.Run(() =>
         {
-            var found = Find(tree, Qid(resource));
+            var found = Find(Tree, Qid(resource));
             CanRemove(found.Dir, context.User);
             Remove(found);
         }));
@@ -269,6 +245,24 @@ public sealed class GefsFs : IResourceDataOperations, IResourceWStatOperations
 
             return entries;
         });
+
+    // The tree a rollback puts in place of the one there was, while no file of it is open, with
+    // the count held so that none opens while it is put there; what puts it says why it would not.
+    internal void Swap(Func<Tree> rollback)
+    {
+        lock (current)
+        {
+            if (current.Opens != 0)
+            {
+                throw new GefsException("rollback -- files are open");
+            }
+
+            current.Tree = rollback();
+        }
+    }
+
+    // The handle of an entry Entries gave.
+    internal ResourceHandle HandleOf(Dir d) => Handle(d);
 
     // fsaccess, as the 9P server asks it of a fid.
     internal bool Allows(Dir d, string user, int bits) => Allowed(d, user, bits);
@@ -411,10 +405,66 @@ public sealed class GefsFs : IResourceDataOperations, IResourceWStatOperations
         return (owner, group);
     }
 
+    // An open counted before it is made, so a rollback sees it, and uncounted if it fails.
+    private async ValueTask<ResourceOpenHandle> Counted(Func<ValueTask<ResourceOpenHandle>> open)
+    {
+        lock (current)
+        {
+            current.Opened();
+        }
+
+        try
+        {
+            return await open();
+        }
+        catch
+        {
+            current.Closed();
+            throw;
+        }
+    }
+
+    private ValueTask<ResourceOpenHandle> CreateAndOpen(ResourceHandle directory, string name, uint permissions, byte mode, ResourceOperationContext context)
+        => new(store.Writer.Run(() =>
+        {
+            Dir d;
+            try
+            {
+                d = Create(Qid(directory), name, permissions, context.User);
+            }
+            catch (IOException refused)
+            {
+                throw new ResourceCreateRejectedException(refused.Message);
+            }
+
+            if ((d.Qid.Type & (byte)QidType.QTEXCL) != 0)
+            {
+                lock (exclusive)
+                {
+                    exclusive.Add(d.Qid.Path);
+                }
+            }
+
+            return new ResourceOpenHandle(Handle(d), HandleId(context), mode, 0);
+        }));
+
+    // fsopen: a directory opens only to read; removing on close needs what removing needs; opening
+    // with truncation empties the file. An exclusive file opens once at a time. As in gefs, an open
+    // that truncates or removes on close is a change, and the rest are reads.
+    private ValueTask<ResourceOpenHandle> Open(ResourceHandle resource, byte mode, ResourceOperationContext context)
+    {
+        if ((mode & (NinePConstants.OTRUNC | NinePConstants.ORCLOSE)) == 0)
+        {
+            return ValueTask.FromResult(Reading(view => Open(view, resource, mode, context)));
+        }
+
+        return new(store.Writer.Run(() => Open(Tree, resource, mode, context)));
+    }
+
     // The wstat's checks and changes, under the writer's lock; whether it named nothing.
     private bool WStat(ResourceHandle resource, ResourceWStat stat, ResourceOperationContext context)
     {
-        var (key, d) = Find(tree, Qid(resource));
+        var (key, d) = Find(Tree, Qid(resource));
         string user = context.User;
         WstatQid(stat);
         bool rename = WstatRename(stat, d);
@@ -448,7 +498,7 @@ public sealed class GefsFs : IResourceDataOperations, IResourceWStatOperations
                 throw Refused(error);
             }
 
-            if (tree.Lookup(Keys.Entry(Parent(tree, d.Qid.Path), stat.Name)) is not null)
+            if (Tree.Lookup(Keys.Entry(Parent(Tree, d.Qid.Path), stat.Name)) is not null)
             {
                 throw Refused("create/wstat -- file exists");
             }
@@ -462,7 +512,7 @@ public sealed class GefsFs : IResourceDataOperations, IResourceWStatOperations
     private void WstatPermitted(Dir d, string user, bool rename, bool length, bool modeOrTime, bool owner, string? group)
     {
         bool permitted = permit;
-        if (rename && !Allowed(Find(tree, Parent(tree, d.Qid.Path)).Dir, user, Write))
+        if (rename && !Allowed(Find(Tree, Parent(Tree, d.Qid.Path)).Dir, user, Write))
         {
             throw Refused("permission denied");
         }
@@ -503,12 +553,12 @@ public sealed class GefsFs : IResourceDataOperations, IResourceWStatOperations
         }
 
         Dir n = Dir.Read(key, Messages.Apply(d.Value(), new Message(MessageOp.Wstat, key, change.Pack()))) with { Name = name };
-        byte[] renamed = n.Key(Parent(tree, d.Qid.Path));
+        byte[] renamed = n.Key(Parent(Tree, d.Qid.Path));
         cleared.AddRange([
             new Message(MessageOp.Clobber, key, []),
             new Message(MessageOp.Insert, renamed, n.Value()),
             new Message(MessageOp.Insert, Keys.Up(d.Qid.Path), renamed),
-            Touch(Parent(tree, d.Qid.Path))]);
+            Touch(Parent(Tree, d.Qid.Path))]);
         foreach (Message[] batch in cleared.Chunk(Batch))
         {
             Upsert(batch);
@@ -578,7 +628,7 @@ public sealed class GefsFs : IResourceDataOperations, IResourceWStatOperations
         int epoch = store.Allocator.Epochs.Start();
         try
         {
-            return read(tree.Pinned());
+            return read(Tree.Pinned());
         }
         finally
         {
@@ -614,7 +664,7 @@ public sealed class GefsFs : IResourceDataOperations, IResourceWStatOperations
     private ResourceHandle Handle(Dir d) => new(new ResourceIdentity("gefs", device, (ulong)d.Qid.Path), (QidType)d.Qid.Type, d.Qid.Version);
 
     // touch: a wstat changing nothing, which bumps a directory's version.
-    private Message Touch(long qid) => new(MessageOp.Wstat, Find(tree, qid).Key, [0]);
+    private Message Touch(long qid) => new(MessageOp.Wstat, Find(Tree, qid).Key, [0]);
 
     private Dir Create(long parent, string name, uint permissions, string user)
     {
@@ -634,8 +684,8 @@ public sealed class GefsFs : IResourceDataOperations, IResourceWStatOperations
             throw new IOException("wstat -- unknown bits in qid.type/mode");
         }
 
-        var (_, dir) = Find(tree, parent);
-        if (tree.Lookup(Keys.Entry(parent, name)) is not null)
+        var (_, dir) = Find(Tree, parent);
+        if (Tree.Lookup(Keys.Entry(parent, name)) is not null)
         {
             throw new IOException("create/wstat -- file exists");
         }
@@ -663,13 +713,13 @@ public sealed class GefsFs : IResourceDataOperations, IResourceWStatOperations
     // candelete and fsremove's permission check.
     private void CanRemove(Dir d, string user)
     {
-        if (IsDirectory(d) && HasChildren(tree, d.Qid.Path))
+        if (IsDirectory(d) && HasChildren(Tree, d.Qid.Path))
         {
             throw new IOException("directory is not empty");
         }
 
-        long parent = Parent(tree, d.Qid.Path);
-        if (parent == -1 || !Allowed(Find(tree, parent).Dir, user, Write))
+        long parent = Parent(Tree, d.Qid.Path);
+        if (parent == -1 || !Allowed(Find(Tree, parent).Dir, user, Write))
         {
             throw new IOException("permission denied");
         }
@@ -679,7 +729,7 @@ public sealed class GefsFs : IResourceDataOperations, IResourceWStatOperations
     {
         Writable();
         long qid = found.Dir.Qid.Path;
-        long parent = Parent(tree, qid);
+        long parent = Parent(Tree, qid);
         var changes = Clear(qid, 0);
         changes.Add(new Message(MessageOp.Delete, found.Key, []));
         changes.Add(new Message(MessageOp.Delete, Keys.Up(qid), []));
@@ -696,7 +746,7 @@ public sealed class GefsFs : IResourceDataOperations, IResourceWStatOperations
     {
         var changes = new List<Message>();
         long last = length - (length % B);
-        Scan scan = Under(tree, KeyType.Data, qid);
+        Scan scan = Under(Tree, KeyType.Data, qid);
         while (scan.Next())
         {
             if (BinaryPrimitives.ReadInt64BigEndian(scan.Key.AsSpan(9)) is var fb && fb >= last)
@@ -711,7 +761,7 @@ public sealed class GefsFs : IResourceDataOperations, IResourceWStatOperations
     // A data block written anew with only its first bytes.
     private Message Truncated(byte[] key, byte[] value, int keep)
     {
-        Blk b = store.Allocator.New(BlockType.Data, tree.Gen);
+        Blk b = store.Allocator.New(BlockType.Data, Tree.Gen);
         store.Allocator.ReadData(Bptr.Read(value)).AsSpan(0, keep).CopyTo(b.Buffer);
         store.Allocator.Enqueue(b);
         var bp = new byte[Format.PointerSize];
@@ -730,5 +780,24 @@ public sealed class GefsFs : IResourceDataOperations, IResourceWStatOperations
         Upsert(new Message(MessageOp.Wstat, key, stat.Pack()));
     }
 
-    private void Upsert(params Message[] messages) => tree.Upsert(messages);
+    private void Upsert(params Message[] messages) => Tree.Upsert(messages);
+
+    // The tree, shared by the plain attach and the permitted one, and the count of its open files.
+    private sealed class Current(Tree tree)
+    {
+        private Tree tree = tree;
+        private int opens;
+
+        public int Opens => Volatile.Read(ref opens);
+
+        public Tree Tree
+        {
+            get => Volatile.Read(ref tree);
+            set => Volatile.Write(ref tree, value);
+        }
+
+        public void Opened() => Interlocked.Increment(ref opens);
+
+        public void Closed() => Interlocked.Decrement(ref opens);
+    }
 }
