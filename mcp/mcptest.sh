@@ -23,6 +23,40 @@ passes=0
 # data1 takes a Tversion and never answers it; bin/ holds rc.dis when a case wants one.
 mkdir -p "$WORK/root/srv/stall" "$WORK/root/bin"
 
+# The escapee: a command that leaves its process group for one of its own and spawns a process
+# that beats on /beat until killed, as kill_escape_test's chains do.
+cat > "$WORK/escapee.b" <<'EOF2'
+implement Escapee;
+
+include "sys.m";
+	sys: Sys;
+include "draw.m";
+
+Escapee: module
+{
+	init: fn(nil: ref Draw->Context, nil: list of string);
+};
+
+init(nil: ref Draw->Context, nil: list of string)
+{
+	sys = load Sys Sys->PATH;
+	sys->pctl(Sys->NEWPGRP, nil);
+	spawn beat();
+	<-chan of int;
+}
+
+beat()
+{
+	fd := sys->open("/beat", Sys->OWRITE);
+	for(n := 0; fd != nil; n++) {
+		sys->fprint(fd, "%d\n", n);
+		sys->sleep(100);
+	}
+}
+EOF2
+"$LIMBO" -I"$INFERNO/module" -gw -o "$WORK/escapee.dis" "$WORK/escapee.b" >&2
+[ -f "$WORK/escapee.dis" ] || { echo "FAIL: the escapee does not compile" >&2; exit 1; }
+
 # run HOLD < requests > answers: one emu, its stdin a host fifo held open HOLD seconds after
 # the last request, its stdout a host file.
 run()
@@ -33,6 +67,26 @@ run()
 	mkfifo "$WORK/req"
 	: > "$WORK/out"
 	{ cat "$WORK/in"; sleep "$hold"; } > "$WORK/req" &
+	feeder=$!
+	start=$(date +%s)
+	timeout "${LIMIT:-30}" "$EMU" -c0 -r"$INFERNO" /dis/sh.dis -c \
+		"bind '#U*' /n/client; bind -b /n/client$WORK/root /; bind '#|' /srv/stall; /n/client$WORK/mcp.dis < /n/client$WORK/req > /n/client$WORK/out" \
+		</dev/null >"$WORK/err" 2>&1
+	echo $(( $(date +%s) - start )) > "$WORK/elapsed"
+	kill "$feeder" 2>/dev/null
+	wait "$feeder" 2>/dev/null
+	cat "$WORK/out"
+}
+
+# run_live HOLD GEN > answers: as run, but GEN writes to the server while it runs, so its sleeps
+# are real gaps between requests and it can look at the host while the server works.
+run_live()
+{
+	hold=$1
+	rm -f "$WORK/req" "$WORK/out"
+	mkfifo "$WORK/req"
+	: > "$WORK/out"
+	{ "$2"; sleep "$hold"; } > "$WORK/req" &
 	feeder=$!
 	start=$(date +%s)
 	timeout "${LIMIT:-30}" "$EMU" -c0 -r"$INFERNO" /dis/sh.dis -c \
@@ -241,6 +295,31 @@ case_rc_runs()
 		allvalid && pass rc_runs || fail rc_runs "scripts did not each get their own output and status"
 }
 
+# A cancelled tool is killed with every process group it made: kill_escape_test's way out of a
+# group kill, a tool that takes a new process group and leaves a process running in it, does not
+# outlive the cancel. The tool, run as fog_rc's rc, writes a beat a tenth of a second.
+escapee()
+{
+	call 1 fog_rc '{"script":"escape"}'
+	sleep 2
+	wc -c < "$WORK/root/beat" > "$WORK/beats"
+	printf '%s\n' '{"jsonrpc":"2.0","method":"notifications/cancelled","params":{"requestId":1}}'
+	sleep 1
+	wc -c < "$WORK/root/beat" >> "$WORK/beats"
+	sleep 2
+	wc -c < "$WORK/root/beat" >> "$WORK/beats"
+	ping 2
+}
+
+case_cancel_escape()
+{
+	: > "$WORK/root/beat"
+	run_live 1 escapee > /dev/null
+	set -- $(cat "$WORK/beats")
+	[ "$1" -gt 0 ] && [ "$2" = "$3" ] && [ -z "$(answer 1)" ] && [ -n "$(answer 2)" ] && allvalid &&
+		pass cancel_escape || fail cancel_escape "beats before, 1 s and 3 s after the cancel: $*"
+}
+
 # The namespace resource is the worker's own namespace, not pid 1's.
 case_ns_resource()
 {
@@ -299,10 +378,48 @@ case_oversize()
 		fail oversize "too-large answers=$big"
 }
 
-cases=${*:-"ping eof_inflight eof_finished session_pipeline session_stall cancel duplicate_id limits gefs_injection mountpoint session_isolation rc_missing rc_runs ns_resource paths parser oversize"}
+# The platform under /bin/mcp: infernode's own adversarial tests of the emu it runs on, each in
+# an emu of its own under the interpreter and the JIT, judged by its output as infernode's
+# tests/host scripts judge it. A kill escaped, a dead 9P server holding its killer or the
+# killed, a hostile Styx client of export(2) and of styxservers(2), an export's fid and request
+# limits, a hostile handshake, and node authentication that must fail closed.
+platform()
+{
+	for c in 0 1; do
+		timeout "${PLATFORM_LIMIT:-300}" "$EMU" -c$c -r"$INFERNO" /dis/sh.dis -c \
+			"/dis/tests/$1.dis -v; echo halt > /dev/sysctl" </dev/null >"$WORK/out" 2>&1
+		: > "$WORK/err"
+		if ! grep -q '^PASS$' "$WORK/out" || grep -q -- '--- FAIL\|SEGV: addr=\|BUS: addr=\|panic:\|Broken:' "$WORK/out"; then
+			fail "platform_$1" "-c$c"
+			return
+		fi
+	done
+	pass "platform_$1"
+}
+
+for t in kill_escape_test kill_deadserver_test export_hostile_test export_limits styxservers_hostile_test handshake_fuzz_test authneg_test; do
+	eval "case_platform_$t() { platform $t; }"
+done
+
+# sysfuzz: random system calls from many Progs at once, killed at random, against the emu's
+# name spaces, channels, devices, a mount of a 9P server that lies and the export behind a
+# mount; fixed seeds, as infernode's CI runs them, on the host's root and on an exported one.
+case_platform_sysfuzz()
+{
+	if (cd "$INFERNO" && ROOT="$INFERNO" python3 tools/sysfuzz -n 6 -s 100 -j 2 -t 15 &&
+		ROOT="$INFERNO" python3 tools/sysfuzz -n 4 -s 200 -j 2 -t 15 -d) > "$WORK/out" 2>&1; then
+		pass platform_sysfuzz
+	else
+		: > "$WORK/err"
+		fail platform_sysfuzz "a seed failed: see $INFERNO/tmp/sysfuzz/fail"
+	fi
+}
+
+cases=${*:-"ping eof_inflight eof_finished session_pipeline session_stall cancel cancel_escape duplicate_id limits gefs_injection mountpoint session_isolation rc_missing rc_runs ns_resource paths parser oversize platform_kill_escape_test platform_kill_deadserver_test platform_export_hostile_test platform_export_limits platform_styxservers_hostile_test platform_handshake_fuzz_test platform_authneg_test platform_sysfuzz"}
 for c in $cases; do
 	case $c in
 	session_isolation|rc_runs) cp "$INFERNO/dis/sh.dis" "$WORK/root/bin/rc.dis" ;;
+	cancel_escape) cp "$WORK/escapee.dis" "$WORK/root/bin/rc.dis" ;;
 	*) rm -f "$WORK/root/bin/rc.dis" ;;
 	esac
 	"case_$c"

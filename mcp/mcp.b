@@ -388,17 +388,19 @@ awaittool(idjson: string, name: string, args: ref JVal, cancelch: chan of int): 
 	res := <-workch =>
 		return mkresult(idjson, res);
 	<-cancelch =>
-		killgrp(pid);
+		killtree(pid);
 		return nil;
 	}
 }
 
-killgrp(pid: int)
+# A tool's process group and every group made under it: a tool that took a new group of its own
+# is not left running by its cancel, as a killgrp would leave it (prog(3)).
+killtree(pid: int)
 {
 	for(l := "/prog/" :: "/proc/" :: nil; l != nil; l = tl l) {
 		fd := sys->open(hd l + string pid + "/ctl", Sys->OWRITE);
 		if(fd != nil) {
-			sys->fprint(fd, "killgrp");
+			sys->fprint(fd, "killtree");
 			return;
 		}
 	}

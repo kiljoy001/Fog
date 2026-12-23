@@ -10,7 +10,7 @@ A Model Context Protocol (MCP) server written in **Limbo** for Inferno / `disvm-
 - **Single `reader` proc** (`fd 0`) holding at most 1 MiB of a frame: the rest of an oversized frame is read and dropped, and it is answered with one `-32600` "frame too large".
 - **Single `writer` proc** (`fd 1`) owning stdout exclusively over a typed `chan of string`.
 - **A dispatcher that never waits on a worker**: cancel channels hold one cancel, so sending one never blocks; a session actor's queue is bounded (8) and a full one is refused. At EOF every request in flight is cancelled and waited for before the server exits.
-- **Per-request isolated workers**: `tools/call` and `resources/read` spawn a dedicated proc that immediately calls `sys->pctl(Sys->FORKNS | Sys->NEWPGRP, nil)`; each tool runs in a process group of its own, killed (`killgrp`) when `notifications/cancelled` names its `requestId`.
+- **Per-request isolated workers**: `tools/call` and `resources/read` spawn a dedicated proc that immediately calls `sys->pctl(Sys->FORKNS | Sys->NEWPGRP, nil)`; each tool runs in a process group of its own, killed with every group made under it (`killtree`) when `notifications/cancelled` names its `requestId`, so a tool that takes a new process group does not outlive its cancel.
 - **Bounds**: 32 requests in flight, 16 sessions, JSON nesting 64, 64 KiB of rc output; past them a request is refused with `-32603` "busy: …". Request ids are unique among requests in flight and never null (`-32600`).
 - **Zero external JSON dependencies**: a strict RFC 8259 parser (numbers, escapes, `\u` with surrogate pairs; no raw control characters) and serializer.
 
@@ -29,7 +29,9 @@ Pass `session_id` to `fog_ns_mount` and `fog_rc` to share a persistent, isolated
 
 ## Tests
 
-`mcptest.sh` compiles `mcp.b`, runs it under a headless Inferno `emu`, and checks the protocol and security cases above (stalls, cancellation, EOF, limits, ctl injection, confinement, session isolation, rc, the parser):
+`mcptest.sh` compiles `mcp.b`, runs it under a headless Inferno `emu`, and checks the protocol and security cases above (stalls, cancellation, a tool that leaves its process group to outlive its cancel, EOF, limits, ctl injection, confinement, session isolation, rc, the parser).
+
+The `platform_*` cases run infernode's own adversarial tests of the emu the server runs on, each in an emu of its own under the interpreter and the JIT: `kill_escape_test`, `kill_deadserver_test`, `export_hostile_test`, `export_limits`, `styxservers_hostile_test`, `handshake_fuzz_test`, `authneg_test`, and `tools/sysfuzz` on infernode CI's fixed seeds. Together they take about ten minutes.
 
 ```sh
 INFERNO=~/Repo/infernode-amd64 sh mcp/mcptest.sh [case ...]
