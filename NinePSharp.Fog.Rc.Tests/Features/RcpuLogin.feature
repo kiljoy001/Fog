@@ -108,8 +108,8 @@ Feature: Stock 9front rcpu runs rc on Fog through tcp17019
   @FOG_LOGIN_005
   Scenario: fog sends the script stock rcpu sends
     Given Fog's tcp17019 keeps the script each call sends and runs none
-    When 9front's rcpu calls from the directory "/mnt/term/root/usr/glenda" with the command "ls /bin"
-    And fog calls from the local directory "/usr/glenda" with the command "ls /bin"
+    When 9front's rcpu calls from the directory "/mnt/term/root" with the command "ls /bin"
+    And fog calls from a local directory with the command "ls /bin"
     Then the two scripts are the same
 
   @FOG_LOGIN_005
@@ -129,24 +129,40 @@ Feature: Stock 9front rcpu runs rc on Fog through tcp17019
     When fog runs "-u glenda -c 'exit oops'"
     Then fog exits 1
 
+  # fog serves the host no file of the machine's: /mnt/term/root is a fork of fog's gefs scratch
+  # store, seeded with a copy of the local directory, or blank with -b. What the session changed
+  # is listed when it ends and copied back only when the user says so; the fork is kept.
   @FOG_LOGIN_005
-  Scenario: fog starts rc in the local directory, under /mnt/term/root
+  Scenario: fog starts rc in its scratch fork of the local directory, at /mnt/term/root
     Given fog's local directory holds "app.txt" with "from the client"
     When fog runs "-u glenda -c 'pwd; cat app.txt'" in that directory
-    Then fog prints that directory under "/mnt/term/root", and then "from the client"
+    Then fog prints "/mnt/term/root\nfrom the client"
 
   @FOG_LOGIN_005
-  Scenario: rc writes the local files through /mnt/term/root
+  Scenario: rc's changes reach the local directory when the user copies them back
+    Given fog's local directory holds "app.txt" with "from the client"
+    And fog's terminal gives the lines "y"
+    When fog runs "-u glenda -c 'echo from Fog >made.txt; rm app.txt'" in that directory
+    Then fog exits 0
+    And fog prints "a made.txt\n" on its standard error
+    And fog prints "d app.txt\n" on its standard error
+    And fog's local directory holds "made.txt" with "from Fog\n"
+    And fog's local directory does not hold "app.txt"
+
+  @FOG_LOGIN_005
+  Scenario: rc's changes stay in the scratch fork when the user does not copy them
     Given fog's local directory holds "app.txt" with "from the client"
     When fog runs "-u glenda -c 'echo from Fog >made.txt'" in that directory
     Then fog exits 0
-    And fog's local directory holds "made.txt" with "from Fog\n"
+    And fog prints "kept as rcpu.1 in" on its standard error
+    And fog's local directory does not hold "made.txt"
+    And fog's local directory holds "app.txt" with "from the client"
 
   @FOG_LOGIN_005
-  Scenario: fog on Windows names drives as drawterm does
-    Given a Windows machine whose drives are "C:" and "D:"
-    When fog runs "-u glenda -c 'cd /mnt/term/root; echo *'" from "C:\work"
-    Then fog prints "C: D:"
+  Scenario: fog -b serves a blank scratch fork
+    Given fog's local directory holds "app.txt" with "from the client"
+    When fog runs "-b -u glenda -c 'echo /mnt/term/root/*'" in that directory
+    Then fog prints "/mnt/term/root/*"
 
   # As after Del in stock rcpu, the note copier holds the client's files open, so the session ends
   # when fog's call does.

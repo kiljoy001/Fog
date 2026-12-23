@@ -142,11 +142,8 @@ public sealed class ConsoleLocalTests
     }
 
     [Fact]
-    public void OnlyWindowsHasDrives()
-    {
-        Assert.Empty(ConsoleLocal.Create(new FakeConsole()).Drives);
-        Assert.Equal(new Dictionary<string, string> { ["C:"] = "C:\\" }, ConsoleLocal.Create(new FakeConsole { IsWindows = true }).Drives);
-    }
+    public void TheScratchStoreIsInTheUsersHome()
+        => Assert.Equal(Path.Combine("/home/glenda", ".fog", "scratch.gefs"), ConsoleLocal.Create(new FakeConsole()).Scratch);
 
     private static ConsoleKeyInfo Key(ConsoleKey key, char c) => new(c, key, false, false, false);
 
@@ -176,6 +173,8 @@ public sealed class ConsoleLocalTests
         public string CurrentDirectory => "/home/glenda";
 
         public string UserName => "glenda";
+
+        public string Home => "/home/glenda";
 
         public Queue<ConsoleKeyInfo> Keys { get; } = new();
 
@@ -217,8 +216,6 @@ public sealed class ConsoleLocalTests
         public void WriteErrorLine() => Errors.Append('\n');
 
         public void Stty(string mode) => Sttys.Add(mode);
-
-        public IReadOnlyDictionary<string, string> Drives() => new Dictionary<string, string> { ["C:"] = "C:\\" };
 
         public void OnCancelKeyPress(Action handler) => Cancel = handler;
     }

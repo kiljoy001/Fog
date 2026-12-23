@@ -18,6 +18,8 @@ internal sealed class SystemConsole : IConsole
 
     public string UserName => System.Environment.UserName;
 
+    public string Home => System.Environment.GetFolderPath(System.Environment.SpecialFolder.UserProfile);
+
     public string? Environment(string name) => System.Environment.GetEnvironmentVariable(name);
 
     public Stream OpenStandardInput() => Console.OpenStandardInput();
@@ -46,9 +48,6 @@ internal sealed class SystemConsole : IConsole
         {
         }
     }
-
-    public IReadOnlyDictionary<string, string> Drives()
-        => DriveInfo.GetDrives().Where(d => d.IsReady).ToDictionary(d => d.Name.TrimEnd('\\'), d => d.RootDirectory.FullName);
 
     public void OnCancelKeyPress(Action handler)
         => Console.CancelKeyPress += (_, e) =>

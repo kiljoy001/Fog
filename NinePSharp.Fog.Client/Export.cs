@@ -12,48 +12,50 @@ namespace NinePSharp.Fog.Client;
 
 // The tree fog serves on the conversation, as rcpu's client serves its namespace with exportfs:
 // the terminal at /dev/cons and its control at /dev/consctl, the standard streams at /fd/10, 11
-// and 12, interrupts at /mnt/cpunote/data, rc's status at /env/rstatus, and the local files at
-// /root.
+// and 12, interrupts at /mnt/cpunote/data, rc's status at /env/rstatus, and at /root the session's
+// fork of the scratch store, never the machine's own files.
 internal sealed class Export : INinePFSDispatcher, INinePSessionLifecycle
 {
     private const uint ReadWrite = 0b110_110_110;
 
     private readonly NinePFSDispatcher server;
-    private readonly NinePFile rstatus = new("rstatus") { Mode = ReadWrite };
+    private readonly Fixed rstatus = new("rstatus") { Mode = ReadWrite };
     private readonly Local local;
+    private readonly Fork fork;
     private readonly Device consctl;
 
     // The fids consctl is open on, by session.
     private readonly HashSet<(string Session, uint Fid)> consctls = [];
 
-    public Export(Local local, CancellationToken hangup)
+    public Export(Local local, Fork fork, CancellationToken hangup)
     {
         this.local = local;
+        this.fork = fork;
 
         // Stryker disable once String : the root's own name is never served; a walk starts at it
-        var root = new NinePDir("/");
-        var dev = new NinePDir("dev");
+        var root = new FixedDir("/");
+        var dev = new FixedDir("dev");
         dev.AddChild(new Device("cons", ct => Read(local.ReadConsole, ct), local.WriteConsole, hangup));
         consctl = new Device("consctl", null, (data, _) => Consctl(data.Span), hangup);
         dev.AddChild(consctl);
         root.AddChild(dev);
-        var fd = new NinePDir("fd");
+        var fd = new FixedDir("fd");
         fd.AddChild(new Device("10", async ct => await ReadAsync(local.Input, ct), null, hangup));
         fd.AddChild(new Device("11", null, (data, ct) => WriteAsync(local.Output, data, ct), hangup));
         fd.AddChild(new Device("12", null, (data, ct) => WriteAsync(local.Error, data, ct), hangup));
         root.AddChild(fd);
-        var cpunote = new NinePDir("cpunote");
+        var cpunote = new FixedDir("cpunote");
         cpunote.AddChild(new Device("data", async ct => Encoding.UTF8.GetBytes(await local.Interrupts.ReadAsync(ct)), null, hangup));
-        var mnt = new NinePDir("mnt");
+        var mnt = new FixedDir("mnt");
         mnt.AddChild(cpunote);
         root.AddChild(mnt);
-        var env = new NinePDir("env");
+        var env = new FixedDir("env", "rfailed");
         env.AddChild(rstatus);
 
         // Stryker disable once String,Initializer : the server function only removes rfailed; what it holds, and its mode, are never read
-        env.AddChild(new NinePFile("rfailed", "lost connection"u8.ToArray()) { Mode = ReadWrite });
+        env.AddChild(new Fixed("rfailed", "lost connection"u8.ToArray()) { Mode = ReadWrite });
         root.AddChild(env);
-        root.AddChild(Files(local));
+        root.AddChild(fork.Root("root"));
         server = new NinePFSDispatcher(NullLogger<NinePFSDispatcher>.Instance, new FileSystemBackend(root));
     }
 
@@ -65,6 +67,10 @@ internal sealed class Export : INinePFSDispatcher, INinePSessionLifecycle
         object reply = await server.DispatchAsync(sessionId, message, dialect, certificate);
         switch (message)
         {
+            // The tree's own opens ignore OTRUNC; a fork's file is emptied as gefs's open empties it.
+            case NinePMessage.MsgTopen open when reply is Ropen truncated && (open.Item.Mode & NinePConstants.OTRUNC) != 0:
+                await fork.TruncateAsync(truncated.Qid.Path, CancellationToken.None);
+                break;
             case NinePMessage.MsgTopen open when reply is Ropen opened && opened.Qid.Path == consctl.GetStat(dialect).Qid.Path:
                 lock (consctls)
                 {
@@ -84,23 +90,6 @@ internal sealed class Export : INinePFSDispatcher, INinePSessionLifecycle
     {
         await server.CloseSessionAsync(sessionId);
         Closed(f => f.Session == sessionId);
-    }
-
-    // /root: the tree from / or, on Windows, a directory of the drives.
-    private static INinePNode Files(Local local)
-    {
-        if (local.Drives.Count == 0)
-        {
-            return new Named("root", new LocalDir(new DirectoryInfo(local.Root)));
-        }
-
-        var drives = new NinePDir("root");
-        foreach ((string name, string path) in local.Drives)
-        {
-            drives.AddChild(new Named(name, new LocalDir(new DirectoryInfo(path))));
-        }
-
-        return drives;
     }
 
     private static async Task<byte[]> Read(Func<CancellationToken, ValueTask<string?>> read, CancellationToken ct)
@@ -158,6 +147,45 @@ internal sealed class Export : INinePFSDispatcher, INinePSessionLifecycle
 
     // A file whose reads and writes are the machine's, each read the next of what it gives, and
     // which ends with the conversation.
+    // A directory of the export's own: nothing is made, linked or renamed in it, and of its files only
+    // those named go, as rcpu's server function removes rfailed. The host is not trusted with the
+    // export any more than with the machine: what it makes would be held in fog's memory.
+    private sealed class FixedDir(string name, params string[] removable) : NinePDir(name)
+    {
+        public override Task<INinePNode> CreateAsync(string name, uint perm, byte mode, CancellationToken ct) => throw new NotSupportedException("permission denied");
+
+        public override Task RemoveAsync(string name, CancellationToken ct)
+            => removable.Contains(name, StringComparer.Ordinal) ? base.RemoveAsync(name, ct) : throw new NotSupportedException("permission denied");
+
+        public override Task SymlinkAsync(string name, string target, CancellationToken ct) => throw new NotSupportedException("permission denied");
+
+        public override Task LinkAsync(string name, INinePNode target, CancellationToken ct) => throw new NotSupportedException("permission denied");
+
+        public override Task WstatAsync(Stat stat, CancellationToken ct) => throw new NotSupportedException("permission denied");
+    }
+
+    // A file of the export's own, rstatus and rfailed: no more than a status's worth is written to
+    // it, and it is not renamed.
+    private sealed class Fixed : NinePFile
+    {
+        private const int Limit = 8192;
+
+        public Fixed(string name)
+            : base(name)
+        {
+        }
+
+        public Fixed(string name, byte[] content)
+            : base(name, content)
+        {
+        }
+
+        public override Task<uint> WriteAsync(ulong offset, byte[] data, CancellationToken ct)
+            => offset > Limit || (ulong)data.Length > Limit - offset ? throw new NotSupportedException("file too large") : base.WriteAsync(offset, data, ct);
+
+        public override Task WstatAsync(Stat stat, CancellationToken ct) => throw new NotSupportedException("permission denied");
+    }
+
     private sealed class Device(
         string name,
         Func<CancellationToken, Task<byte[]>>? read,
@@ -196,49 +224,7 @@ internal sealed class Export : INinePFSDispatcher, INinePSessionLifecycle
             await (write ?? throw new NotSupportedException("permission denied"))(data, ct);
             return (uint)data.Length;
         }
-    }
 
-    // A node served under another name: / as root, and C:\ as C:.
-    private sealed class Named(string name, INinePNode node) : INinePNode
-    {
-        public string Name => name;
-
-        public IUser User => node.User;
-
-        public IGroup Group => node.Group;
-
-        public Stat GetStat(NinePDialect dialect)
-        {
-            Stat stat = node.GetStat(dialect);
-            return new Stat(0, stat.Type, stat.Dev, stat.Qid, stat.Mode, stat.Atime, stat.Mtime, stat.Length, name, stat.Uid, stat.Gid, stat.Muid, dialect);
-        }
-
-        public Task<byte[]> ReadAsync(ulong offset, uint count, CancellationToken ct) => node.ReadAsync(offset, count, ct);
-
-        public Task<uint> WriteAsync(ulong offset, byte[] data, CancellationToken ct) => node.WriteAsync(offset, data, ct);
-
-        public Task<INinePNode?> WalkAsync(string name, CancellationToken ct) => node.WalkAsync(name, ct);
-
-        public Task<IEnumerable<INinePNode>> ReaddirAsync(CancellationToken ct) => node.ReaddirAsync(ct);
-
-        public Task<INinePNode> CreateAsync(string name, uint perm, byte mode, CancellationToken ct) => node.CreateAsync(name, perm, mode, ct);
-
-        public Task RemoveAsync(string name, CancellationToken ct) => node.RemoveAsync(name, ct);
-
-        public Task WstatAsync(Stat stat, CancellationToken ct) => node.WstatAsync(stat, ct);
-
-        public Task SymlinkAsync(string name, string target, CancellationToken ct) => node.SymlinkAsync(name, target, ct);
-
-        public Task<string> ReadlinkAsync(CancellationToken ct) => node.ReadlinkAsync(ct);
-
-        public Task LinkAsync(string name, INinePNode target, CancellationToken ct) => node.LinkAsync(name, target, ct);
-
-        public Task<Rlerror> LockAsync(Tlock msg, CancellationToken ct) => node.LockAsync(msg, ct);
-
-        public Task<Rgetlock> GetlockAsync(Tgetlock msg, CancellationToken ct) => node.GetlockAsync(msg, ct);
-
-        public Task<Rxattrwalk> XattrwalkAsync(Txattrwalk msg, CancellationToken ct) => node.XattrwalkAsync(msg, ct);
-
-        public Task<Rxattrcreate> XattrcreateAsync(Txattrcreate msg, CancellationToken ct) => node.XattrcreateAsync(msg, ct);
+        public override Task WstatAsync(Stat stat, CancellationToken ct) => throw new NotSupportedException("permission denied");
     }
 }

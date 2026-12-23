@@ -7,13 +7,17 @@
     <Nullable>enable</Nullable>
     <PackAsTool>true</PackAsTool>
     <ToolCommandName>fog</ToolCommandName>
-    <Description>fog: rcpu for a .NET console. Logs in to a Fog or 9front CPU server with dp9ik, runs rc there, and serves the local files, console and standard streams back at /mnt/term.</Description>
+    <Description>fog: rcpu for a .NET console. Logs in to a Fog or 9front CPU server with dp9ik, runs rc there, and serves its console and standard streams back at /mnt/term, with a gefs scratch fork of the working directory at /mnt/term/root in place of the local files.</Description>
   </PropertyGroup>
 
   <ItemGroup>
     <PackageReference Include="Dp9ik.P9Auth" Version="0.4.2" />
     <PackageReference Include="Dp9ik.Tls" Version="0.4.2" />
     <PackageReference Include="NinePSharp.Server" Version="$(NinePSharpVersion)" />
+  </ItemGroup>
+
+  <ItemGroup>
+    <ProjectReference Include="..\NinePSharp.Fog.Gefs\NinePSharp.Fog.Gefs.csproj" />
   </ItemGroup>
 
   <ItemGroup>

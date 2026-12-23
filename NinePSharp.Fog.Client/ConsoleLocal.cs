@@ -5,7 +5,7 @@ namespace NinePSharp.Fog.Client;
 
 // fog's Local on a console: Ctrl-C as an interrupt, the terminal for /dev/cons and the password,
 // read from /dev/tty when standard input is not the terminal, its typing unechoed while it is raw,
-// and the drives on Windows.
+// and the scratch store in the user's home.
 public static class ConsoleLocal
 {
     public static Local Create(IConsole console)
@@ -33,7 +33,7 @@ public static class ConsoleLocal
                 await output.WriteAsync(data, ct);
             },
             Interrupts = interrupts.Reader,
-            Drives = console.IsWindows ? console.Drives() : new Dictionary<string, string>(),
+            Scratch = Path.Combine(console.Home, ".fog", "scratch.gefs"),
         };
     }
 

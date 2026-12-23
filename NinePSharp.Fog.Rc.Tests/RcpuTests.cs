@@ -4,6 +4,7 @@ using System.Net.Sockets;
 using Microsoft.Extensions.Logging.Abstractions;
 using NinePSharp.Constants;
 using NinePSharp.Fog.Client;
+using NinePSharp.Fog.Rc.Tests.Support;
 using NinePSharp.Interfaces;
 using NinePSharp.Messages;
 using NinePSharp.Server;
@@ -34,20 +35,25 @@ public sealed class RcpuTests
     public void AddressRefusesWhatItCannotDial(string address, string error)
         => Assert.Equal(error, Assert.Throws<FormatException>(() => Rcpu.Address(address, "rcpu")).Message);
 
-    // rcpu's options: -u, -h and -c, -c taking the rest; $cpu the host when -h is not given; and none
-    // at all, an unknown one, one without its value, a word after them or no host, a usage error.
+    // rcpu's options: -u, -h and -c, -c taking the rest, and fog's -b, which takes no value; $cpu the
+    // host when -h is not given; and none at all, an unknown one, one without its value, a word after
+    // them or no host, a usage error.
     [Theory]
-    [InlineData("-h tcp!x!1 -u bob -c ls -l", "bob tcp!x!1 ls,-l")]
-    [InlineData("-u bob", "bob tcp!fog!17019 ")]
-    [InlineData("-c echo", "glenda tcp!fog!17019 echo")]
-    [InlineData("", "glenda tcp!fog!17019 ")]
+    [InlineData("-h tcp!x!1 -u bob -c ls -l", "bob tcp!x!1 ls,-l seeded")]
+    [InlineData("-u bob", "bob tcp!fog!17019  seeded")]
+    [InlineData("-c echo", "glenda tcp!fog!17019 echo seeded")]
+    [InlineData("", "glenda tcp!fog!17019  seeded")]
+    [InlineData("-b", "glenda tcp!fog!17019  blank")]
+    [InlineData("-b -u bob -c -b", "bob tcp!fog!17019 -b blank")]
+    [InlineData("-u bob -b", "bob tcp!fog!17019  blank")]
     [InlineData("-h", null)]
     [InlineData("-x y", null)]
     [InlineData("-u bob extra", null)]
+    [InlineData("-b extra", null)]
     public void ArgumentsAreRcpusOptions(string args, string? given)
     {
-        (string User, string Host, string[] Cmd)? parsed = Rcpu.Arguments(args.Length == 0 ? [] : args.Split(' '), Local(_ => "tcp!fog!17019"));
-        Assert.Equal(given, parsed is { } p ? $"{p.User} {p.Host} {string.Join(',', p.Cmd)}" : null);
+        (string User, string Host, string[] Cmd, bool Blank)? parsed = Rcpu.Arguments(args.Length == 0 ? [] : args.Split(' '), Local(_ => "tcp!fog!17019"));
+        Assert.Equal(given, parsed is { } p ? $"{p.User} {p.Host} {string.Join(',', p.Cmd)} {(p.Blank ? "blank" : "seeded")}" : null);
     }
 
     [Fact]
@@ -76,18 +82,9 @@ public sealed class RcpuTests
         Assert.EndsWith("\t}\n}\nserver\n", Rcpu.Script("/", []), StringComparison.Ordinal);
     }
 
-    // The local directory under /mnt/term/root: / as the root itself, and a Windows path with its
-    // drive as the first element, its backslashes forward and no slash after it.
-    [Theory]
-    [InlineData("/", false, "/mnt/term/root")]
-    [InlineData("/usr/glenda", false, "/mnt/term/root/usr/glenda")]
-    [InlineData("C:\\work", true, "/mnt/term/root/C:/work")]
-    [InlineData("C:\\", true, "/mnt/term/root/C:")]
-    public void DirectoryIsUnderMntTermRoot(string directory, bool windows, string expected)
-    {
-        Local local = Local(_ => null, directory, windows ? new Dictionary<string, string> { ["C:"] = "C:\\" } : new Dictionary<string, string>());
-        Assert.Equal(expected, Rcpu.Directory(local));
-    }
+    [Fact]
+    public void TheSessionStartsAtTheRootOfItsScratchFork()
+        => Assert.StartsWith("dir=/mnt/term/root\n", Rcpu.Script(Rcpu.Directory, []), StringComparison.Ordinal);
 
     // A host whose 9P stops making sense, here with a message shorter than its header, is no longer
     // served, though the call has not ended: the session is closed, and a read fog was waiting on
@@ -96,7 +93,8 @@ public sealed class RcpuTests
     public async Task AReadIsGivenUpWhenTheHostsMessagesStopMakingSense()
     {
         var input = new WaitingStream();
-        var export = new Export(Local(_ => null, input: input), CancellationToken.None);
+        using var scratch = new TempScratch();
+        var export = new Export(Local(_ => null, input: input), await scratch.ForkAsync(), CancellationToken.None);
         using var listener = new TcpListener(IPAddress.Loopback, 0);
         listener.Start();
         using var host = new TcpClient();
@@ -142,7 +140,7 @@ public sealed class RcpuTests
         return reply;
     }
 
-    private static Local Local(Func<string, string?> environment, string directory = "/", Dictionary<string, string>? drives = null, Stream? input = null) => new()
+    private static Local Local(Func<string, string?> environment, string directory = "/", Stream? input = null) => new()
     {
         Input = input ?? Stream.Null,
         Output = Stream.Null,
@@ -153,7 +151,7 @@ public sealed class RcpuTests
         ReadPassword = (_, _) => ValueTask.FromResult<string?>(null),
         ReadConsole = _ => ValueTask.FromResult<string?>(null),
         WriteConsole = (_, _) => ValueTask.CompletedTask,
-        Drives = drives ?? new Dictionary<string, string>(),
+        Scratch = Path.Combine(Path.GetTempPath(), "never-opened.gefs"),
     };
 
     // Standard input with nothing to give: a read waits until it is given up.

@@ -17,6 +17,9 @@ public interface IConsole
 
     string UserName { get; }
 
+    // The user's home directory, which holds the scratch store.
+    string Home { get; }
+
     string? Environment(string name);
 
     Stream OpenStandardInput();
@@ -36,9 +39,6 @@ public interface IConsole
 
     // stty with its argument on /dev/tty.
     void Stty(string mode);
-
-    // Windows' drives that are ready, by their names (C:) and roots.
-    IReadOnlyDictionary<string, string> Drives();
 
     // Calls the handler at each Ctrl-C, which then does not end fog.
     void OnCancelKeyPress(Action handler);

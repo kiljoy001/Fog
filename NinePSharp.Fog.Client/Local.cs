@@ -34,10 +34,7 @@ public sealed class Local
     // Each interrupt the user types, as "interrupt".
     public ChannelReader<string> Interrupts { get; init; } = Channel.CreateUnbounded<string>().Reader;
 
-    // Windows' drives, by drawterm's names for them (C:), and where each is; none on a machine
-    // whose files are one tree from /.
-    public IReadOnlyDictionary<string, string> Drives { get; init; } = new Dictionary<string, string>();
-
-    // The tree /mnt/term/root serves when there are no drives.
-    public string Root { get; init; } = "/";
+    // The scratch store, a gefs store of the machine's user: each session is served a fork of it at
+    // /mnt/term/root, and never the machine's own files.
+    public required string Scratch { get; init; }
 }

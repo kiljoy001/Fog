@@ -1,3 +1,4 @@
+using System.Globalization;
 using System.Net.Sockets;
 using System.Text;
 using Dp9ik.P9Auth;
@@ -12,11 +13,15 @@ namespace NinePSharp.Fog.Client;
 // send rcpu's script, and serve the local namespace on the conversation until it ends.
 public static class Rcpu
 {
-    public const string Usage = "usage: fog [-u user] [-h host] [-c cmd arg ...]\n";
+    public const string Usage = "usage: fog [-b] [-u user] [-h host] [-c cmd arg ...]\n";
 
     // The services rconnect dials when an address names none: rcpu's, and the auth server's.
     internal const string RcpuService = "rcpu";
     internal const string TicketService = "ticket";
+
+    // The session's directory: the root of its scratch fork, which holds the copy of the working
+    // directory, or nothing when blank.
+    internal const string Directory = "/mnt/term/root";
 
     // rcpu's server function, as 9front's rc prints it with whatis.
 #pragma warning disable SA1027 // the function is as 9front's rc prints it, indented with tabs
@@ -72,15 +77,23 @@ public static class Rcpu
         }
     }
 
-    // rcpu's options: -u, -h and -c, which takes the rest; anything else, or an option without its
-    // value, is a usage error.
-    internal static (string User, string Host, string[] Cmd)? Arguments(string[] args, Local local)
+    // rcpu's options: -u, -h and -c, which takes the rest, and fog's -b, a blank scratch fork rather
+    // than one seeded with the working directory; anything else, or an option without its value,
+    // is a usage error.
+    internal static (string User, string Host, string[] Cmd, bool Blank)? Arguments(string[] args, Local local)
     {
         string? user = null, host = local.Environment("cpu");
         string[] cmd = [];
+        bool blank = false;
         int i = 0;
         for (; i < args.Length && args[i].StartsWith('-'); i++)
         {
+            if (args[i] == "-b")
+            {
+                blank = true;
+                continue;
+            }
+
             if (i + 1 == args.Length)
             {
                 return null;
@@ -105,7 +118,7 @@ public static class Rcpu
             }
         }
 
-        return i < args.Length || host is null ? null : (user ?? local.LoginName, host, cmd);
+        return i < args.Length || host is null ? null : (user ?? local.LoginName, host, cmd, blank);
     }
 
     // rconnect's address: net!host!rcpu for a bare host, host!rcpu for one without a service.
@@ -145,14 +158,44 @@ public static class Rcpu
             ? $"'{word.Replace("'", "''", StringComparison.Ordinal)}'"
             : word;
 
-    // The working directory as the session sees it, under /mnt/term/root: /home/glenda as
-    // /mnt/term/root/home/glenda, and C:\work as /mnt/term/root/C:/work.
-    internal static string Directory(Local local)
-        => local.Drives.Count == 0
-            ? $"/mnt/term/root{(local.Directory == "/" ? string.Empty : local.Directory)}"
-            : $"/mnt/term/root/{local.Directory.Replace('\\', '/').TrimEnd('/')}";
+    // The session's end: what the host changed in a seeded fork, copied to the working directory
+    // only when the user says so, and the fork kept, its label given.
+    internal static async Task FinishAsync(Local local, Scratch scratch, Fork fork, CancellationToken cancellationToken)
+    {
+        if (fork.Seed is not null)
+        {
+            List<ScratchChange> changes = await ScratchChanges.FindAsync(fork, cancellationToken);
+            if (changes.Count > 0)
+            {
+                var listed = new StringBuilder($"fog: the session changed {fork.Label}:\n");
+                foreach (ScratchChange change in changes)
+                {
+                    listed.Append(CultureInfo.InvariantCulture, $"\t{change.Kind} {change.Path}{(change.IsDirectory ? "/" : string.Empty)}\n");
+                }
 
-    private static async Task<int> RunAsync((string User, string Host, string[] Cmd) given, Local local, CancellationToken cancellationToken)
+                listed.Append(CultureInfo.InvariantCulture, $"copy these to {local.Directory}? (y, n) ");
+                await WriteAsync(local.Error, listed.ToString(), cancellationToken);
+                string? answer = await local.ReadConsole(cancellationToken);
+                if (answer is not null && answer.TrimStart().StartsWith('y'))
+                {
+                    var (_, refused) = await ScratchChanges.CopyAsync(fork, changes, local.Directory, cancellationToken);
+                    foreach ((ScratchChange change, string why) in refused)
+                    {
+                        await WriteAsync(local.Error, $"fog: not copied: {change.Path}: {why}\n", cancellationToken);
+                    }
+                }
+                else if (answer is null)
+                {
+                    // No answer at the end of the terminal's input: the prompt's line ended, and nothing copied.
+                    await WriteAsync(local.Error, "\n", cancellationToken);
+                }
+            }
+        }
+
+        await WriteAsync(local.Error, $"fog: the session's files are kept as {fork.Label} in {scratch.Path}\n", cancellationToken);
+    }
+
+    private static async Task<int> RunAsync((string User, string Host, string[] Cmd, bool Blank) given, Local local, CancellationToken cancellationToken)
     {
         (string host, int port) = Address(given.Host, RcpuService);
         (string authHost, int authPort) = Address(local.Environment("auth") ?? host, TicketService);
@@ -185,7 +228,14 @@ public static class Rcpu
             });
         P9AuthClientResult authenticated = await P9AuthClient.AuthenticateAsync(call.GetStream(), config, cancellationToken);
         Stream conversation = await P9PskTls.ConnectAsync(call.GetStream(), authenticated.Secret, cancellationToken);
-        byte[] script = Encoding.UTF8.GetBytes(Script(Directory(local), given.Cmd));
+        using Scratch scratch = Scratch.Open(local.Scratch, local.LoginName, TimeProvider.System);
+        Fork fork = await scratch.ForkAsync(given.Blank ? null : local.Directory, cancellationToken);
+        if (fork.Left.Count > 0)
+        {
+            await WriteAsync(local.Error, $"fog: not copied into {fork.Label}, as gefs takes no such name or they could not be read: {string.Join(' ', fork.Left)}\n", cancellationToken);
+        }
+
+        byte[] script = Encoding.UTF8.GetBytes(Script(Directory, given.Cmd));
         await conversation.WriteAsync(Encoding.UTF8.GetBytes($"{script.Length,7}\n"), cancellationToken);
         await conversation.WriteAsync(script, cancellationToken);
 
@@ -193,7 +243,7 @@ public static class Rcpu
         await conversation.FlushAsync(cancellationToken);
 
         using var hangup = CancellationTokenSource.CreateLinkedTokenSource(cancellationToken);
-        var export = new Export(local, hangup.Token);
+        var export = new Export(local, fork, hangup.Token);
         using var served = new Hangup(conversation, hangup);
         try
         {
@@ -206,10 +256,10 @@ public static class Rcpu
         if (served.Lost)
         {
             await WriteAsync(local.Error, "lost connection\n", cancellationToken);
-            return 1;
         }
 
-        return export.Status.Length == 0 ? 0 : 1;
+        await FinishAsync(local, scratch, fork, cancellationToken);
+        return !served.Lost && export.Status.Length == 0 ? 0 : 1;
     }
 
     private static async Task WriteAsync(Stream stream, string text, CancellationToken cancellationToken)

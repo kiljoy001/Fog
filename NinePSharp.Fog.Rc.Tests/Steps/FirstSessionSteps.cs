@@ -431,7 +431,7 @@ public sealed class FirstSessionSteps
             Input = new MemoryStream(),
             Output = fogOutput,
             Error = fogErrors,
-            Directory = fogDirectory ?? "/",
+            Directory = fogDirectory ??= Directory.CreateTempSubdirectory("fog-local-").FullName,
             Environment = name => name switch
             {
                 "cpu" => $"tcp!127.0.0.1!{network.HostPort(17019)}",
@@ -443,7 +443,7 @@ public sealed class FirstSessionSteps
             ReadPassword = (_, _) => ValueTask.FromResult<string?>(null),
             ReadConsole = _ => ValueTask.FromResult(lines.TryDequeue(out string? line) ? line + "\n" : null),
             WriteConsole = (data, ct) => fogTerminal.WriteAsync(data, ct),
-            Drives = new Dictionary<string, string>(StringComparer.Ordinal),
+            Scratch = Path.Combine(directory, "scratch.gefs"),
         };
         fogExit = await Rcpu.RunAsync(words, local, stopping.Token).WaitAsync(TimeSpan.FromSeconds(60));
     }

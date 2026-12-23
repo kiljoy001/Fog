@@ -46,7 +46,9 @@ public sealed class RcpuLoginSteps
 
     // raw or cooked, for each time the session made fog's terminal one.
     private readonly System.Collections.Concurrent.ConcurrentQueue<string> fogRaw = new();
-    private readonly Dictionary<string, string> fogDrives = new(StringComparer.Ordinal);
+
+    // fog's scratch store, a store of the scenario's own.
+    private readonly string fogScratch = System.IO.Directory.CreateTempSubdirectory("fog-scratch-").FullName;
     private FogKernel kernel = null!;
     private Process init = null!;
     private TcpListener? authsrv;
@@ -364,10 +366,10 @@ public sealed class RcpuLoginSteps
         printed = await t.RunAsync($"@{{cd {directory}; rcpu -h tcp!10.0.2.2!{Port} -u glenda -c '{command}'}} >[2=1]", TimeSpan.FromSeconds(60));
     }
 
-    [When(@"^fog calls from the local directory ""(.*)"" with the command ""(.*)""$")]
-    public async Task WhenFogCallsFromAsync(string directory, string command)
+    [When(@"^fog calls from a local directory with the command ""(.*)""$")]
+    public async Task WhenFogCallsFromAsync(string command)
     {
-        fogDirectory = directory;
+        fogDirectory ??= System.IO.Directory.CreateTempSubdirectory("fog-local-").FullName;
         await RunFogAsync(["-u", "glenda", "-c", command], new MemoryStream());
     }
 
@@ -386,17 +388,6 @@ public sealed class RcpuLoginSteps
     {
         fogDirectory ??= System.IO.Directory.CreateTempSubdirectory("fog-local-").FullName;
         File.WriteAllText(Path.Combine(fogDirectory, name), Unescape(text));
-    }
-
-    [Given(@"^a Windows machine whose drives are ""(.*)"" and ""(.*)""$")]
-    public void GivenDrives(string first, string second)
-    {
-        foreach (string drive in new[] { first, second })
-        {
-            fogDrives[drive] = System.IO.Directory.CreateTempSubdirectory("fog-drive-").FullName;
-        }
-
-        System.IO.Directory.CreateDirectory(Path.Combine(fogDrives[first], "work"));
     }
 
     [Given(@"^fog has no \$PASS, and the terminal gives ""(.*)"" and then ""(.*)""$")]
@@ -435,13 +426,6 @@ public sealed class RcpuLoginSteps
 
     [When(@"^fog runs ""([^""]*)"" in that directory$")]
     public Task WhenFogRunsInDirectoryAsync(string args) => RunFogAsync(Words(args), new MemoryStream());
-
-    [When(@"^fog runs ""([^""]*)"" from ""([^""]*)""$")]
-    public Task WhenFogRunsFromAsync(string args, string directory)
-    {
-        fogDirectory = directory;
-        return RunFogAsync(Words(args), new MemoryStream());
-    }
 
     // rc reads the user's lines from fog's standard input, a pipe the test types into.
     [Given(@"^fog runs ""([^""]*)"" interactively$")]
@@ -497,15 +481,14 @@ public sealed class RcpuLoginSteps
     [Then(@"^fog does not print ""(.*)"" on its standard error$")]
     public void ThenFogDoesNotPrintError(string text) => Assert.False(fogErrors.Text.Contains(Unescape(text), StringComparison.Ordinal), FogFailure());
 
-    [Then(@"^fog prints that directory under ""(.*)"", and then ""(.*)""$")]
-    public void ThenFogPrintsDirectory(string under, string text)
-        => Assert.True(fogOutput.Text.TrimEnd('\n') == $"{under}{fogDirectory}\n{Unescape(text)}", FogFailure());
-
     [Then(@"^fog exits (\d+)$")]
     public async Task ThenFogExitsAsync(int code) => Assert.True(await fog!.WaitAsync(TimeSpan.FromSeconds(60)) == code, FogFailure());
 
     [Then(@"^fog's local directory holds ""(.*)"" with ""(.*)""$")]
     public void ThenLocalFile(string name, string text) => Assert.Equal(Unescape(text), File.ReadAllText(Path.Combine(fogDirectory!, name)));
+
+    [Then(@"^fog's local directory does not hold ""(.*)""$")]
+    public void ThenNoLocalFile(string name) => Assert.False(File.Exists(Path.Combine(fogDirectory!, name)), FogFailure());
 
     // As "raw, cooked and raw": each time, in turn, the session made the terminal raw or cooked.
     [Then(@"^fog's terminal was made (.*)$")]
@@ -624,7 +607,7 @@ public sealed class RcpuLoginSteps
         authsrv?.Stop();
         call?.Dispose();
         fogTyping?.Dispose();
-        foreach (string made in fogDrives.Values.Append(fogDirectory ?? string.Empty).Where(d => d.StartsWith(Path.GetTempPath(), StringComparison.Ordinal)))
+        foreach (string made in new[] { fogScratch, fogDirectory ?? string.Empty }.Where(d => d.StartsWith(Path.GetTempPath(), StringComparison.Ordinal)))
         {
             System.IO.Directory.Delete(made, recursive: true);
         }
@@ -766,7 +749,7 @@ public sealed class RcpuLoginSteps
             Input = input,
             Output = fogOutput,
             Error = fogErrors,
-            Directory = fogDirectory ?? "/",
+            Directory = fogDirectory ??= System.IO.Directory.CreateTempSubdirectory("fog-local-").FullName,
             Environment = name => name switch
             {
                 "cpu" => $"tcp!127.0.0.1!{Port}",
@@ -784,7 +767,7 @@ public sealed class RcpuLoginSteps
             Raw = on => fogRaw.Enqueue(on ? "raw" : "cooked"),
             WriteConsole = (data, ct) => fogOutput.WriteAsync(data, ct),
             Interrupts = fogInterrupts.Reader,
-            Drives = fogDrives,
+            Scratch = Path.Combine(fogScratch, "scratch.gefs"),
         };
         return Rcpu.RunAsync(args, local, stopping.Token);
     }
