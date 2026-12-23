@@ -28,6 +28,11 @@ Mcp: module
 	init: fn(ctxt: ref Draw->Context, argv: list of string);
 };
 
+Command: module
+{
+	init: fn(ctxt: ref Draw->Context, argv: list of string);
+};
+
 PROTOCOL_LATEST: con "2026-07-28";
 PROTOCOL_LEGACY: con "2025-11-25";
 
@@ -40,6 +45,13 @@ ERR_INTERNAL: con -32603;
 ERR_UNSUPPORTED_PROTOCOL: con -32022;
 
 MAX_LINE_BYTES: con 1048576; # 1 MiB bounded frame limit
+MAX_ACTIVE: con 32;	# requests in flight at once
+MAX_SESSIONS: con 16;	# session actors alive at once
+SESSION_QUEUE: con 8;	# calls waiting on one session actor
+MAX_DEPTH: con 64;	# JSON nesting
+MAX_OUTPUT: con 65536;	# bytes of rc output returned
+MAX_TOKEN: con 64;	# a gefs label or target
+RC_PATH: con "/bin/rc.dis";
 
 # Minimal JSON AST
 JVal: adt {
@@ -95,7 +107,7 @@ init(nil: ref Draw->Context, nil: list of string)
 	respch := chan of string;
 	donech := chan of ref WorkerDone;
 
-	spawn reader(reqch);
+	spawn reader(reqch, respch);
 	spawn writer(respch);
 
 	active: list of ref ActiveReq;
@@ -104,11 +116,19 @@ init(nil: ref Draw->Context, nil: list of string)
 	for(;;) alt {
 	line := <-reqch =>
 		if(line == nil) {
-			# EOF on stdin: signal any in-flight workers and session actors to exit
+			# EOF on stdin: cancel every request in flight and wait for each to finish, so no
+			# worker is left blocked on donech; then stop the (now idle) session actors.
 			for(l := active; l != nil; l = tl l)
-				(hd l).cancel <-= 1;
+				cancel((hd l).cancel);
+			while(active != nil) {
+				done := <-donech;
+				active = removeactive(active, done.id);
+			}
 			for(s := sessions; s != nil; s = tl s)
-				(hd s).ch <-= nil;
+				alt {
+				(hd s).ch <-= nil => ;
+				* => ;
+				}
 			respch <-= nil;
 			return;
 		}
@@ -121,27 +141,60 @@ init(nil: ref Draw->Context, nil: list of string)
 	}
 }
 
-reader(reqch: chan of string)
+# A cancel channel holds one cancel: sending never blocks, and a cancel sent before the
+# worker looks is still there when it does.
+cancel(c: chan of int)
+{
+	alt {
+	c <-= 1 => ;
+	* => ;
+	}
+}
+
+cancelled(c: chan of int): int
+{
+	alt {
+	<-c =>
+		return 1;
+	* =>
+		return 0;
+	}
+}
+
+reader(reqch: chan of string, respch: chan of string)
 {
 	in := bufio->fopen(sys->fildes(0), Bufio->OREAD);
 	if(in == nil) {
 		reqch <-= nil;
 		return;
 	}
+	# A frame is held only up to MAX_LINE_BYTES; the rest of an oversized one is read and dropped.
+	buf := array[MAX_LINE_BYTES] of byte;
 	for(;;) {
-		line := in.gets('\n');
-		if(line == nil) {
+		n := 0;
+		over := 0;
+		c: int;
+		while((c = in.getb()) >= 0 && c != '\n') {
+			if(n < len buf)
+				buf[n++] = byte c;
+			else
+				over = 1;
+		}
+		if(c < 0 && n == 0 && !over) {
 			reqch <-= nil;
 			return;
 		}
-		if(len line > MAX_LINE_BYTES) {
-			# Still forward bounded error marker or drop oversized frame safely
-			reqch <-= "{\"jsonrpc\":\"2.0\",\"id\":null,\"error\":{\"code\":-32600,\"message\":\"frame too large\"}}";
-			continue;
+		if(over) {
+			respch <-= mkerror("null", ERR_INVALID_REQ, "frame too large", nil);
+		} else {
+			line := trimcrlf(string buf[0:n]);
+			if(line != "")
+				reqch <-= line;
 		}
-		line = trimcrlf(line);
-		if(line != "")
-			reqch <-= line;
+		if(c < 0) {
+			reqch <-= nil;
+			return;
+		}
 	}
 }
 
@@ -194,14 +247,18 @@ handleline(line: string, respch: chan of string, donech: chan of ref WorkerDone,
 	# Notifications (no id)
 	if(!hasid) {
 		if(method == "notifications/cancelled") {
-			params := getfield(v, "params");
-			if(params != nil) {
-				(_, tid) := getrawid(params);
-				if(tid != nil)
-					cancelactive(active, tid);
-			}
+			# MCP names the cancelled request by params.requestId.
+			(has, tid) := getrawidfield(getfield(v, "params"), "requestId");
+			if(has)
+				cancelactive(active, tid);
 		}
 		# notifications/initialized (legacy 2025-11-25) and others: no response
+		return (active, sessions);
+	}
+
+	# MCP request ids are a string or a number, never null.
+	if(idjson == "null") {
+		respch <-= mkerror("null", ERR_INVALID_REQ, "request id must not be null", nil);
 		return (active, sessions);
 	}
 
@@ -245,27 +302,48 @@ handleline(line: string, respch: chan of string, donech: chan of ref WorkerDone,
 	}
 
 	# Concurrent isolated methods (spawned with own namespace + cancellation channel)
+	if(method == "tools/call" || method == "resources/read") {
+		# JSON-RPC ids are unique among requests in flight: a reused one would take another's cancel.
+		if(findactive(active, idjson)) {
+			respch <-= mkerror(idjson, ERR_INVALID_REQ, "duplicate request id", nil);
+			return (active, sessions);
+		}
+		if(len active >= MAX_ACTIVE) {
+			respch <-= mkerror(idjson, ERR_INTERNAL, "busy: too many requests in flight", nil);
+			return (active, sessions);
+		}
+	}
 	if(method == "tools/call") {
-		cch := chan of int;
-		active = ref ActiveReq(idjson, cch) :: active;
+		cch := chan[1] of int;
 		name := getstr(params, "name");
 		args := getfield(params, "arguments");
 		sid := getstr(args, "session_id");
 		if(sid != nil && sid != "") {
 			sch := findsess(sessions, sid);
 			if(sch == nil) {
-				sch = chan of ref SessionMsg;
+				if(len sessions >= MAX_SESSIONS) {
+					respch <-= mkerror(idjson, ERR_INTERNAL, "busy: too many sessions", nil);
+					return (active, sessions);
+				}
+				sch = chan[SESSION_QUEUE] of ref SessionMsg;
 				sessions = ref SessionActor(sid, sch) :: sessions;
 				spawn sessionproc(sch);
 			}
-			sch <-= ref SessionMsg(idjson, name, args, cch, donech);
+			# The dispatcher never waits on an actor: a full queue is refused.
+			alt {
+			sch <-= ref SessionMsg(idjson, name, args, cch, donech) =>
+				active = ref ActiveReq(idjson, cch) :: active;
+			* =>
+				respch <-= mkerror(idjson, ERR_INTERNAL, "busy: session queue full", nil);
+			}
 		} else {
+			active = ref ActiveReq(idjson, cch) :: active;
 			spawn toolworker(idjson, params, cch, donech);
 		}
 		return (active, sessions);
 	}
 	if(method == "resources/read") {
-		cch := chan of int;
+		cch := chan[1] of int;
 		active = ref ActiveReq(idjson, cch) :: active;
 		spawn resourceworker(idjson, params, cch, donech);
 		return (active, sessions);
@@ -287,17 +365,41 @@ sessionproc(sch: chan of ref SessionMsg)
 		m := <-sch;
 		if(m == nil)
 			return;
+		if(cancelled(m.cancel)) {
+			m.donech <-= ref WorkerDone(m.idjson, nil);
+			continue;
+		}
 		if(m.name == nil) {
 			m.donech <-= ref WorkerDone(m.idjson, mkerror(m.idjson, ERR_INVALID_PARAMS, "missing tool name", nil));
 			continue;
 		}
-		workch := chan of string;
-		spawn runtool(m.name, m.args, workch);
-		alt {
-		res := <-workch =>
-			m.donech <-= ref WorkerDone(m.idjson, mkresult(m.idjson, res));
-		<-m.cancel =>
-			m.donech <-= ref WorkerDone(m.idjson, nil);
+		m.donech <-= ref WorkerDone(m.idjson, awaittool(m.idjson, m.name, m.args, m.cancel));
+	}
+}
+
+# Run one tool and wait for its result or a cancel; a cancelled tool's process group is killed.
+awaittool(idjson: string, name: string, args: ref JVal, cancelch: chan of int): string
+{
+	workch := chan[1] of string;
+	pidch := chan[1] of int;
+	spawn runtool(name, args, workch, pidch);
+	pid := <-pidch;
+	alt {
+	res := <-workch =>
+		return mkresult(idjson, res);
+	<-cancelch =>
+		killgrp(pid);
+		return nil;
+	}
+}
+
+killgrp(pid: int)
+{
+	for(l := "/prog/" :: "/proc/" :: nil; l != nil; l = tl l) {
+		fd := sys->open(hd l + string pid + "/ctl", Sys->OWRITE);
+		if(fd != nil) {
+			sys->fprint(fd, "killgrp");
+			return;
 		}
 	}
 }
@@ -329,21 +431,13 @@ toolworker(idjson: string, params: ref JVal, cancelch: chan of int, donech: chan
 		donech <-= ref WorkerDone(idjson, mkerror(idjson, ERR_INVALID_PARAMS, "missing tool name", nil));
 		return;
 	}
-
-	workch := chan of string;
-	spawn runtool(name, args, workch);
-
-	alt {
-	res := <-workch =>
-		donech <-= ref WorkerDone(idjson, mkresult(idjson, res));
-	<-cancelch =>
-		# Cancelled: drop response cleanly
-		donech <-= ref WorkerDone(idjson, nil);
-	}
+	donech <-= ref WorkerDone(idjson, awaittool(idjson, name, args, cancelch));
 }
 
-runtool(name: string, args: ref JVal, workch: chan of string)
+runtool(name: string, args: ref JVal, workch: chan of string, pidch: chan of int)
 {
+	# Its own process group, so a cancel can kill it and whatever it started.
+	pidch <-= sys->pctl(Sys->NEWPGRP, nil);
 	case name {
 	"fog_rc" =>
 		script := getstr(args, "script");
@@ -365,6 +459,10 @@ runtool(name: string, args: ref JVal, workch: chan of string)
 			workch <-= toolerror("missing required arguments: root, path");
 			return;
 		}
+		if(root == "" || root[0] != '/' || badname(root) || badname(rel)) {
+			workch <-= toolerror("root must be an absolute path; names must hold no control characters");
+			return;
+		}
 		confined := resolveconfined(root, rel);
 		workch <-= toolok(confined, "{\"root\":" + jstr(root) + ",\"resolved\":" + jstr(confined) + "}");
 
@@ -374,6 +472,10 @@ runtool(name: string, args: ref JVal, workch: chan of string)
 		target := getstr(args, "target");
 		if(op == nil || label == nil) {
 			workch <-= toolerror("missing required arguments: op, label");
+			return;
+		}
+		if(op != "fork" && op != "commit" && op != "delete") {
+			workch <-= toolerror("op must be fork, commit or delete");
 			return;
 		}
 		(ok, msg) := gefsctl(op, label, target);
@@ -404,26 +506,27 @@ runtool(name: string, args: ref JVal, workch: chan of string)
 
 resourceworker(idjson: string, params: ref JVal, cancelch: chan of int, donech: chan of ref WorkerDone)
 {
-	sys->pctl(Sys->FORKNS | Sys->NEWPGRP, nil);
+	pid := sys->pctl(Sys->FORKNS | Sys->NEWPGRP, nil);
 	uri := getstr(params, "uri");
 	if(uri == nil) {
 		donech <-= ref WorkerDone(idjson, mkerror(idjson, ERR_INVALID_PARAMS, "missing uri", nil));
 		return;
 	}
-
-	alt {
-	<-cancelch =>
+	if(cancelled(cancelch)) {
 		donech <-= ref WorkerDone(idjson, nil);
-	* =>
-		if(uri == "fog://namespace/mounts") {
-			(ok, data) := readfile("/proc/1/ns", 65536);
-			if(!ok)
-				data = "namespace view unavailable";
-			res := "{\"contents\":[{\"uri\":" + jstr(uri) + ",\"mimeType\":\"text/plain\",\"text\":" + jstr(data) + "}]}";
-			donech <-= ref WorkerDone(idjson, mkresult(idjson, res));
-		} else {
-			donech <-= ref WorkerDone(idjson, mkerror(idjson, ERR_INVALID_PARAMS, "unknown resource: " + uri, nil));
-		}
+		return;
+	}
+	if(uri == "fog://namespace/mounts") {
+		# This worker's own namespace (a copy of the server's), not another process's.
+		(ok, data) := readfile("/prog/" + string pid + "/ns", 65536);
+		if(!ok)
+			(ok, data) = readfile("/proc/" + string pid + "/ns", 65536);
+		if(!ok)
+			data = "namespace view unavailable";
+		res := "{\"contents\":[{\"uri\":" + jstr(uri) + ",\"mimeType\":\"text/plain\",\"text\":" + jstr(data) + "}]}";
+		donech <-= ref WorkerDone(idjson, mkresult(idjson, res));
+	} else {
+		donech <-= ref WorkerDone(idjson, mkerror(idjson, ERR_INVALID_PARAMS, "unknown resource: " + uri, nil));
 	}
 }
 
@@ -439,32 +542,86 @@ execrcsandbox(script: string, scratch: string): (int, string)
 		if(!ok)
 			return (0, "gefs scratchpad setup failed: " + msg);
 	}
+	for(i := 0; i < len script; i++)
+		if(script[i] == 0)
+			return (0, "script holds a NUL");
 
-	# Write script to /tmp/mcp-rc and execute /bin/rc if available
-	fd := sys->create("/tmp/mcp-rc", Sys->OWRITE, 8r600);
-	if(fd == nil)
-		return (0, sys->sprint("cannot create /tmp/mcp-rc: %r"));
-	b := array of byte script;
-	if(sys->write(fd, b, len b) != len b)
-		return (0, sys->sprint("write /tmp/mcp-rc failed: %r"));
-	fd = nil;
+	rc := load Command RC_PATH;
+	if(rc == nil)
+		return (0, sys->sprint("rc not run: cannot load %s: %r", RC_PATH));
 
 	p := array[2] of ref Sys->FD;
 	if(sys->pipe(p) < 0)
 		return (0, sys->sprint("pipe failed: %r"));
 
-	rc := load Mcp "/bin/rc.dis";
-	if(rc == nil) {
-		# Return clear status when /bin/rc.dis is not mounted in current host
-		return (1, "staged rc script in isolated namespace (FORKNS); /bin/rc.dis not mounted in this environment");
-	}
+	# The script is rc's -c argument: no file to share or race on, nothing left behind.
+	# rc gets the write end by number in an fd group of its own; only once it has that group
+	# does this proc drop its copy, so the read below sees EOF when rc and its children are done.
+	statusch := chan[1] of string;
+	readych := chan of int;
+	spawn rcproc(rc, script, p[1].fd, readych, statusch);
+	<-readych;
+	p[1] = nil;
 
-	# In full Fog, /bin/rc.dis executes with p[1] bound to stdout
-	return (1, "executed in isolated namespace");
+	out := array[MAX_OUTPUT] of byte;
+	buf := array[8192] of byte;
+	n := 0;
+	truncated := 0;
+	while((r := sys->read(p[0], buf, len buf)) > 0) {
+		if(n + r > len out) {
+			r = len out - n;
+			truncated = 1;
+		}
+		out[n:] = buf[0:r];
+		n += r;
+	}
+	# rcproc reports an exception before it exits, so before the last write end closes; a
+	# command that ends by exit(2) reports nothing. Either way, at EOF the status is decided.
+	status: string;
+	alt {
+	st := <-statusch =>
+		status = st;
+	* =>
+		status = nil;
+	}
+	text := string out[0:n];
+	while(len text > 0 && text[len text - 1] == '\n')
+		text = text[0:len text - 1];
+	if(truncated)
+		text += "\n[output truncated]";
+	if(status != nil)
+		return (0, text + "\n[" + status + "]");
+	return (1, text);
 }
 
+rcproc(rc: Command, script: string, wfd: int, readych: chan of int, statusch: chan of string)
+{
+	sys->pctl(Sys->NEWFD, wfd :: nil);
+	readych <-= 1;
+	null := sys->open("/dev/null", Sys->OREAD);
+	if(null != nil)
+		sys->dup(null.fd, 0);
+	null = nil;
+	sys->dup(wfd, 1);
+	sys->dup(wfd, 2);
+	if(wfd > 2)
+		sys->fildes(wfd);	# the FD it makes closes wfd when dropped
+	{
+		rc->init(nil, "rc" :: "-c" :: script :: nil);
+	} exception e {
+	"*" =>
+		statusch <-= e;
+		return;
+	}
+	statusch <-= nil;
+}
+
+# A gefs ctl command is one line: every word of it is a plain token, so none can add another.
 gefsctl(op: string, label: string, target: string): (int, string)
 {
+	if(!plaintoken(op) || !plaintoken(label) || (target != nil && target != "" && !plaintoken(target)))
+		return (0, "gefs op, label and target must be 1-64 of [A-Za-z0-9._-]");
+
 	fd := sys->open("/srv/gefs.ctl", Sys->OWRITE);
 	if(fd == nil)
 		return (0, sys->sprint("/srv/gefs.ctl unavailable: %r"));
@@ -480,19 +637,48 @@ gefsctl(op: string, label: string, target: string): (int, string)
 	return (1, "ok: " + cmd);
 }
 
+plaintoken(s: string): int
+{
+	if(s == nil || len s > MAX_TOKEN)
+		return 0;
+	for(i := 0; i < len s; i++) {
+		c := s[i];
+		if(!((c >= 'a' && c <= 'z') || (c >= 'A' && c <= 'Z') || (c >= '0' && c <= '9') || c == '.' || c == '_' || c == '-'))
+			return 0;
+	}
+	return 1;
+}
+
+# A name for the namespace holds no control character (NUL above all).
+badname(s: string): int
+{
+	for(i := 0; i < len s; i++)
+		if(s[i] < ' ' || s[i] == 16r7f)
+			return 1;
+	return 0;
+}
+
 # Mount another application's 9P namespace (via /srv/..., net!host!port dial, or local bind)
-# confined under /n or /work inside the caller's FORKNS namespace.
+# at an absolute mountpoint under /n or /work, confined there, inside the caller's FORKNS namespace.
 mountappns(src: string, mtpt: string, mode: string, aname: string): (int, string)
 {
-	confined := resolveconfined("/n", mtpt);
-	if(len mtpt >= 5 && mtpt[0:5] == "/work")
-		confined = resolveconfined("/work", mtpt[5:]);
+	if(badname(src) || badname(mtpt) || (aname != nil && badname(aname)))
+		return (0, "source, mountpoint and aname must hold no control characters");
+	(nil, segs) := sys->tokenize(mtpt, "/");
+	if(mtpt == "" || mtpt[0] != '/' || segs == nil || (hd segs != "n" && hd segs != "work"))
+		return (0, "mountpoint must be an absolute path under /n or /work");
+	rest := "";
+	for(l := tl segs; l != nil; l = tl l)
+		rest += "/" + hd l;
+	confined := resolveconfined("/" + hd segs, rest);
 
-	flags := Sys->MREPL;
+	flags: int;
 	case mode {
+	"" or "replace" => flags = Sys->MREPL;
 	"before" => flags = Sys->MBEFORE;
 	"after" => flags = Sys->MAFTER;
 	"create" => flags = Sys->MREPL | Sys->MCREATE;
+	* => return (0, "mode must be replace, before, after or create");
 	}
 
 	if(len src >= 5 && src[0:5] == "/srv/") {
@@ -571,8 +757,10 @@ readfile(path: string, limit: int): (int, string)
 	if(fd == nil)
 		return (0, nil);
 	buf := array[limit] of byte;
-	n := sys->read(fd, buf, limit);
-	if(n < 0)
+	n := 0;
+	while(n < limit && (r := sys->read(fd, buf[n:], limit - n)) > 0)
+		n += r;
+	if(n == 0)
 		return (0, nil);
 	return (1, string buf[0:n]);
 }
@@ -654,18 +842,19 @@ mkerror(idjson: string, code: int, msg: string, datajson: string): string
 
 cancelactive(active: list of ref ActiveReq, id: string)
 {
-	for(l := active; l != nil; l = tl l) {
-		r := hd l;
-		if(r.id == id) {
-			alt {
-			r.cancel <-= 1 =>
-				;
-			* =>
-				;
-			}
+	for(l := active; l != nil; l = tl l)
+		if((hd l).id == id) {
+			cancel((hd l).cancel);
 			return;
 		}
-	}
+}
+
+findactive(active: list of ref ActiveReq, id: string): int
+{
+	for(l := active; l != nil; l = tl l)
+		if((hd l).id == id)
+			return 1;
+	return 0;
 }
 
 removeactive(active: list of ref ActiveReq, id: string): list of ref ActiveReq
@@ -719,7 +908,12 @@ getmetaversion(params: ref JVal): string
 
 getrawid(v: ref JVal): (int, string)
 {
-	f := getfield(v, "id");
+	return getrawidfield(v, "id");
+}
+
+getrawidfield(v: ref JVal, key: string): (int, string)
+{
+	f := getfield(v, key);
 	if(f == nil)
 		return (0, nil);
 	pick x := f {
@@ -774,7 +968,7 @@ trimcrlf(s: string): string
 
 parsejson(s: string): (ref JVal, string)
 {
-	(v, pos, err) := parseval(s, 0);
+	(v, pos, err) := parseval(s, 0, 0);
 	if(err != nil)
 		return (nil, err);
 	pos = skipws(s, pos);
@@ -794,16 +988,19 @@ skipws(s: string, i: int): int
 	return i;
 }
 
-parseval(s: string, i: int): (ref JVal, int, string)
+parseval(s: string, i: int, depth: int): (ref JVal, int, string)
 {
 	i = skipws(s, i);
 	if(i >= len s)
 		return (nil, i, "unexpected eof");
 	c := s[i];
-	if(c == '{')
-		return parseobj(s, i + 1);
-	if(c == '[')
-		return parsearr(s, i + 1);
+	if(c == '{' || c == '[') {
+		if(depth >= MAX_DEPTH)
+			return (nil, i, "nested too deeply");
+		if(c == '{')
+			return parseobj(s, i + 1, depth + 1);
+		return parsearr(s, i + 1, depth + 1);
+	}
 	if(c == '"') {
 		(st, next, err) := parsestr(s, i + 1);
 		if(err != nil)
@@ -821,7 +1018,7 @@ parseval(s: string, i: int): (ref JVal, int, string)
 	return (nil, i, "unexpected token");
 }
 
-parseobj(s: string, i: int): (ref JVal, int, string)
+parseobj(s: string, i: int, depth: int): (ref JVal, int, string)
 {
 	i = skipws(s, i);
 	if(i < len s && s[i] == '}')
@@ -837,7 +1034,7 @@ parseobj(s: string, i: int): (ref JVal, int, string)
 		i = skipws(s, next);
 		if(i >= len s || s[i] != ':')
 			return (nil, i, "expected ':'");
-		(val, vnext, verr) := parseval(s, i + 1);
+		(val, vnext, verr) := parseval(s, i + 1, depth);
 		if(verr != nil)
 			return (nil, vnext, verr);
 		pairs = (key, val) :: pairs;
@@ -852,7 +1049,7 @@ parseobj(s: string, i: int): (ref JVal, int, string)
 	}
 }
 
-parsearr(s: string, i: int): (ref JVal, int, string)
+parsearr(s: string, i: int, depth: int): (ref JVal, int, string)
 {
 	i = skipws(s, i);
 	if(i < len s && s[i] == ']')
@@ -860,7 +1057,7 @@ parsearr(s: string, i: int): (ref JVal, int, string)
 	items: list of ref JVal;
 	n := 0;
 	for(;;) {
-		(val, next, err) := parseval(s, i);
+		(val, next, err) := parseval(s, i, depth);
 		if(err != nil)
 			return (nil, next, err);
 		items = val :: items;
@@ -881,6 +1078,7 @@ parsearr(s: string, i: int): (ref JVal, int, string)
 	}
 }
 
+# RFC 8259 strings: no raw control characters, only the defined escapes, \u with surrogate pairs.
 parsestr(s: string, i: int): (string, int, string)
 {
 	out := "";
@@ -888,43 +1086,106 @@ parsestr(s: string, i: int): (string, int, string)
 		c := s[i++];
 		if(c == '"')
 			return (out, i, nil);
-		if(c == '\\') {
-			if(i >= len s)
-				return (nil, i, "unterminated escape");
-			e := s[i++];
-			case e {
-			'"' => out[len out] = '"';
-			'\\' => out[len out] = '\\';
-			'/' => out[len out] = '/';
-			'n' => out[len out] = '\n';
-			'r' => out[len out] = '\r';
-			't' => out[len out] = '\t';
-			'b' => out[len out] = '\b';
-			'f' => out[len out] = '\f';
-			* => out[len out] = e;
-			}
-		} else {
+		if(c < ' ')
+			return (nil, i, "control character in string");
+		if(c != '\\') {
 			out[len out] = c;
+			continue;
+		}
+		if(i >= len s)
+			return (nil, i, "unterminated escape");
+		e := s[i++];
+		case e {
+		'"' => out[len out] = '"';
+		'\\' => out[len out] = '\\';
+		'/' => out[len out] = '/';
+		'n' => out[len out] = '\n';
+		'r' => out[len out] = '\r';
+		't' => out[len out] = '\t';
+		'b' => out[len out] = '\b';
+		'f' => out[len out] = '\f';
+		'u' =>
+			(u, next) := hex4(s, i);
+			if(u < 0)
+				return (nil, i, "invalid \\u escape");
+			i = next;
+			if(u >= 16rD800 && u <= 16rDBFF) {
+				lo := -1;
+				if(i + 1 < len s && s[i] == '\\' && s[i+1] == 'u')
+					(lo, next) = hex4(s, i + 2);
+				if(lo < 16rDC00 || lo > 16rDFFF)
+					return (nil, i, "unpaired surrogate");
+				i = next;
+				u = 16r10000 + ((u - 16rD800) << 10) + (lo - 16rDC00);
+			} else if(u >= 16rDC00 && u <= 16rDFFF)
+				return (nil, i, "unpaired surrogate");
+			out[len out] = u;
+		* =>
+			return (nil, i, "invalid escape");
 		}
 	}
 	return (nil, i, "unterminated string");
 }
 
+hex4(s: string, i: int): (int, int)
+{
+	if(i + 4 > len s)
+		return (-1, i);
+	v := 0;
+	for(k := i; k < i + 4; k++) {
+		c := s[k];
+		d: int;
+		if(c >= '0' && c <= '9')
+			d = c - '0';
+		else if(c >= 'a' && c <= 'f')
+			d = c - 'a' + 10;
+		else if(c >= 'A' && c <= 'F')
+			d = c - 'A' + 10;
+		else
+			return (-1, i);
+		v = v * 16 + d;
+	}
+	return (v, i + 4);
+}
+
+# RFC 8259 numbers: -?(0|[1-9][0-9]*)(.[0-9]+)?([eE][+-]?[0-9]+)? -- an id is echoed as written,
+# so only a well-formed number may be.
 parsenum(s: string, i: int): (ref JVal, int, string)
 {
 	start := i;
-	if(s[i] == '-')
+	if(i < len s && s[i] == '-')
 		i++;
-	while(i < len s) {
-		c := s[i];
-		if((c >= '0' && c <= '9') || c == '.' || c == 'e' || c == 'E' || c == '+' || c == '-')
-			i++;
-		else
-			break;
+	if(i < len s && s[i] == '0')
+		i++;
+	else if(i < len s && s[i] >= '1' && s[i] <= '9')
+		i = digits(s, i);
+	else
+		return (nil, i, "invalid number");
+	if(i < len s && s[i] == '.') {
+		j := digits(s, i + 1);
+		if(j == i + 1)
+			return (nil, j, "invalid number");
+		i = j;
 	}
-	if(i == start)
+	if(i < len s && (s[i] == 'e' || s[i] == 'E')) {
+		i++;
+		if(i < len s && (s[i] == '+' || s[i] == '-'))
+			i++;
+		j := digits(s, i);
+		if(j == i)
+			return (nil, j, "invalid number");
+		i = j;
+	}
+	if(i < len s && ((s[i] >= '0' && s[i] <= '9') || s[i] == '.' || s[i] == '-' || s[i] == '+' || s[i] == 'e' || s[i] == 'E'))
 		return (nil, i, "invalid number");
 	return (ref JVal.Num(s[start:i]), i, nil);
+}
+
+digits(s: string, i: int): int
+{
+	while(i < len s && s[i] >= '0' && s[i] <= '9')
+		i++;
+	return i;
 }
 
 revpairs(l: list of (string, ref JVal)): list of (string, ref JVal)
