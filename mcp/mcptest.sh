@@ -155,16 +155,18 @@ case_duplicate_id()
 case_limits()
 {
 	{
-		i=1
-		while [ $i -le 40 ]; do stall $i; i=$((i + 1)); done
 		i=100
 		while [ $i -le 120 ]; do call $i fog_ns_check "{\"root\":\"/n\",\"path\":\"x\",\"session_id\":\"s$i\"}"; i=$((i + 1)); done
+		sleep 1
+		i=1
+		while [ $i -le 40 ]; do stall $i; i=$((i + 1)); done
 		ping 200
 	} | run 4
-	busy=$(jq -c 'select(.error.code == -32603 and (.error.message | test("busy")))' "$WORK/out" | wc -l)
-	sbusy=$(jq -c 'select(.id >= 100 and .id <= 120 and .error.code == -32603)' "$WORK/out" | wc -l)
-	[ "$busy" -ge 8 ] && [ "$sbusy" -ge 5 ] && [ -n "$(answer 200)" ] && allvalid &&
-		pass limits || fail limits "busy=$busy session-refusals=$sbusy"
+	sessions=$(jq -c 'select(.id >= 100 and .id <= 120 and (.error.message // "" | test("too many sessions")))' "$WORK/out" | wc -l)
+	answered=$(jq -c 'select(.id >= 100 and .id <= 115 and .result.structuredContent.resolved == "/n/x")' "$WORK/out" | wc -l)
+	busy=$(jq -c 'select(.id >= 1 and .id <= 40 and (.error.message // "" | test("too many requests in flight")))' "$WORK/out" | wc -l)
+	[ "$sessions" -eq 5 ] && [ "$answered" -eq 16 ] && [ "$busy" -eq 8 ] && [ -n "$(answer 200)" ] && allvalid &&
+		pass limits || fail limits "session refusals=$sessions (want 5), session answers=$answered (want 16), busy=$busy (want 8)"
 }
 
 # A label or target with a newline would be a second ctl command: refuse it, write nothing.
