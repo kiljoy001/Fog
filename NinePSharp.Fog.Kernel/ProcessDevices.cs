@@ -62,6 +62,11 @@ internal sealed class ProcessDevices(Process caller, IResourceDataOperations fil
             return device;
         }
 
+        if (caller.HostDevice(handle.Identity.Provider) is { } own)
+        {
+            return own;
+        }
+
         // Stryker disable once Conditional : Build adds caller.Environment.Provider to byProvider below, so no handle reaches this fallback through that provider; every other provider falls to files in both branches
         return handle.Identity.Provider == caller.Environment.Provider ? caller.Environment : files;
     }
@@ -70,7 +75,7 @@ internal sealed class ProcessDevices(Process caller, IResourceDataOperations fil
     // namespace keeps that device in this activation. The environment a rfork may have replaced
     // is still the process's own provider.
     internal bool Handles(string provider)
-        => byProvider.Value.ContainsKey(provider) || provider == caller.Environment.Provider;
+        => byProvider.Value.ContainsKey(provider) || provider == caller.Environment.Provider || caller.HostDevice(provider) is not null;
 
     private static Dictionary<string, IResourceDataOperations> Build(
         Process caller,

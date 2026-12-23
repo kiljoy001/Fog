@@ -51,6 +51,9 @@ public sealed class FogKernel
 
     private static readonly string[] StoreDirectories = ["adm", "bin", "lib", "rc", "sys", "tmp", "usr"];
     private readonly IReadOnlyDictionary<string, ProgramMain> programs;
+
+    // The namespaces pctl(NODEVS) has closed to device attaches.
+    private readonly ConditionalWeakTable<MountTable, object> noDevices = new();
     private readonly ResourceHandle store;
     private readonly string session = Guid.NewGuid().ToString();
     private readonly object noting = new();
@@ -149,6 +152,9 @@ public sealed class FogKernel
 
     // proctab: each process from its creation until it exits.
     internal ConcurrentDictionary<long, Process> Processes { get; } = new();
+
+    // Devices a process put behind a # name of its own, by provider (Process.AttachDevice).
+    internal ConcurrentDictionary<string, IResourceDataOperations> HostDevices { get; } = new(StringComparer.Ordinal);
 
     // How many fids a mount holds for files it has only walked to.
     internal int MountFids { get; set; } = 256;
@@ -265,6 +271,10 @@ public sealed class FogKernel
             p.User = @new;
         }
     }
+
+    internal bool NoDevices(MountTable mounts) => noDevices.TryGetValue(mounts, out _);
+
+    internal void ForbidDevices(MountTable mounts) => noDevices.AddOrUpdate(mounts, mounts);
 
     // A process gone, and with it what it held of any mount.
     internal void Leave(Process process)

@@ -100,7 +100,7 @@ public sealed partial class Process
                 return false;
             }
 
-            if (note == "kill" && reaper is not null)
+            if (reaper is not null && (note == "kill" || reapsEveryNote))
             {
                 _ = ReapAsync(note);
                 return true;
@@ -227,6 +227,15 @@ public sealed partial class Process
         }
 
         PostNote("alarm");
+    }
+
+    // procinterrupt without a note: every call the process is in fails "interrupted".
+    private void Interrupt()
+    {
+        lock (debug)
+        {
+            interrupt.Cancel();
+        }
     }
 
     private void Exit()

@@ -2,7 +2,8 @@ using Xunit;
 
 namespace NinePSharp.Fog.Kernel.Tests;
 
-// A note waits unless it is a kill and the process has a reaper to run.
+// A note waits unless it is a kill and the process has a reaper to run, or the reaper takes every
+// note, as a Dis program's does.
 public sealed class ReapNoteTests
 {
     [Fact]
@@ -24,6 +25,57 @@ public sealed class ReapNoteTests
         Assert.True(init.PostNote("kill"));
         Assert.Equal("kill", await reaped.Task.WaitAsync(TimeSpan.FromSeconds(5)));
         Assert.True(init.IsReaped());
+    }
+
+    [Fact]
+    public async Task AReaperOfEveryNoteReapsTheFirstNoteOnceAndNothingWaits()
+    {
+        Process init = await FogKernel.InMemory(new Dictionary<string, ProgramMain>()).BootAsync();
+        var reaped = new List<string>();
+        init.SetReaper(
+            note =>
+            {
+                lock (reaped)
+                {
+                    reaped.Add(note);
+                }
+
+                return Task.CompletedTask;
+            },
+            everyNote: true);
+
+        Assert.True(init.PostNote("hangup"));
+        Assert.True(init.PostNote("interrupt"));
+
+        Assert.True(init.IsReaped());
+        Assert.Null(init.TakeNote());
+        lock (reaped)
+        {
+            Assert.Equal(["hangup"], reaped);
+        }
+
+        Assert.Equal("hangup", Assert.Throws<ExitException>(() => init.Exits("main")).Message);
+    }
+
+    // A note posted before the reaper of every note is set is the one it reaps, and leaves none.
+    [Fact]
+    public async Task AReaperOfEveryNoteSetLateReapsTheNoteThatWaited()
+    {
+        Process init = await FogKernel.InMemory(new Dictionary<string, ProgramMain>()).BootAsync();
+        var reaped = new TaskCompletionSource<string>(TaskCreationOptions.RunContinuationsAsynchronously);
+        Assert.True(init.PostNote("hangup"));
+        Assert.True(init.PostNote("alarm"));
+
+        init.SetReaper(
+            note =>
+            {
+                reaped.TrySetResult(note);
+                return Task.CompletedTask;
+            },
+            everyNote: true);
+
+        Assert.Equal("hangup", await reaped.Task.WaitAsync(TimeSpan.FromSeconds(5)));
+        Assert.Null(init.TakeNote());
     }
 
     [Fact]

@@ -141,7 +141,7 @@ internal sealed class MountTree
     public async Task<ResourceStat> StatOpenAsync(ResourceOpenHandle handle, CancellationToken cancellationToken)
         => await StatFidAsync(Opened(handle).Fid, cancellationToken);
 
-    // mntopen: a clone of the file's fid, opened, which the open file keeps until it is closed; the
+    // mntopen: a fid walked to the file, opened, which the open file keeps until it is closed; the
     // open file's qid is the one the open gave, as mntopencreate sets the channel's. What is done
     // to the open file is done through its fid, so the tree need not know that qid. A directory,
     // though, is read again from its channel rather than through the fid as mntread reads it, so it
@@ -278,9 +278,15 @@ internal sealed class MountTree
         return new ResourceStat(Handle(stat.Qid), stat.Name, stat.Mode, stat.Atime, stat.Mtime, stat.Length, stat.Uid, stat.Gid, stat.Muid);
     }
 
+    // The fid an open speaks through is one a walk to the file by its names made, as namec opens
+    // the channel its walk gave and never a clone of another: a server that keeps what a walk
+    // began, as a request file does, sees each open as its own. The root, which no name walks
+    // to, is a clone of the root's fid, as namec clones the channel it starts from.
     private async Task<(uint Fid, uint IoUnit, Qid Qid)> OpenFidAsync(ResourceHandle resource, byte mode, CancellationToken cancellationToken)
     {
-        uint fid = await CloneAsync(resource, cancellationToken);
+        uint fid = resource.Identity.Path == Root.Identity.Path
+            ? await CloneAsync(resource, cancellationToken)
+            : await WalkFromRootAsync(Names(resource), resource, cancellationToken);
         try
         {
             var open = new Ropen(await Connection.RpcAsync(tag => new Topen(tag, fid, mode), MessageTypes.Ropen, cancellationToken));

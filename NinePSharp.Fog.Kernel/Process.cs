@@ -1,3 +1,4 @@
+using System.Collections.Immutable;
 using System.Diagnostics.CodeAnalysis;
 using System.Text;
 using System.Threading.Channels;
@@ -17,6 +18,7 @@ public sealed partial class Process
     private static readonly byte[] Managed = "\0fog "u8.ToArray();
     private readonly Channel<Waitmsg> waits = Channel.CreateUnbounded<Waitmsg>();
     private readonly TaskCompletionSource<string> termination = new(TaskCreationOptions.RunContinuationsAsynchronously);
+    private readonly TaskCompletionSource released = new(TaskCreationOptions.RunContinuationsAsynchronously);
     private readonly TaskCompletionSource faulted = new(TaskCreationOptions.RunContinuationsAsynchronously);
     private readonly FogKernel kernel;
     private readonly VProcess process;
@@ -27,7 +29,9 @@ public sealed partial class Process
     private int children;
     private string? psstate;
     private Func<string, Task>? reaper;
+    private bool reapsEveryNote;
     private string? reapNote;
+    private ImmutableDictionary<string, ResourceHandle> ownDevices = ImmutableDictionary<string, ResourceHandle>.Empty;
 
     internal Process(FogKernel kernel, VProcess process, Process? parent, RamFs environment, string text, string user, long noteId)
     {
@@ -71,6 +75,18 @@ public sealed partial class Process
     public CancellationToken ExecCancellation { get; set; }
 
     public string User { get; internal set; }
+
+    /// <summary>Gets whether this process is a Prog's environment, which runs no program.</summary>
+    public bool IsEnvironment { get; private init; }
+
+    /// <summary>Gets whether the process has ended.</summary>
+    public bool Ended => termination.Task.IsCompleted;
+
+    /// <summary>
+    /// Gets a task that completes once the process has ended and let go its descriptors and
+    /// namespace, before its parent is told.
+    /// </summary>
+    public Task Released => released.Task;
 
     /// <summary>Gets the host's interfaces and resolver.</summary>
     public HostNetwork Host => kernel.Host;
@@ -164,6 +180,11 @@ public sealed partial class Process
         {
             throw await DirectoryOpenRefusedAsync(path, mode);
         }
+        catch (NamespaceException error) when (error.Error == NamespaceError.ReadOnlyMount)
+        {
+            // namec's Aopen: Inferno's MREADONLY mount opens nothing to change it.
+            throw new SyscallException(Named(path, Errors.Permission));
+        }
         catch (DupOpenException dup)
         {
             return await OpenDescriptorAsync(dup.Descriptor, mode, path);
@@ -208,6 +229,11 @@ public sealed partial class Process
         catch (NamespaceException error) when (error.Error == NamespaceError.CreateNotPermitted)
         {
             throw new SyscallException(Errors.Name(path, Elements(path).Length, Errors.NoCreate));
+        }
+        catch (NamespaceException error) when (error.Error == NamespaceError.ReadOnlyMount)
+        {
+            // Nothing is made, nor truncated, below Inferno's MREADONLY mount.
+            throw new SyscallException(Named(path, Errors.Permission));
         }
         catch (NamespaceException error) when (error.Error == NamespaceError.ResourceAlreadyExists)
         {
@@ -432,6 +458,11 @@ public sealed partial class Process
             // wstat: a mount point is not renamed, and is named in full, as chanpath gives it.
             throw new SyscallException(Errors.Name(path, Math.Max(Elements(path).Length, 1), Errors.IsMountPoint));
         }
+        catch (NamespaceException error) when (error.Error == NamespaceError.ReadOnlyMount)
+        {
+            // kwstat's checkwritable, for Inferno's MREADONLY.
+            throw new SyscallException(Named(path, Errors.Permission));
+        }
     }
 
     /// <summary>fsync: commits what the descriptor wrote, where its file server promises durability.</summary>
@@ -510,6 +541,15 @@ public sealed partial class Process
     {
         using Return returning = new(this, "Remove");
         NamespaceChannel file = await ResolveAsync(path);
+
+        // namec's Aremove: nothing reached through Inferno's MREADONLY mount is removed, nor the
+        // mount point of one, whose flags are the mount's.
+        ChannelFrame last = file.Frames[^1];
+        if (file.ReadOnly || process.ProcessGroup.MountTable.Find((last.MountedFrom ?? last.Handle).Identity)?.Mounts[0].Flags.HasFlag(MountFlags.ReadOnly) == true)
+        {
+            throw new SyscallException(Named(path, Errors.Permission));
+        }
+
         try
         {
             await plane.RemoveAsync(file, null, kernel.Context(Pid, User), CancellationToken.None);
@@ -669,6 +709,10 @@ public sealed partial class Process
         {
             throw new SyscallException(Errors.Mount);
         }
+        catch (NamespaceException error) when (error.Error == NamespaceError.InvalidMountFlags)
+        {
+            throw new SyscallException(Errors.BadArg);
+        }
         finally
         {
             // A mount that failed lets its attach go, as cclose of the attached chan does.
@@ -800,6 +844,11 @@ public sealed partial class Process
             // mount that takes none.
             throw new SyscallException(Errors.Mount);
         }
+        catch (NamespaceException error) when (error.Error == NamespaceError.InvalidMountFlags)
+        {
+            // bindmount: flags it does not know, both orders, or MCREATE with MREADONLY.
+            throw new SyscallException(Errors.BadArg);
+        }
     }
 
     public async ValueTask RforkAsync(RforkFlags flags)
@@ -885,7 +934,7 @@ public sealed partial class Process
 
         // RFNOWAIT: the child has no parent to tell of its end.
         bool waited = (flags & RforkFlags.Nowait) == 0;
-        var child = new Process(kernel, forked, waited ? this : null, EnvironmentFor(flags), Text, User, (flags & RforkFlags.Noteg) != 0 ? 0 : NoteId);
+        var child = new Process(kernel, forked, waited ? this : null, EnvironmentFor(flags), Text, User, (flags & RforkFlags.Noteg) != 0 ? 0 : NoteId) { ownDevices = ownDevices };
         child.Notify(notify);
         if (waited)
         {
@@ -902,6 +951,106 @@ public sealed partial class Process
         long pid = Fork(flags, body);
         return kernel.Processes[pid];
     }
+
+    // A Prog's environment (fog-v1-profiles/Dis.md, "Progs are threads of the process"): a process
+    // that runs no program of its own, its groups made from this one's as flags say, as Sys_pctl
+    // makes a Prog's Osenv. It is in this one's note group, has no parent to tell of its end and is
+    // not in /proc; EndEnvironmentAsync ends it, closing what it alone held.
+    public Process ForkEnvironment(RforkFlags flags)
+    {
+        using Return returning = new(this, "Rfork");
+        if ((flags & (RforkFlags.Mem | RforkFlags.Nowait | RforkFlags.Noteg)) != 0)
+        {
+            throw new SyscallException(Errors.BadArg);
+        }
+
+        Validate(flags);
+        MountTable mounts = process.ProcessGroup.MountTable;
+        VProcess forked = kernel.Table.Fork(Pid, NamespaceMode(flags), (flags & RforkFlags.Nomnt) != 0, DescriptorMode(flags));
+        if (kernel.NoDevices(mounts) && forked.ProcessGroup.MountTable != mounts)
+        {
+            kernel.ForbidDevices(forked.ProcessGroup.MountTable);
+        }
+
+        var environment = new Process(kernel, forked, null, EnvironmentFor(flags), Text, User, NoteId) { IsEnvironment = true, ownDevices = ownDevices };
+        environment.Notify(notify);
+        return environment;
+    }
+
+    // The end of an environment ForkEnvironment made: its groups are released as a process's are
+    // at its end, and nothing waits for it.
+    public async ValueTask EndEnvironmentAsync()
+    {
+        if (!IsEnvironment)
+        {
+            throw new InvalidOperationException("not an environment");
+        }
+
+        if (termination.TrySetResult(string.Empty))
+        {
+            // An environment has no task of its own for a note to end, so its calls still in
+            // progress, such as a read of a pipe whose writer is gone with another environment, are
+            // interrupted as a kill would interrupt them, and then its descriptors close.
+            Interrupt();
+            Exit();
+            await kernel.Table.TerminateAsync(Pid);
+        }
+    }
+
+    // pctl(NEWNS)'s new namespace: no mounts, and the current directory as both root and dot, each
+    // named / afresh so that .. stays at the new root; a namespace that could not attach devices
+    // still cannot.
+    public void RootAtDirectory()
+    {
+        using Return returning = new(this, "Rfork");
+        MountTable mounts = process.ProcessGroup.MountTable;
+        kernel.Table.RforkNamespace(Pid, NamespaceForkMode.Empty, mounts.MountsDisabled);
+        if (kernel.NoDevices(mounts))
+        {
+            kernel.ForbidDevices(process.ProcessGroup.MountTable);
+        }
+
+        // The new root is dot as it is, read-only still when dot was reached through MREADONLY.
+        ChannelFrame dot = process.CurrentDirectory.Frames[^1];
+        NamespaceChannel root = NamespaceChannel.Restore([new ChannelFrame("/", dot.Handle, ReadOnly: dot.ReadOnly)]);
+        process.ChangeRoot(root);
+        process.ChangeDirectory(root);
+        (plane, calls) = Bind();
+    }
+
+    // A device of this process's own behind #rune, as Inferno's #p is the prog device to a Dis
+    // program: its attaches by this process, and by the processes and environments it makes
+    // afterwards, give root, and the device serves every file of root's provider. The device's
+    // provider must be the kernel's alone; DetachDevice takes it away.
+    public void AttachDevice(string rune, ResourceHandle root, IResourceDataOperations device)
+    {
+        if (!kernel.HostDevices.TryAdd(root.Identity.Provider, device) && kernel.HostDevices[root.Identity.Provider] != device)
+        {
+            throw new InvalidOperationException($"provider {root.Identity.Provider} is another device's");
+        }
+
+        ownDevices = ownDevices.SetItem(rune, root);
+    }
+
+    // The end of a device AttachDevice put in: no file of its provider is served afterwards.
+    public void DetachDevice(ResourceHandle root) => kernel.HostDevices.TryRemove(root.Identity.Provider, out _);
+
+    // Whether this process and other share one namespace group, as Inferno's Progs share a Pgrp.
+    public bool SharesNamespace(Process other) => process.ProcessGroup == other.process.ProcessGroup;
+
+    // Inferno's dot is the namespace group's: the current directory becomes from's.
+    public void TakeDirectory(Process from) => process.ChangeDirectory(from.process.CurrentDirectory);
+
+    // The numbers of the descriptors open in this process's group, lowest first.
+    public IReadOnlyList<int> OpenDescriptors() => [.. process.Descriptors.Snapshot().Select(slot => slot.Number).Order()];
+
+    // A number from the kernel's id space, which no process or other reservation has while it lasts,
+    // as a Dis Prog is numbered.
+    public int ReserveId() => checked((int)kernel.Table.ReserveId());
+
+    // pctl(NODEVS): # names other than |, e and a bare s can no longer be attached in this
+    // namespace, by every process that shares it, as Inferno's nodevs is the namespace group's.
+    public void ForbidDevices() => kernel.ForbidDevices(process.ProcessGroup.MountTable);
 
     // kill: the note that ends a process of this group, as kill(2) posts one.
     public void Kill() => PostNote("kill");
@@ -1118,17 +1267,26 @@ public sealed partial class Process
 
     public bool IsReaped() => reapNote is not null;
 
-    // The helper registers how to stop its OS process; a REAP that arrived first runs it now.
-    public void SetReaper(Func<string, Task> helper)
+    // The helper registers how to stop its OS process; a REAP that arrived first runs it now. A
+    // program that takes no notes of its own, as a Dis program does, has every note end it as a
+    // kill does, with the note as its status: a note that waited for one of its calls to return
+    // might never be taken.
+    public void SetReaper(Func<string, Task> helper, bool everyNote = false)
     {
         string? note;
         lock (debug)
         {
             reaper = helper;
+            reapsEveryNote = everyNote;
             note = reapNote;
             if (note is null && notes.Remove("kill"))
             {
                 reapNote = note = "kill";
+            }
+            else if (note is null && everyNote && notes.Count > 0)
+            {
+                reapNote = note = notes[0];
+                notes.Clear();
             }
         }
 
@@ -1202,6 +1360,8 @@ public sealed partial class Process
 
     // Rendezvous does not exist yet, so its group needs nothing.
     // A spawned child, whose terminal message this process will receive.
+    internal IResourceDataOperations? HostDevice(string provider) => kernel.HostDevices.GetValueOrDefault(provider);
+
     internal void Adopt(long childPid) => Interlocked.Increment(ref children);
 
     // What a pipe end has queued and whether it has hung up, for a program that waits on readiness;
@@ -1487,7 +1647,8 @@ public sealed partial class Process
 
     // namec's #: the device whose rune is given, as its attach gives its root; under RFNOMNT, only
     // the devices sysproc.c's nomntdevs leaves. #| makes no pipe yet, so it names no device.
-    private ResourceHandle Attach(string device, string spec) => Attach(device);
+    private ResourceHandle Attach(string device, string spec)
+        => device == "s" && spec.Length > 0 && kernel.NoDevices(process.ProcessGroup.MountTable) ? throw new IOException(Errors.NoAttach) : Attach(device);
 
     private ResourceHandle Attach(string device)
     {
@@ -1503,8 +1664,14 @@ public sealed partial class Process
             ["s"] = SrvDevice.Root,
             ["¤"] = CapDevice.Root,
         };
-        ResourceHandle root = roots.TryGetValue(device, out ResourceHandle? found) ? found : throw new IOException(Errors.BadSharp);
+        ResourceHandle root = ownDevices.TryGetValue(device, out ResourceHandle? own) ? own : roots.TryGetValue(device, out ResourceHandle? found) ? found : throw new IOException(Errors.BadSharp);
         if (process.ProcessGroup.MountTable.MountsDisabled && !"|decp".Contains(device, StringComparison.Ordinal))
+        {
+            throw new IOException(Errors.NoAttach);
+        }
+
+        // chan.c's nodevs exceptions: pipes, the environment and srv.
+        if (kernel.NoDevices(process.ProcessGroup.MountTable) && !"|es".Contains(device, StringComparison.Ordinal))
         {
             throw new IOException(Errors.NoAttach);
         }
@@ -1795,6 +1962,7 @@ public sealed partial class Process
         Exit();
         termination.TrySetResult(status);
         await kernel.Table.TerminateAsync(Pid);
+        released.TrySetResult();
         parent?.Deliver(new Waitmsg(Pid, status.Length == 0 ? string.Empty : $"{Text} {Pid}: {status}"));
     }
 

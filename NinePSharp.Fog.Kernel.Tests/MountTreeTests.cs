@@ -25,6 +25,32 @@ public sealed class MountTreeTests : IAsyncDisposable
         await Assert.ThrowsAsync<IOException>(() => tree.ReadAsync(open, 0, 1, default));
     }
 
+    // namec opens the fid its walk made: each open of a file is a fid walked to it by name, never a
+    // clone of the file's own, so a server keeping what each walk began, as llm9p's ask does, sees
+    // two opens apart. The root, which no name reaches, is opened through a clone of its fid.
+    [Fact]
+    public async Task EachOpenOfAFileSpeaksThroughAFidAWalkToItsNameMade()
+    {
+        MountTree tree = await AttachAsync();
+        ResourceHandle file = await WalkAsync(tree, "notes");
+        ResourceOpenHandle first = await Bounded(tree.OpenAsync(file, NinePConstants.OREAD, default));
+        ResourceOpenHandle second = await Bounded(tree.OpenAsync(file, NinePConstants.OREAD, default));
+        ResourceOpenHandle root = await Bounded(tree.OpenAsync(tree.Root, NinePConstants.OREAD, default));
+
+        Twalk[] walks = [.. server.Of(MessageTypes.Twalk).Select(message => new Twalk(message))];
+        uint[] opened = [.. server.Of(MessageTypes.Topen).Select(message => new Topen(message).Fid)];
+        Assert.Equal(3, opened.Length);
+        Assert.Equal(["notes"], walks.Single(walk => walk.NewFid == opened[0]).Wname);
+        Assert.Equal(["notes"], walks.Single(walk => walk.NewFid == opened[1]).Wname);
+        Assert.NotEqual(opened[0], opened[1]);
+        Twalk clone = walks.Single(walk => walk.NewFid == opened[2]);
+        Assert.Equal((tree.RootFid, 0), (clone.Fid, clone.Wname.Length));
+        foreach (ResourceOpenHandle open in (ResourceOpenHandle[])[first, second, root])
+        {
+            await Bounded(tree.ClunkAsync(open));
+        }
+    }
+
     [Fact]
     public async Task RemovingTheRootRemovesAClonedFidAndForgetsNothing()
     {

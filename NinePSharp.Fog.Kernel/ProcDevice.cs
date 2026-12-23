@@ -56,7 +56,7 @@ internal sealed class ProcDevice(FogKernel kernel) : IResourceDataOperations
         ResourceHandle? found = null;
         if (directory.Identity.Path == 0)
         {
-            if (long.TryParse(name, NumberStyles.None, CultureInfo.InvariantCulture, out long pid) && Format(pid) == name && kernel.Processes.ContainsKey(pid))
+            if (long.TryParse(name, NumberStyles.None, CultureInfo.InvariantCulture, out long pid) && Format(pid) == name && kernel.Processes.TryGetValue(pid, out Process? named) && !named.IsEnvironment)
             {
                 found = Handle((ulong)pid * Slots, QidType.QTDIR);
             }
@@ -72,7 +72,7 @@ internal sealed class ProcDevice(FogKernel kernel) : IResourceDataOperations
     public ValueTask<IReadOnlyList<ResourceDirectoryEntry>> ReadDirectoryAsync(ResourceHandle directory, CancellationToken cancellationToken)
     {
         IReadOnlyList<ResourceDirectoryEntry> entries = directory.Identity.Path == 0
-            ? kernel.Processes.Keys.Order().Select(pid => new ResourceDirectoryEntry(Format(pid), Handle((ulong)pid * Slots, QidType.QTDIR))).ToArray()
+            ? kernel.Processes.Where(pair => !pair.Value.IsEnvironment).Select(pair => pair.Key).Order().Select(pid => new ResourceDirectoryEntry(Format(pid), Handle((ulong)pid * Slots, QidType.QTDIR))).ToArray()
             : Files.Select((file, index) => new ResourceDirectoryEntry(file.Name, Handle(directory.Identity.Path | (uint)(index + 1), QidType.QTFILE))).ToArray();
         return ValueTask.FromResult(entries);
     }
