@@ -42,6 +42,7 @@ public sealed class GefsFs : IResourceDataOperations, IResourceWStatOperations
         this.device = device;
         this.inGroup = inGroup;
         this.clock = clock;
+        Label = label;
         tree = store.Mount(label);
         owner = Find(tree, 0).Dir.User;
         exclusive = [];
@@ -54,6 +55,7 @@ public sealed class GefsFs : IResourceDataOperations, IResourceWStatOperations
         device = plain.device;
         inGroup = plain.inGroup;
         clock = plain.clock;
+        Label = plain.Label;
         tree = plain.tree;
         owner = plain.owner;
         exclusive = plain.exclusive;
@@ -61,6 +63,9 @@ public sealed class GefsFs : IResourceDataOperations, IResourceWStatOperations
     }
 
     public ResourceHandle Root => Reading(view => Handle(Find(view, 0).Dir));
+
+    // The label whose tree this is.
+    internal string Label { get; }
 
     // A snapshot's tree, or a store whose commit failed, takes no changes.
     internal bool ReadOnly => tree.ReadOnly || store.Broken;

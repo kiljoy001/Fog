@@ -184,6 +184,73 @@ Feature: A store is served over 9P, as gefs's fs.c serves a connection
       | Tattach 6 -1 stranger other  | Rerror user does not exist        |
     Then the attaches seen were "adm agents, glenda agents, glenda main, glenda refused, stranger other"
 
+  @FOG_GEFS_718
+  Scenario: A tree is held while any fid holds it, and may be deleted once the last is clunked
+    Given the server forks main as work
+    And the client has versioned the connection with a message size of 8216
+    And the client has attached fid 1 as adm to "work"
+    When the client sends:
+      | message      | reply  |
+      | Twalk 1 2    | Rwalk  |
+      | Twalk 1 1    | Rwalk  |
+    Then the server deleting work fails with "snap -- is currently mounted"
+    When the client sends:
+      | message      | reply  |
+      | Tclunk 1     | Rclunk |
+    Then the server deleting work fails with "snap -- is currently mounted"
+    When the client sends:
+      | message      | reply  |
+      | Tclunk 2     | Rclunk |
+    Then the server deletes work
+    And attaching to "work" fails with "attach -- bad specifier"
+
+  @FOG_GEFS_718
+  Scenario: A tree no fid holds is attached again with what was written to it
+    Given the server forks main as work
+    And the client has versioned the connection with a message size of 8216
+    And the client has attached fid 1 as adm to "work"
+    When the client sends:
+      | message                 | reply             |
+      | Tcreate 1 kept 0644 1   | Rcreate file 8216 |
+      | Twrite 1 0 written      | Rwrite 7          |
+      | Tclunk 1                | Rclunk            |
+    And the client has attached fid 2 as adm to "work"
+    Then the client sends:
+      | message                 | reply             |
+      | Twalk 2 3 kept          | Rwalk file        |
+      | Tclunk 2                | Rclunk            |
+      | Tclunk 3                | Rclunk            |
+    When 5 seconds pass
+    And the client has attached fid 4 as adm to "work"
+    Then the client sends:
+      | message                 | reply             |
+      | Twalk 4 5 kept          | Rwalk file        |
+      | Topen 5 0               | Ropen file 8216   |
+      | Tread 5 0 100           | Rread written     |
+
+  @FOG_GEFS_718
+  Scenario: An attach refused, a remove and a hang up each let the tree go
+    Given the server forks main as work
+    And the client has versioned the connection with a message size of 8216
+    And the client has attached fid 1 as adm to "work"
+    When the client sends:
+      | message                    | reply                                            |
+      | Tattach 2 -1 stranger work | Rerror user does not exist                       |
+      | Tattach 2 -1 glenda work   | Rerror attach -- unknown user or failed authentication |
+      | Tattach 2 77 glenda work   | Rerror unknown fid                               |
+      | Tattach 1 -1 none work     | Rerror fid in use                                |
+      | Tcreate 1 gone 0644 1      | Rcreate file 8216                                |
+      | Tclunk 1                   | Rclunk                                           |
+    And the client has attached fid 3 as adm to "work"
+    And the client sends:
+      | message                    | reply                                            |
+      | Twalk 3 4 gone             | Rwalk file                                       |
+      | Tremove 4                  | Rremove                                          |
+    Then the server deleting work fails with "snap -- is currently mounted"
+    When the client hangs up
+    Then the server ends the connection without hanging up
+    And the server deletes work
+
   @FOG_GEFS_712
   Scenario: A member of adm attached to %main has the permit
     Given the client has versioned the connection with a message size of 8216

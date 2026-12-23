@@ -13,7 +13,12 @@ public sealed class GefsServer : IDisposable
     private readonly Store store;
     private readonly Func<string, string, bool> inGroup;
     private readonly TimeProvider clock;
-    private readonly Dictionary<string, GefsFs> served = [];
+
+    // getmount's mount list: each tree served, and how many fids hold it.
+    private readonly Dictionary<string, Served> served = [];
+
+    // Trees no fid holds any longer, unmounted once their changes are committed.
+    private readonly HashSet<string> released = [];
     private readonly ITimer timer;
 
     internal GefsServer(Device device, Store store, Func<string, string, bool> inGroup, TimeProvider clock)
@@ -61,7 +66,8 @@ public sealed class GefsServer : IDisposable
     // The user must be one the table has; a name starting with % gives the permit, to adm's members.
     public GefsFs Attach(string aname, string user) => Permit(Mount(aname, user), aname, user);
 
-    // The tree an attach names, for a user the table has, before any authentication is checked.
+    // The tree an attach names, for a user the table has, before any authentication is checked:
+    // getmount, one reference to the tree for the fid it is attached to, which Release gives back.
     public GefsFs Mount(string aname, string user)
     {
         string label = aname.StartsWith('%') ? aname[1..] : aname;
@@ -69,7 +75,12 @@ public sealed class GefsServer : IDisposable
         GefsFs fs;
         lock (store.Gate)
         {
-            if (!served.TryGetValue(label, out fs!))
+            if (served.TryGetValue(label, out Served? s))
+            {
+                fs = s.Fs;
+                s.Refs++;
+            }
+            else
             {
                 if (store.FindLabel(label) is null)
                 {
@@ -77,11 +88,66 @@ public sealed class GefsServer : IDisposable
                 }
 
                 fs = new GefsFs(store, label, $"#M{Interlocked.Increment(ref mounts)}", inGroup, clock);
-                served[label] = fs;
+                served[label] = new Served(fs);
+                released.Remove(label);
             }
         }
 
-        return HasUser(user) ? fs : throw new GefsException("user does not exist");
+        if (!HasUser(user))
+        {
+            Release(fs);
+            throw new GefsException("user does not exist");
+        }
+
+        return fs;
+    }
+
+    // dupfid's ainc of the mount: another fid holds the tree.
+    public void Retain(GefsFs fs)
+    {
+        lock (store.Gate)
+        {
+            served[fs.Label].Refs++;
+        }
+    }
+
+    // clunkmount: a fid no longer holds the tree; with the last, the tree leaves the mount list,
+    // and is unmounted from the store once what was changed in it is committed.
+    public void Release(GefsFs fs)
+    {
+        lock (store.Gate)
+        {
+            Served s = served[fs.Label];
+            if (--s.Refs == 0)
+            {
+                served.Remove(fs.Label);
+                released.Add(fs.Label);
+            }
+        }
+    }
+
+    // snap -d: a snapshot deleted, and the space only it held reclaimed; refused while a fid holds
+    // its tree, as gefs refuses a mounted one. A tree no fid holds is committed and unmounted first.
+    public void Delete(string label)
+    {
+        lock (store.Gate)
+        {
+            if (served.ContainsKey(label))
+            {
+                throw new GefsException("snap -- is currently mounted");
+            }
+        }
+
+        if (Unmounting(label))
+        {
+            store.Commit();
+            Unmount();
+        }
+
+        lock (store.Gate)
+        {
+            store.Delete(label);
+        }
     }
 
     // The permit for an attach whose name starts with %: refused to a user not in adm.
@@ -140,6 +206,37 @@ public sealed class GefsServer : IDisposable
                 // The store keeps why, and takes no more changes.
             }
         }
+
+        Unmount();
+    }
+
+    private bool Unmounting(string label)
+    {
+        lock (store.Gate)
+        {
+            return released.Contains(label);
+        }
+    }
+
+    // The released trees whose changes are committed, unmounted; a tree still holding changes
+    // waits for the next commit.
+    private void Unmount()
+    {
+        lock (store.Gate)
+        {
+            foreach (string label in released.ToArray())
+            {
+                try
+                {
+                    store.Unmount(label);
+                    released.Remove(label);
+                }
+                catch (GefsException)
+                {
+                    // Its changes are not committed yet.
+                }
+            }
+        }
     }
 
     private bool Changed()
@@ -148,5 +245,13 @@ public sealed class GefsServer : IDisposable
         {
             return store.Changed && !store.Broken;
         }
+    }
+
+    // A tree served, and the fids that hold it.
+    private sealed class Served(GefsFs fs)
+    {
+        public GefsFs Fs => fs;
+
+        public int Refs { get; set; } = 1;
     }
 }

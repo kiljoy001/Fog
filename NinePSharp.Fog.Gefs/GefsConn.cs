@@ -291,6 +291,20 @@ public sealed class GefsConn(GefsServer server, Func<int, Task<byte[]>> readn, F
         }
 
         GefsFs fs = server.Mount(m.Aname, m.Uname);
+        try
+        {
+            return await AttachedAsync(m, fs);
+        }
+        catch
+        {
+            server.Release(fs);
+            throw;
+        }
+    }
+
+    // The rest of fsattach, the tree held for the fid: the authentication, the permit, the fid.
+    private async Task<ISerializable> AttachedAsync(Tattach m, GefsFs fs)
+    {
         if (m.Afid != NinePConstants.NoFid)
         {
             Fid af = Get(m.Afid);
@@ -376,6 +390,7 @@ public sealed class GefsConn(GefsServer server, Func<int, Task<byte[]>> readn, F
             if (m.NewFid != m.Fid)
             {
                 Dup(m.NewFid, new Fid(o.Fs, at, o.User));
+                server.Retain(o.Fs);
             }
             else
             {
@@ -507,6 +522,18 @@ public sealed class GefsConn(GefsServer server, Func<int, Task<byte[]>> readn, F
     {
         Fid f = Get(m.Fid);
         fids.Remove(f.Number);
+        try
+        {
+            return await RemovedAsync(m, f);
+        }
+        finally
+        {
+            Release(f);
+        }
+    }
+
+    private async Task<ISerializable> RemovedAsync(Tremove m, Fid f)
+    {
         if (f.Open is { } open)
         {
             await f.Fs.ClunkAsync(new ResourceOpenHandle(open.Resource, open.HandleId, (byte)(open.Mode & ~NinePConstants.ORCLOSE), open.IoUnit), Context(f), CancellationToken.None);
@@ -579,6 +606,27 @@ public sealed class GefsConn(GefsServer server, Func<int, Task<byte[]>> readn, F
     private async Task ClunkFidAsync(Fid f)
     {
         fids.Remove(f.Number);
+        try
+        {
+            await ClunkedAsync(f);
+        }
+        finally
+        {
+            Release(f);
+        }
+    }
+
+    // putfid's clunkmount: an auth file holds no tree.
+    private void Release(Fid f)
+    {
+        if (f.Auth is null)
+        {
+            server.Release(f.Fs);
+        }
+    }
+
+    private async Task ClunkedAsync(Fid f)
+    {
         if (f.Auth is { } rpc)
         {
             await rpc.DisposeAsync();

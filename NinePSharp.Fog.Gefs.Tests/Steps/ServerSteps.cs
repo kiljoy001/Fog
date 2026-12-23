@@ -125,6 +125,13 @@ public sealed class ServerSteps(StoreContext context)
     [When(@"^the server (snapshots|forks) (\w+) as (\w+)$")]
     public void WhenSnaps(string how, string label, string name) => context.Server!.Snap(label, name, how == "forks");
 
+    [Then(@"^the server deleting (\w+) fails with ""(.*)""$")]
+    public void ThenServerDeleteFails(string label, string error) => Assert.Equal(error, Assert.Throws<GefsException>(() => context.Server!.Delete(label)).Message);
+
+    [When(@"^the server deletes (\w+)$")]
+    [Then(@"^the server deletes (\w+)$")]
+    public void WhenDeletes(string label) => context.Server!.Delete(label);
+
     [Then(@"^the store is at generation (\d+)$")]
     public void ThenGeneration(long generation) => Assert.Equal(generation, context.Store!.Generation);
 

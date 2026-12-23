@@ -67,6 +67,7 @@ public sealed class ConnSteps(StoreContext context)
 
     // Tauth, the proof written, Tattach, and the auth file clunked, as mount's amount does.
     [Given(@"^the client has attached fid (\d+) as (\w+) to ""(.*)""$")]
+    [When(@"^the client has attached fid (\d+) as (\w+) to ""(.*)""$")]
     public async Task GivenAttached(uint fid, string user, string aname)
     {
         uint afid = 1000 + fid;
