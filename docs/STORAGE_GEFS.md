@@ -90,3 +90,39 @@ To achieve cluster-wide fault tolerance:
   * A proposed root is accepted only if $2f + 1$ validator nodes sign that they already hold all the underlying blocks.
   * Blocks travel directly between storage nodes over 9P; payload data never clogs the consensus state machine.
   * Byzantine Fault Tolerance: Tolerates $f$ faulty or malicious nodes in a $3f + 1$ cluster.
+
+## 6. The gefs Command and Snapshot Files
+
+`gefs` is a command of Fog's kernel, run from rc as gefs(4) is on 9front. Each store is a file in the namespace, read and written only by the one process that serves it.
+
+```
+gefs -r glenda -z 1g -f /tmp/work.gefs      # ream a store, then exit
+gefs -A -n work -f /tmp/work.gefs           # serve it on /srv/work, /srv/work.cmd and /srv/work.snap
+mount -c /srv/work /n/work
+echo halt >/srv/work.cmd                    # commit and end the server
+```
+
+These flags are 9front's: `-r user`, `-n srv`, `-a net` (up to 16), `-A`, `-s` and `-f dev`. The console on `/srv/srv.cmd` takes `help`, `sync`, `halt`, and `snap` with `-l`, `-m` and `-d`, and answers as 9front's console does.
+
+Fog differs from 9front in these ways:
+
+- **`-z size`** gives the size of a file that `-r` makes, as in `64m` or `1g`. 9front's gefs reams a device that already exists. The file is made exclusive (`DMEXCL`) and readable and writable only by its owner, so no other process can open it while it is served.
+- **No user table.** Each user is alone in its own group, and the owner of main's root is also in adm.
+- **`/srv/srv.snap`** serves the store's snapshots as files, owner-only like the console. It has a directory for each mutable tree, holding three files:
+  - `ctl` takes three commands:
+    - `commit [name]` makes a snapshot of the tree as it is now. A commit given no name is numbered after the last numbered commit.
+    - `rollback name` puts the tree back as that commit had it.
+    - `drop name` deletes a commit.
+  - `log` lists the commits, oldest first.
+  - `changes` lists what the tree changed since its last commit, one line per file: `a` for added, `d` for deleted, `m` for changed.
+
+  A commit of tree `t` named `n` is the snapshot labelled `t@n`, so it shows in `snap -l` and can be attached as `t@n`.
+
+A rollback is refused while any file of the tree is open, through any fid. Fids attached to the tree, and those walked but not opened, see the commit's tree afterwards. If the tree changed since its last commit, the rollback first commits it under the next number, so the rollback can itself be undone.
+
+```
+mount /srv/work.snap /n/snap
+echo commit tests-pass >/n/snap/main/ctl
+cat /n/snap/main/changes
+echo rollback tests-pass >/n/snap/main/ctl
+```
