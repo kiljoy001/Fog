@@ -51,6 +51,7 @@ public sealed class BoundedNamespaceExport : INinePFSDispatcher, INinePSessionLi
         }
 
         Session session;
+        uint? newFid;
         lock (gate)
         {
             if (!sessions.TryGetValue(sessionId, out session!) || session.MessageSize == 0)
@@ -64,21 +65,23 @@ public sealed class BoundedNamespaceExport : INinePFSDispatcher, INinePSessionLi
             }
 
             bool flush = request is Tflush;
-            bool allocatesNewFid = NewFid(request) is uint fid && !session.Fids.Contains(fid);
+
+            // A fid is held from admission until its reply, as FogSecurity's AdmitRequest counts it.
+            newFid = NewFid(request) is uint fid && !session.Fids.Contains(fid) && !session.Reserved.Contains(fid) ? fid : null;
 
             if (!FogSecurityGuard.CheckExportAdmission(
-                negotiatedSize: (int)session.MessageSize,
-                fids: session.Fids.Count,
+                negotiatedSize: session.MessageSize,
+                fids: session.Fids.Count + session.Reserved.Count,
                 pending: session.Pending,
                 flushes: session.Flushes,
                 expired: Expired(session),
                 maxSessions: limits.Sessions,
                 fidsPerSession: limits.FidsPerSession,
                 requestsPerSession: limits.RequestsPerSession,
-                maxMessageSize: (int)limits.MessageSize,
-                msgSize: (int)request.Size,
+                maxMessageSize: limits.MessageSize,
+                msgSize: request.Size,
                 isFlush: flush,
-                allocatesNewFid: allocatesNewFid,
+                allocatesNewFid: newFid is not null,
                 out string? rejectionReason))
             {
                 return new Rerror(request.Tag, rejectionReason ?? "denied");
@@ -89,26 +92,37 @@ public sealed class BoundedNamespaceExport : INinePFSDispatcher, INinePSessionLi
             {
                 session.Flushes++;
             }
+
+            if (newFid is uint reserved)
+            {
+                session.Reserved.Add(reserved);
+            }
         }
 
+        object? response = null;
         try
         {
-            object response = await inner.DispatchAsync(sessionId, message, dialect, certificate);
-            lock (gate)
-            {
-                Account(session, request, response);
-            }
-
+            response = await inner.DispatchAsync(sessionId, message, dialect, certificate);
             return response;
         }
         finally
         {
             lock (gate)
             {
+                if (response is not null)
+                {
+                    Account(session, request, response);
+                }
+
                 session.Pending--;
                 if (request is Tflush)
                 {
                     session.Flushes--;
+                }
+
+                if (newFid is uint held)
+                {
+                    session.Reserved.Remove(held);
                 }
             }
         }
@@ -220,6 +234,8 @@ public sealed class BoundedNamespaceExport : INinePFSDispatcher, INinePSessionLi
         internal long Created { get; } = created;
 
         internal HashSet<uint> Fids { get; } = new();
+
+        internal HashSet<uint> Reserved { get; } = new();
 
         internal uint MessageSize { get; set; }
 

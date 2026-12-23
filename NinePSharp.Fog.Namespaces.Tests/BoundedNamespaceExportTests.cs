@@ -136,6 +136,77 @@ public sealed class BoundedNamespaceExportTests
         Assert.Equal(1, inner.Forwarded(typeof(Tattach)));
     }
 
+    // The size a frame declares is a uint off the wire: one at or past 2^31 is larger than any negotiated size.
+    [Theory]
+    [InlineData(0x80000000U)]
+    [InlineData(0xFFFFFFFFU)]
+    [InlineData(513U)]
+    public async Task ADeclaredSizePastTheNegotiatedSizeIsRefusedHoweverLarge(uint declared)
+    {
+        var inner = new FakeDispatcher();
+        var export = new BoundedNamespaceExport(inner, Limits);
+        await Version(export, "a");
+        var write = new Twrite(declared, 2, 1, 0, 0, ReadOnlyMemory<byte>.Empty);
+        Assert.Equal("invalid-request", Error(await Send(export, "a", NinePMessage.NewMsgTwrite(write))));
+
+        byte[] frame = new byte[11];
+        System.Buffers.Binary.BinaryPrimitives.WriteUInt32LittleEndian(frame, declared);
+        frame[4] = (byte)MessageTypes.Tclunk;
+        frame[5] = 3;
+        Assert.Equal("invalid-request", Error(await Send(export, "a", NinePMessage.NewMsgTclunk(new Tclunk(frame)))));
+        Assert.Equal(0, inner.Forwarded(typeof(Twrite)) + inner.Forwarded(typeof(Tclunk)));
+    }
+
+    // A fid is held from admission, as FogSecurity's AdmitRequest counts it, not from the reply:
+    // otherwise requests in flight together each see room for one more fid and overrun the bound.
+    [Fact]
+    public async Task FidsInFlightCountAgainstTheBound()
+    {
+        var inner = new FakeDispatcher();
+        var export = new BoundedNamespaceExport(inner, Limits with { RequestsPerSession = 2 });
+        await Version(export, "a");
+        Assert.IsType<Rattach>(await Send(export, "a", Attach(1, 1)));
+        Assert.IsType<Rattach>(await Send(export, "a", Attach(2, 2)));
+        var gate = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        inner.Gate = gate.Task;
+        Task<object> blocked = Send(export, "a", Attach(3, 3));
+        await inner.Entered.Task.WaitAsync(TimeSpan.FromSeconds(10));
+        Assert.Equal("limit", Error(await Send(export, "a", Attach(4, 4))));
+        Assert.Equal("limit", Error(await Send(export, "a", Walk(5, 1, 5, "x"))));
+
+        // A request that reuses the fid in flight allocates nothing new.
+        Assert.IsType<Rwalk>(await Send(export, "a", Walk(6, 1, 3, "x")));
+        gate.SetResult();
+        Assert.IsType<Rattach>(await blocked.WaitAsync(TimeSpan.FromSeconds(10)));
+        Assert.Equal("limit", Error(await Send(export, "a", Attach(7, 4))));
+        Assert.IsType<Rclunk>(await Send(export, "a", NinePMessage.NewMsgTclunk(new Tclunk(8, 3))));
+        Assert.IsType<Rattach>(await Send(export, "a", Attach(9, 4)));
+    }
+
+    // A refused or partial allocation gives back its reservation.
+    [Fact]
+    public async Task AFailedAllocationReleasesItsFid()
+    {
+        var inner = new FakeDispatcher();
+        var export = new BoundedNamespaceExport(inner, Limits);
+        await Version(export, "a");
+        Assert.IsType<Rattach>(await Send(export, "a", Attach(1, 1)));
+        Assert.IsType<Rattach>(await Send(export, "a", Attach(2, 2)));
+        for (ushort tag = 3; tag < 8; tag++)
+        {
+            Assert.IsType<Rerror>(await Send(export, "a", Auth(tag, 3)));
+        }
+
+        inner.PartialWalks = true;
+        Assert.IsType<Rwalk>(await Send(export, "a", Walk(8, 1, 3, "x", "y")));
+        inner.PartialWalks = false;
+        inner.Throw = true;
+        await Assert.ThrowsAsync<InvalidOperationException>(() => Send(export, "a", Attach(9, 3)));
+        inner.Throw = false;
+        Assert.IsType<Rattach>(await Send(export, "a", Attach(10, 3)));
+        Assert.Equal("limit", Error(await Send(export, "a", Attach(11, 4))));
+    }
+
     [Fact]
     public async Task FidsAreCountedThroughAttachWalkClunkAndRemove()
     {

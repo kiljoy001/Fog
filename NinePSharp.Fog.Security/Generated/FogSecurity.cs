@@ -9,17 +9,36 @@ using System;
 using System.Numerics;
 using System.Collections;
 [assembly: DafnyAssembly.DafnySourceAttribute(@"// dafny 4.11.0.0
-// Command-line arguments: translate cs --include-runtime --solver-path /home/scott/.dotnet/tools/z3/bin/z3-4.12.1 /home/scott/Repos/Fog/NinePSharp.Fog.Security/FogSecurity.dfy --output /home/scott/Repos/Fog/NinePSharp.Fog.Security/Generated/FogSecurity
+// Command-line arguments: translate cs --include-runtime NinePSharp.Fog.Security/FogSecurity.dfy --output NinePSharp.Fog.Security/Generated/FogSecurity
 // FogSecurity.dfy
 
 
 module FogSecurity {
+  predicate IsWalkableSegment(s: Segment)
+    decreases s
+  {
+    forall i: int {:trigger s[i]} :: 
+      (0 <= i < |s| ==>
+        s[i] != '/') &&
+      (0 <= i < |s| ==>
+        s[i] != '\0')
+  }
+
+  predicate IsWalkablePath(p: Path)
+    decreases p
+  {
+    forall i: int {:trigger p[i]} :: 
+      0 <= i < |p| ==>
+        IsWalkableSegment(p[i])
+  }
+
   predicate IsSafeSegment(s: Segment)
     decreases s
   {
     |s| > 0 &&
     s != ""."" &&
-    s != ""..""
+    s != "".."" &&
+    IsWalkableSegment(s)
   }
 
   predicate IsCanonicalPath(p: Path)
@@ -39,6 +58,7 @@ module FogSecurity {
 
   function NormalizeStep(acc: Path, rootLen: nat, seg: Segment): Path
     requires rootLen <= |acc|
+    requires IsWalkableSegment(seg)
     ensures rootLen <= |NormalizeStep(acc, rootLen, seg)|
     decreases acc, rootLen, seg
   {
@@ -57,6 +77,7 @@ module FogSecurity {
     requires IsCanonicalPath(root)
     requires IsCanonicalPath(base)
     requires HasPrefix(base, root)
+    requires IsWalkablePath(rel)
     ensures IsCanonicalPath(ResolveConfined(root, base, rel))
     ensures HasPrefix(ResolveConfined(root, base, rel), root)
     decreases root, base, rel
@@ -69,6 +90,7 @@ module FogSecurity {
     requires IsCanonicalPath(root)
     requires IsCanonicalPath(cur)
     requires HasPrefix(cur, root)
+    requires IsWalkablePath(rel)
     ensures IsCanonicalPath(ResolveConfinedLoop(root, cur, rel, idx))
     ensures HasPrefix(ResolveConfinedLoop(root, cur, rel, idx), root)
     decreases |rel| - idx
@@ -160,6 +182,7 @@ module FogSecurity {
 
   function RforkProcess(parent: VProcess, childPid: nat, subRootRel: Path, requestedCap: Capability, addNomnt: bool, authorityGen: nat): VProcess
     requires ValidProcess(parent, authorityGen)
+    requires IsWalkablePath(subRootRel)
     ensures var child: VProcess := RforkProcess(parent, childPid, subRootRel, requestedCap, addNomnt, authorityGen); ValidProcess(child, authorityGen) && HasPrefix(child.nsRoot, parent.nsRoot) && CapSubset(child.cap, parent.cap) && (parent.nomnt ==> child.nomnt)
     decreases parent, childPid, subRootRel, requestedCap, addNomnt, authorityGen
   {
@@ -190,6 +213,7 @@ module FogSecurity {
     requires ValidProcess(p, k.authorityGen)
     requires IsCanonicalPath(currentDir)
     requires HasPrefix(currentDir, p.nsRoot)
+    requires IsWalkablePath(relTarget)
     ensures var (verdict: DispatchVerdict, resolved: Path) := MediatedOpen(k, p, currentDir, relTarget, needRead, needWrite, needExec); verdict == Allow ==> p.alive && p.policyGen == k.authorityGen && HasPrefix(resolved, p.nsRoot) && (needRead ==> p.cap.canRead) && (needWrite ==> p.cap.canWrite) && (needExec ==> p.cap.canExec)
     decreases k, p, currentDir, relTarget, needRead, needWrite, needExec
   {
@@ -207,6 +231,7 @@ module FogSecurity {
   function MediatedMount(k: KernelState, p: VProcess, mountPointRel: Path): (DispatchVerdict, Path)
     requires ValidKernel(k)
     requires ValidProcess(p, k.authorityGen)
+    requires IsWalkablePath(mountPointRel)
     ensures var (verdict: DispatchVerdict, target: Path) := MediatedMount(k, p, mountPointRel); verdict == Allow ==> p.alive && p.policyGen == k.authorityGen && !p.nomnt && p.cap.canMount && HasPrefix(target, p.nsRoot)
     decreases k, p, mountPointRel
   {
@@ -219,6 +244,136 @@ module FogSecurity {
       (Reject(""nomnt-denied""), target)
     else
       (Allow, target)
+  }
+
+  lemma OversizeIsAlwaysRefused(s: SessionState, l: ExportLimits, msgSize: nat, isFlush: bool, allocatesNewFid: bool)
+    requires ValidSession(s, l)
+    requires msgSize > s.negotiatedSize
+    ensures CheckExportAdmission(s, l, msgSize, isFlush, allocatesNewFid) != Allow
+    decreases s, l, msgSize, isFlush, allocatesNewFid
+  {
+  }
+
+  lemma ExpiredIsAlwaysRefused(s: SessionState, l: ExportLimits, msgSize: nat, isFlush: bool, allocatesNewFid: bool)
+    requires ValidSession(s, l)
+    requires s.expired
+    ensures CheckExportAdmission(s, l, msgSize, isFlush, allocatesNewFid) != Allow
+    decreases s, l, msgSize, isFlush, allocatesNewFid
+  {
+  }
+
+  lemma FidBoundIsHard(s: SessionState, l: ExportLimits, msgSize: nat, isFlush: bool)
+    requires ValidSession(s, l)
+    requires s.fids >= l.fidsPerSession
+    ensures CheckExportAdmission(s, l, msgSize, isFlush, true) != Allow
+    decreases s, l, msgSize, isFlush
+  {
+  }
+
+  lemma OneFlushAtATime(s: SessionState, l: ExportLimits, msgSize: nat, allocatesNewFid: bool)
+    requires ValidSession(s, l)
+    requires s.flushes == 1
+    ensures CheckExportAdmission(s, l, msgSize, true, allocatesNewFid) != Allow
+    decreases s, l, msgSize, allocatesNewFid
+  {
+  }
+
+  function AdmitAll(s: SessionState, l: ExportLimits, reqs: seq<Request>): SessionState
+    requires ValidSession(s, l)
+    ensures ValidSession(AdmitAll(s, l, reqs), l)
+    ensures AdmitAll(s, l, reqs).fids <= l.fidsPerSession
+    ensures AdmitAll(s, l, reqs).flushes <= 1
+    ensures AdmitAll(s, l, reqs).pending - AdmitAll(s, l, reqs).flushes <= l.requestsPerSession
+    decreases |reqs|
+  {
+    if |reqs| == 0 then
+      s
+    else
+      var r: Request := reqs[0]; var next: SessionState := if CheckExportAdmission(s, l, r.msgSize, r.isFlush, r.allocatesNewFid) == Allow then AdmitRequest(s, l, r.msgSize, r.isFlush, r.allocatesNewFid) else s; AdmitAll(next, l, reqs[1..])
+  }
+
+  lemma PrefixTransitive(a: Path, b: Path, c: Path)
+    requires HasPrefix(a, b)
+    requires HasPrefix(b, c)
+    ensures HasPrefix(a, c)
+    decreases a, b, c
+  {
+    assert a[..|c|] == a[..|b|][..|c|];
+  }
+
+  lemma ParentTraversalStopsAtRoot(root: Path, rel: Path)
+    requires IsCanonicalPath(root)
+    requires forall i: int {:trigger rel[i]} :: 0 <= i < |rel| ==> rel[i] == ""..""
+    ensures ResolveConfined(root, root, rel) == root
+    decreases root, rel
+  {
+    ParentTraversalStopsAtRootLoop(root, rel, 0);
+  }
+
+  lemma /*{:_inductionTrigger ResolveConfinedLoop(root, root, rel, idx)}*/ /*{:_induction root, rel, idx}*/ ParentTraversalStopsAtRootLoop(root: Path, rel: Path, idx: nat)
+    requires IsCanonicalPath(root)
+    requires idx <= |rel|
+    requires forall i: int {:trigger rel[i]} :: 0 <= i < |rel| ==> rel[i] == ""..""
+    ensures ResolveConfinedLoop(root, root, rel, idx) == root
+    decreases |rel| - idx
+  {
+    if idx < |rel| {
+      assert NormalizeStep(root, |root|, rel[idx]) == root;
+      ParentTraversalStopsAtRootLoop(root, rel, idx + 1);
+    }
+  }
+
+  lemma RforkChainIsConfined(grandparent: VProcess, childPid: nat, childRel: Path, childCap: Capability, childNomnt: bool, grandchildPid: nat, grandchildRel: Path, grandchildCap: Capability, grandchildNomnt: bool, authorityGen: nat)
+    requires ValidProcess(grandparent, authorityGen)
+    requires IsWalkablePath(childRel)
+    requires IsWalkablePath(grandchildRel)
+    ensures ghost var child: VProcess := RforkProcess(grandparent, childPid, childRel, childCap, childNomnt, authorityGen); ghost var grandchild: VProcess := RforkProcess(child, grandchildPid, grandchildRel, grandchildCap, grandchildNomnt, authorityGen); HasPrefix(grandchild.nsRoot, grandparent.nsRoot) && CapSubset(grandchild.cap, grandparent.cap) && (grandparent.nomnt ==> grandchild.nomnt && !grandchild.cap.canMount) && grandchild.policyGen == grandparent.policyGen && grandchild.principal == grandparent.principal
+    decreases grandparent, childPid, childRel, childCap, childNomnt, grandchildPid, grandchildRel, grandchildCap, grandchildNomnt, authorityGen
+  {
+    ghost var child := RforkProcess(grandparent, childPid, childRel, childCap, childNomnt, authorityGen);
+    ghost var grandchild := RforkProcess(child, grandchildPid, grandchildRel, grandchildCap, grandchildNomnt, authorityGen);
+    PrefixTransitive(grandchild.nsRoot, child.nsRoot, grandparent.nsRoot);
+  }
+
+  lemma StalePolicyIsRevoked(k: KernelState, p: VProcess, currentDir: Path, relTarget: Path, needRead: bool, needWrite: bool, needExec: bool, mountPointRel: Path)
+    requires ValidKernel(k)
+    requires ValidProcess(p, k.authorityGen)
+    requires p.policyGen < k.authorityGen
+    requires IsCanonicalPath(currentDir)
+    requires HasPrefix(currentDir, p.nsRoot)
+    requires IsWalkablePath(relTarget)
+    requires IsWalkablePath(mountPointRel)
+    ensures MediatedOpen(k, p, currentDir, relTarget, needRead, needWrite, needExec).0 != Allow
+    ensures MediatedMount(k, p, mountPointRel).0 != Allow
+    decreases k, p, currentDir, relTarget, needRead, needWrite, needExec, mountPointRel
+  {
+  }
+
+  lemma BumpRevokesEveryEarlierProcess(k: KernelState, nextGen: nat, p: VProcess, currentDir: Path, relTarget: Path, needRead: bool, needWrite: bool, needExec: bool, mountPointRel: Path)
+    requires ValidKernel(k)
+    requires nextGen > k.authorityGen
+    requires ValidProcess(p, k.authorityGen)
+    requires IsCanonicalPath(currentDir)
+    requires HasPrefix(currentDir, p.nsRoot)
+    requires IsWalkablePath(relTarget)
+    requires IsWalkablePath(mountPointRel)
+    ensures ghost var k2: KernelState := BumpPolicyGeneration(k, nextGen); ValidProcess(p, k2.authorityGen) && MediatedOpen(k2, p, currentDir, relTarget, needRead, needWrite, needExec).0 != Allow && MediatedMount(k2, p, mountPointRel).0 != Allow
+    decreases k, nextGen, p, currentDir, relTarget, needRead, needWrite, needExec, mountPointRel
+  {
+  }
+
+  lemma DeadProcessIsInert(k: KernelState, p: VProcess, currentDir: Path, relTarget: Path, needRead: bool, needWrite: bool, needExec: bool, mountPointRel: Path)
+    requires ValidKernel(k)
+    requires ValidProcess(p, k.authorityGen)
+    requires !p.alive
+    requires IsCanonicalPath(currentDir)
+    requires HasPrefix(currentDir, p.nsRoot)
+    requires IsWalkablePath(relTarget)
+    requires IsWalkablePath(mountPointRel)
+    ensures MediatedOpen(k, p, currentDir, relTarget, needRead, needWrite, needExec).0 != Allow
+    ensures MediatedMount(k, p, mountPointRel).0 != Allow
+    decreases k, p, currentDir, relTarget, needRead, needWrite, needExec, mountPointRel
+  {
   }
 
   type Segment = string
@@ -236,6 +391,8 @@ module FogSecurity {
   datatype VProcess = VProcess(pid: nat, parentPid: nat, principal: string, nsRoot: Path, cap: Capability, policyGen: nat, nomnt: bool, alive: bool)
 
   datatype KernelState = KernelState(authorityGen: nat, limits: ExportLimits)
+
+  datatype Request = Request(msgSize: nat, isFlush: bool, allocatesNewFid: bool)
 }
 ")]
 
@@ -5930,8 +6087,20 @@ internal static class FuncExtensions {
 namespace FogSecurity {
 
   public partial class __default {
+    public static bool IsWalkableSegment(Dafny.ISequence<Dafny.Rune> s) {
+      return Dafny.Helpers.Id<Func<Dafny.ISequence<Dafny.Rune>, bool>>((_0_s) => Dafny.Helpers.Quantifier<BigInteger>(Dafny.Helpers.IntegerRange(BigInteger.Zero, new BigInteger((_0_s).Count)), true, (((_forall_var_0) => {
+        BigInteger _1_i = (BigInteger)_forall_var_0;
+        return !(((_1_i).Sign != -1) && ((_1_i) < (new BigInteger((_0_s).Count)))) || ((((_0_s).Select(_1_i)) != (new Dafny.Rune('/'))) && (((_0_s).Select(_1_i)) != (new Dafny.Rune('\0'))));
+      }))))(s);
+    }
+    public static bool IsWalkablePath(Dafny.ISequence<Dafny.ISequence<Dafny.Rune>> p) {
+      return Dafny.Helpers.Id<Func<Dafny.ISequence<Dafny.ISequence<Dafny.Rune>>, bool>>((_0_p) => Dafny.Helpers.Quantifier<BigInteger>(Dafny.Helpers.IntegerRange(BigInteger.Zero, new BigInteger((_0_p).Count)), true, (((_forall_var_0) => {
+        BigInteger _1_i = (BigInteger)_forall_var_0;
+        return !(((_1_i).Sign != -1) && ((_1_i) < (new BigInteger((_0_p).Count)))) || (FogSecurity.__default.IsWalkableSegment((_0_p).Select(_1_i)));
+      }))))(p);
+    }
     public static bool IsSafeSegment(Dafny.ISequence<Dafny.Rune> s) {
-      return (((new BigInteger((s).Count)).Sign == 1) && (!(s).Equals(Dafny.Sequence<Dafny.Rune>.UnicodeFromString(".")))) && (!(s).Equals(Dafny.Sequence<Dafny.Rune>.UnicodeFromString("..")));
+      return ((((new BigInteger((s).Count)).Sign == 1) && (!(s).Equals(Dafny.Sequence<Dafny.Rune>.UnicodeFromString(".")))) && (!(s).Equals(Dafny.Sequence<Dafny.Rune>.UnicodeFromString("..")))) && (FogSecurity.__default.IsWalkableSegment(s));
     }
     public static bool IsCanonicalPath(Dafny.ISequence<Dafny.ISequence<Dafny.Rune>> p) {
       return Dafny.Helpers.Id<Func<Dafny.ISequence<Dafny.ISequence<Dafny.Rune>>, bool>>((_0_p) => Dafny.Helpers.Quantifier<BigInteger>(Dafny.Helpers.IntegerRange(BigInteger.Zero, new BigInteger((_0_p).Count)), true, (((_forall_var_0) => {
@@ -6058,6 +6227,23 @@ namespace FogSecurity {
         return _System.Tuple2<FogSecurity._IDispatchVerdict, Dafny.ISequence<Dafny.ISequence<Dafny.Rune>>>.create(FogSecurity.DispatchVerdict.create_Reject(Dafny.Sequence<Dafny.Rune>.UnicodeFromString("nomnt-denied")), _0_target);
       } else {
         return _System.Tuple2<FogSecurity._IDispatchVerdict, Dafny.ISequence<Dafny.ISequence<Dafny.Rune>>>.create(FogSecurity.DispatchVerdict.create_Allow(), _0_target);
+      }
+    }
+    public static FogSecurity._ISessionState AdmitAll(FogSecurity._ISessionState s, FogSecurity._IExportLimits l, Dafny.ISequence<FogSecurity._IRequest> reqs)
+    {
+    TAIL_CALL_START: ;
+      if ((new BigInteger((reqs).Count)).Sign == 0) {
+        return s;
+      } else {
+        FogSecurity._IRequest _0_r = (reqs).Select(BigInteger.Zero);
+        FogSecurity._ISessionState _1_next = ((object.Equals(FogSecurity.__default.CheckExportAdmission(s, l, (_0_r).dtor_msgSize, (_0_r).dtor_isFlush, (_0_r).dtor_allocatesNewFid), FogSecurity.DispatchVerdict.create_Allow())) ? (FogSecurity.__default.AdmitRequest(s, l, (_0_r).dtor_msgSize, (_0_r).dtor_isFlush, (_0_r).dtor_allocatesNewFid)) : (s));
+        FogSecurity._ISessionState _in0 = _1_next;
+        FogSecurity._IExportLimits _in1 = l;
+        Dafny.ISequence<FogSecurity._IRequest> _in2 = (reqs).Drop(BigInteger.One);
+        s = _in0;
+        l = _in1;
+        reqs = _in2;
+        goto TAIL_CALL_START;
       }
     }
   }
@@ -6603,6 +6789,81 @@ namespace FogSecurity {
     public FogSecurity._IExportLimits dtor_limits {
       get {
         return this._limits;
+      }
+    }
+  }
+
+  public interface _IRequest {
+    bool is_Request { get; }
+    BigInteger dtor_msgSize { get; }
+    bool dtor_isFlush { get; }
+    bool dtor_allocatesNewFid { get; }
+    _IRequest DowncastClone();
+  }
+  public class Request : _IRequest {
+    public readonly BigInteger _msgSize;
+    public readonly bool _isFlush;
+    public readonly bool _allocatesNewFid;
+    public Request(BigInteger msgSize, bool isFlush, bool allocatesNewFid) {
+      this._msgSize = msgSize;
+      this._isFlush = isFlush;
+      this._allocatesNewFid = allocatesNewFid;
+    }
+    public _IRequest DowncastClone() {
+      if (this is _IRequest dt) { return dt; }
+      return new Request(_msgSize, _isFlush, _allocatesNewFid);
+    }
+    public override bool Equals(object other) {
+      var oth = other as FogSecurity.Request;
+      return oth != null && this._msgSize == oth._msgSize && this._isFlush == oth._isFlush && this._allocatesNewFid == oth._allocatesNewFid;
+    }
+    public override int GetHashCode() {
+      ulong hash = 5381;
+      hash = ((hash << 5) + hash) + 0;
+      hash = ((hash << 5) + hash) + ((ulong)Dafny.Helpers.GetHashCode(this._msgSize));
+      hash = ((hash << 5) + hash) + ((ulong)Dafny.Helpers.GetHashCode(this._isFlush));
+      hash = ((hash << 5) + hash) + ((ulong)Dafny.Helpers.GetHashCode(this._allocatesNewFid));
+      return (int) hash;
+    }
+    public override string ToString() {
+      string s = "FogSecurity.Request.Request";
+      s += "(";
+      s += Dafny.Helpers.ToString(this._msgSize);
+      s += ", ";
+      s += Dafny.Helpers.ToString(this._isFlush);
+      s += ", ";
+      s += Dafny.Helpers.ToString(this._allocatesNewFid);
+      s += ")";
+      return s;
+    }
+    private static readonly FogSecurity._IRequest theDefault = create(BigInteger.Zero, false, false);
+    public static FogSecurity._IRequest Default() {
+      return theDefault;
+    }
+    private static readonly Dafny.TypeDescriptor<FogSecurity._IRequest> _TYPE = new Dafny.TypeDescriptor<FogSecurity._IRequest>(FogSecurity.Request.Default());
+    public static Dafny.TypeDescriptor<FogSecurity._IRequest> _TypeDescriptor() {
+      return _TYPE;
+    }
+    public static _IRequest create(BigInteger msgSize, bool isFlush, bool allocatesNewFid) {
+      return new Request(msgSize, isFlush, allocatesNewFid);
+    }
+    public static _IRequest create_Request(BigInteger msgSize, bool isFlush, bool allocatesNewFid) {
+      return create(msgSize, isFlush, allocatesNewFid);
+    }
+    public bool is_Request { get { return true; } }
+    public BigInteger dtor_msgSize {
+      get {
+        return this._msgSize;
+      }
+    }
+    public bool dtor_isFlush {
+      get {
+        return this._isFlush;
+      }
+    }
+    public bool dtor_allocatesNewFid {
+      get {
+        return this._allocatesNewFid;
       }
     }
   }

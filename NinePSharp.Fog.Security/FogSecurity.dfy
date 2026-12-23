@@ -12,8 +12,18 @@ module FogSecurity {
   type Segment = string
   type Path = seq<Segment>
 
+  // A 9P walk name (walk(5)) never holds '/' or NUL: a segment that did would be
+  // several path elements, or a truncated one, once the path is spelled as a string.
+  predicate IsWalkableSegment(s: Segment) {
+    forall i :: 0 <= i < |s| ==> s[i] != '/' && s[i] != '\0'
+  }
+
+  predicate IsWalkablePath(p: Path) {
+    forall i :: 0 <= i < |p| ==> IsWalkableSegment(p[i])
+  }
+
   predicate IsSafeSegment(s: Segment) {
-    |s| > 0 && s != "." && s != ".."
+    |s| > 0 && s != "." && s != ".." && IsWalkableSegment(s)
   }
 
   predicate IsCanonicalPath(p: Path) {
@@ -28,6 +38,7 @@ module FogSecurity {
   // Any ".." that would step above `root` is clamped at `root` (never escapes).
   function NormalizeStep(acc: Path, rootLen: nat, seg: Segment): Path
     requires rootLen <= |acc|
+    requires IsWalkableSegment(seg)
     ensures rootLen <= |NormalizeStep(acc, rootLen, seg)|
   {
     if seg == "" || seg == "." then
@@ -42,6 +53,7 @@ module FogSecurity {
     requires IsCanonicalPath(root)
     requires IsCanonicalPath(base)
     requires HasPrefix(base, root)
+    requires IsWalkablePath(rel)
     ensures IsCanonicalPath(ResolveConfined(root, base, rel))
     ensures HasPrefix(ResolveConfined(root, base, rel), root)
   {
@@ -53,6 +65,7 @@ module FogSecurity {
     requires IsCanonicalPath(root)
     requires IsCanonicalPath(cur)
     requires HasPrefix(cur, root)
+    requires IsWalkablePath(rel)
     ensures IsCanonicalPath(ResolveConfinedLoop(root, cur, rel, idx))
     ensures HasPrefix(ResolveConfinedLoop(root, cur, rel, idx), root)
     decreases |rel| - idx
@@ -197,6 +210,7 @@ module FogSecurity {
     authorityGen: nat
   ): VProcess
     requires ValidProcess(parent, authorityGen)
+    requires IsWalkablePath(subRootRel)
     ensures var child := RforkProcess(parent, childPid, subRootRel, requestedCap, addNomnt, authorityGen);
       ValidProcess(child, authorityGen) &&
       HasPrefix(child.nsRoot, parent.nsRoot) &&
@@ -255,6 +269,7 @@ module FogSecurity {
     requires ValidProcess(p, k.authorityGen)
     requires IsCanonicalPath(currentDir)
     requires HasPrefix(currentDir, p.nsRoot)
+    requires IsWalkablePath(relTarget)
     ensures var (verdict, resolved) := MediatedOpen(k, p, currentDir, relTarget, needRead, needWrite, needExec);
       verdict == Allow ==> (
         p.alive &&
@@ -284,6 +299,7 @@ module FogSecurity {
   ): (DispatchVerdict, Path)
     requires ValidKernel(k)
     requires ValidProcess(p, k.authorityGen)
+    requires IsWalkablePath(mountPointRel)
     ensures var (verdict, target) := MediatedMount(k, p, mountPointRel);
       verdict == Allow ==> (
         p.alive &&
@@ -302,5 +318,164 @@ module FogSecurity {
       (Reject("nomnt-denied"), target)
     else
       (Allow, target)
+  }
+
+  // =========================================================================
+  // 4. Security properties of the mediated operations
+  // =========================================================================
+
+  // A frame larger than the negotiated size is refused, whatever else is true of it.
+  lemma OversizeIsAlwaysRefused(s: SessionState, l: ExportLimits, msgSize: nat, isFlush: bool, allocatesNewFid: bool)
+    requires ValidSession(s, l)
+    requires msgSize > s.negotiatedSize
+    ensures CheckExportAdmission(s, l, msgSize, isFlush, allocatesNewFid) != Allow
+  {
+  }
+
+  // An expired session admits nothing, not even a flush.
+  lemma ExpiredIsAlwaysRefused(s: SessionState, l: ExportLimits, msgSize: nat, isFlush: bool, allocatesNewFid: bool)
+    requires ValidSession(s, l)
+    requires s.expired
+    ensures CheckExportAdmission(s, l, msgSize, isFlush, allocatesNewFid) != Allow
+  {
+  }
+
+  // A session at its fid bound cannot allocate another fid.
+  lemma FidBoundIsHard(s: SessionState, l: ExportLimits, msgSize: nat, isFlush: bool)
+    requires ValidSession(s, l)
+    requires s.fids >= l.fidsPerSession
+    ensures CheckExportAdmission(s, l, msgSize, isFlush, true) != Allow
+  {
+  }
+
+  // The reserved flush slot holds one flush: a second waits for none.
+  lemma OneFlushAtATime(s: SessionState, l: ExportLimits, msgSize: nat, allocatesNewFid: bool)
+    requires ValidSession(s, l)
+    requires s.flushes == 1
+    ensures CheckExportAdmission(s, l, msgSize, true, allocatesNewFid) != Allow
+  {
+  }
+
+  datatype Request = Request(msgSize: nat, isFlush: bool, allocatesNewFid: bool)
+
+  // Admit a run of requests in order, dropping those refused: no run, however long, leaves the bounds.
+  function AdmitAll(s: SessionState, l: ExportLimits, reqs: seq<Request>): SessionState
+    requires ValidSession(s, l)
+    ensures ValidSession(AdmitAll(s, l, reqs), l)
+    ensures AdmitAll(s, l, reqs).fids <= l.fidsPerSession
+    ensures AdmitAll(s, l, reqs).flushes <= 1
+    ensures AdmitAll(s, l, reqs).pending - AdmitAll(s, l, reqs).flushes <= l.requestsPerSession
+    decreases |reqs|
+  {
+    if |reqs| == 0 then
+      s
+    else
+      var r := reqs[0];
+      var next :=
+        if CheckExportAdmission(s, l, r.msgSize, r.isFlush, r.allocatesNewFid) == Allow
+        then AdmitRequest(s, l, r.msgSize, r.isFlush, r.allocatesNewFid)
+        else s;
+      AdmitAll(next, l, reqs[1..])
+  }
+
+  lemma PrefixTransitive(a: Path, b: Path, c: Path)
+    requires HasPrefix(a, b)
+    requires HasPrefix(b, c)
+    ensures HasPrefix(a, c)
+  {
+    assert a[..|c|] == a[..|b|][..|c|];
+  }
+
+  // Walking only ".." from the root stays at the root.
+  lemma ParentTraversalStopsAtRoot(root: Path, rel: Path)
+    requires IsCanonicalPath(root)
+    requires forall i :: 0 <= i < |rel| ==> rel[i] == ".."
+    ensures ResolveConfined(root, root, rel) == root
+  {
+    ParentTraversalStopsAtRootLoop(root, rel, 0);
+  }
+
+  lemma ParentTraversalStopsAtRootLoop(root: Path, rel: Path, idx: nat)
+    requires IsCanonicalPath(root)
+    requires idx <= |rel|
+    requires forall i :: 0 <= i < |rel| ==> rel[i] == ".."
+    ensures ResolveConfinedLoop(root, root, rel, idx) == root
+    decreases |rel| - idx
+  {
+    if idx < |rel| {
+      assert NormalizeStep(root, |root|, rel[idx]) == root;
+      ParentTraversalStopsAtRootLoop(root, rel, idx + 1);
+    }
+  }
+
+  // Two forks in a row stay inside, and never above, the grandparent's namespace and rights.
+  lemma RforkChainIsConfined(
+    grandparent: VProcess, childPid: nat, childRel: Path, childCap: Capability, childNomnt: bool,
+    grandchildPid: nat, grandchildRel: Path, grandchildCap: Capability, grandchildNomnt: bool,
+    authorityGen: nat)
+    requires ValidProcess(grandparent, authorityGen)
+    requires IsWalkablePath(childRel)
+    requires IsWalkablePath(grandchildRel)
+    ensures var child := RforkProcess(grandparent, childPid, childRel, childCap, childNomnt, authorityGen);
+      var grandchild := RforkProcess(child, grandchildPid, grandchildRel, grandchildCap, grandchildNomnt, authorityGen);
+      HasPrefix(grandchild.nsRoot, grandparent.nsRoot) &&
+      CapSubset(grandchild.cap, grandparent.cap) &&
+      (grandparent.nomnt ==> grandchild.nomnt && !grandchild.cap.canMount) &&
+      grandchild.policyGen == grandparent.policyGen &&
+      grandchild.principal == grandparent.principal
+  {
+    var child := RforkProcess(grandparent, childPid, childRel, childCap, childNomnt, authorityGen);
+    var grandchild := RforkProcess(child, grandchildPid, grandchildRel, grandchildCap, grandchildNomnt, authorityGen);
+    PrefixTransitive(grandchild.nsRoot, child.nsRoot, grandparent.nsRoot);
+  }
+
+  // A process holding a policy generation older than the kernel's opens and mounts nothing.
+  lemma StalePolicyIsRevoked(
+    k: KernelState, p: VProcess, currentDir: Path, relTarget: Path,
+    needRead: bool, needWrite: bool, needExec: bool, mountPointRel: Path)
+    requires ValidKernel(k)
+    requires ValidProcess(p, k.authorityGen)
+    requires p.policyGen < k.authorityGen
+    requires IsCanonicalPath(currentDir)
+    requires HasPrefix(currentDir, p.nsRoot)
+    requires IsWalkablePath(relTarget)
+    requires IsWalkablePath(mountPointRel)
+    ensures MediatedOpen(k, p, currentDir, relTarget, needRead, needWrite, needExec).0 != Allow
+    ensures MediatedMount(k, p, mountPointRel).0 != Allow
+  {
+  }
+
+  // Bumping the generation revokes every process admitted before the bump.
+  lemma BumpRevokesEveryEarlierProcess(
+    k: KernelState, nextGen: nat, p: VProcess, currentDir: Path, relTarget: Path,
+    needRead: bool, needWrite: bool, needExec: bool, mountPointRel: Path)
+    requires ValidKernel(k)
+    requires nextGen > k.authorityGen
+    requires ValidProcess(p, k.authorityGen)
+    requires IsCanonicalPath(currentDir)
+    requires HasPrefix(currentDir, p.nsRoot)
+    requires IsWalkablePath(relTarget)
+    requires IsWalkablePath(mountPointRel)
+    ensures var k2 := BumpPolicyGeneration(k, nextGen);
+      ValidProcess(p, k2.authorityGen) &&
+      MediatedOpen(k2, p, currentDir, relTarget, needRead, needWrite, needExec).0 != Allow &&
+      MediatedMount(k2, p, mountPointRel).0 != Allow
+  {
+  }
+
+  // A dead process opens and mounts nothing.
+  lemma DeadProcessIsInert(
+    k: KernelState, p: VProcess, currentDir: Path, relTarget: Path,
+    needRead: bool, needWrite: bool, needExec: bool, mountPointRel: Path)
+    requires ValidKernel(k)
+    requires ValidProcess(p, k.authorityGen)
+    requires !p.alive
+    requires IsCanonicalPath(currentDir)
+    requires HasPrefix(currentDir, p.nsRoot)
+    requires IsWalkablePath(relTarget)
+    requires IsWalkablePath(mountPointRel)
+    ensures MediatedOpen(k, p, currentDir, relTarget, needRead, needWrite, needExec).0 != Allow
+    ensures MediatedMount(k, p, mountPointRel).0 != Allow
+  {
   }
 }
