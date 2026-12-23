@@ -84,6 +84,7 @@ public sealed class BoundedNamespaceExport : INinePFSDispatcher, INinePSessionLi
                 allocatesNewFid: newFid is not null,
                 out string? rejectionReason))
             {
+                // Stryker disable once String : the guard gives every refusal the verdict's reason, so the reason is never null here; this coalesce is the nullable guard
                 return new Rerror(request.Tag, rejectionReason ?? "denied");
             }
 
