@@ -2,26 +2,14 @@ using NinePSharp.Namespaces;
 
 namespace NinePSharp.Fog.Kernel;
 
-internal sealed class ProcessDevices(Process caller, IResourceDataOperations files, PipeDevice pipes, RootDevice slash, MountDevice mounts, StreamDevice streams, ProcDevice procs, IpDevice ip, SrvDevice srv, CapDevice cap)
+internal sealed class ProcessDevices(Process caller, IResourceDataOperations files, PipeDevice pipes, RootDevice slash, MountDevice mounts, StreamDevice streams, ProcDevice procs, IpDevice ip, SrvDevice srv, CapDevice cap, IPipeHost? pipeHost)
     : IResourceDataOperations, IResourceOpenStatOperations, IResourceWStatOperations
 {
     // Each kernel device by its provider, found the first time one is asked for, when the process's
     // own devices are made. Calls racing to make it each may, and one's is kept: no lock is held
     // while it is made, as one a task waits on there would stall every task waiting behind it.
     private readonly Lazy<Dictionary<string, IResourceDataOperations>> byProvider = new(
-        () => new()
-        {
-            [PipeDevice.Provider] = pipes,
-            [RootDevice.Provider] = slash,
-            [MountDevice.Provider] = mounts,
-            [StreamDevice.Provider] = streams,
-            [ProcDevice.Provider] = procs,
-            [IpDevice.Provider] = ip,
-            [SrvDevice.Provider] = srv,
-            [CapDevice.Provider] = cap,
-            [DupDevice.Provider] = caller.Dup,
-            [ConsDevice.Provider] = caller.Cons,
-        },
+        () => Build(caller, pipes, slash, mounts, streams, procs, ip, srv, cap, pipeHost),
         LazyThreadSafetyMode.PublicationOnly);
 
     public async ValueTask<ResourceHandle?> WalkAsync(ResourceHandle directory, string name, CancellationToken cancellationToken)
@@ -68,9 +56,54 @@ internal sealed class ProcessDevices(Process caller, IResourceDataOperations fil
 
     // The kernel's device of the provider, the process's environment, or else the store's files.
     internal IResourceDataOperations Device(ResourceHandle handle)
-        => byProvider.Value.TryGetValue(handle.Identity.Provider, out IResourceDataOperations? device) ? device
-        : handle.Identity.Provider == caller.Environment.Provider ? caller.Environment
-        : files;
+    {
+        if (byProvider.Value.TryGetValue(handle.Identity.Provider, out IResourceDataOperations? device))
+        {
+            return device;
+        }
+
+        // Stryker disable once Conditional : Build adds caller.Environment.Provider to byProvider below, so no handle reaches this fallback through that provider; every other provider falls to files in both branches
+        return handle.Identity.Provider == caller.Environment.Provider ? caller.Environment : files;
+    }
+
+    // Whether one of the kernel's own devices serves a provider, so a process with the group's
+    // namespace keeps that device in this activation. The environment a rfork may have replaced
+    // is still the process's own provider.
+    internal bool Handles(string provider)
+        => byProvider.Value.ContainsKey(provider) || provider == caller.Environment.Provider;
+
+    private static Dictionary<string, IResourceDataOperations> Build(
+        Process caller,
+        PipeDevice pipes,
+        RootDevice slash,
+        MountDevice mounts,
+        StreamDevice streams,
+        ProcDevice procs,
+        IpDevice ip,
+        SrvDevice srv,
+        CapDevice cap,
+        IPipeHost? pipeHost)
+    {
+        var map = new Dictionary<string, IResourceDataOperations>
+        {
+            [PipeDevice.Provider] = pipes,
+            [RootDevice.Provider] = slash,
+            [MountDevice.Provider] = mounts,
+            [StreamDevice.Provider] = streams,
+            [ProcDevice.Provider] = procs,
+            [IpDevice.Provider] = ip,
+            [SrvDevice.Provider] = srv,
+            [CapDevice.Provider] = cap,
+            [DupDevice.Provider] = caller.Dup,
+            [ConsDevice.Provider] = caller.Cons,
+        };
+        if (pipeHost is not null)
+        {
+            map[pipeHost.Provider] = pipeHost.Operations;
+        }
+
+        return map;
+    }
 
     // devwstat: a device that does not change entries refuses with Eperm.
     private IResourceWStatOperations Updates(ResourceHandle resource)

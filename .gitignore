@@ -44,3 +44,8 @@ publish_out/
 # A test host writes its per-user id beside the project when HOME has no config directory.
 Reqnroll/
 coverage.json
+
+# v64-host browser experiment
+experiments/v64-host/node_modules/
+experiments/v64-host/out/
+experiments/v64-host/FogV64Host/wwwroot/assets/

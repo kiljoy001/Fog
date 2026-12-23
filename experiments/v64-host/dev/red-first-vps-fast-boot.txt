@@ -1,0 +1,11 @@
+Before the display.rc fix, from experiments/v64-host:
+
+$ VPS_WWWROOT=/tmp/opencode/fog-fixed/wwwroot node dev/test-vps-fast-boot.mjs
+{"rio":7945.6,"wallpaper":18716.7,"wallpaperDelta":10771.1,
+ "shell":23215.2,"shellDelta":15269.6,"shellColor":[24,24,48],
+ "shellCoverage":1}
+Error: Rio shell window at +15269.6 ms (limit 5000 ms)
+exit=1
+
+The strict frame is the large flat non-black Rio window (24,24,48,
+100% of the centre); boot text and the wallpaper do not satisfy it.

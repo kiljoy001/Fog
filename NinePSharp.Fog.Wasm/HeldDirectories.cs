@@ -14,6 +14,10 @@ internal sealed class HeldDirectories(Process process)
 {
     private readonly Dictionary<int, Held> held = [];
 
+    // The preopens, in descriptor order, under the names they were opened by.
+    public IReadOnlyList<(int Fd, string Name)> Preopens
+        => [.. held.Where(directory => directory.Value.Preopen).OrderBy(directory => directory.Key).Select(directory => (directory.Key, directory.Value.Name))];
+
     public static bool IsDirectory(Stat stat) => (stat.Qid.Type & QidType.QTDIR) != 0;
 
     // The directories the parent left open are the preopens, under the names they were opened by.

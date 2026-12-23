@@ -379,6 +379,30 @@ Feature: mount speaks 9P to a file server over a descriptor, as 9front's devmnt 
     And the process mounts descriptor 4 on "/n"
     Then reading "/n/notes" gives "hello"
 
+  @FOG_KERNEL_082
+  Scenario: iounit is the unit the file server gave its open
+    Given the server gives opens an iounit of 4096
+    When the process mounts descriptor 3 on "/n"
+    And the process opens "/n/notes" and keeps it open
+    Then iounit of what it kept open is 4096
+
+  @FOG_KERNEL_082
+  Scenario: iounit of a descriptor that is not open is 0, with the kernel's error
+    When the process asks the iounit of descriptor 7
+    Then the call fails with "fd out of range or not open"
+    And the iounit returned is 0
+
+  @FOG_KERNEL_084
+  Scenario Outline: mount refuses an empty or malformed old name as bind does, before the connection is used
+    When the process tries to mount descriptor 3 on <old>
+    Then the call fails as bind does for <old>
+    And the server saw no request
+
+    Examples:
+      | old |
+      | ""  |
+      | " " |
+
   @FOG_KERNEL_081
   Scenario: fauth gives a channel on the connection to authenticate on, and mount attaches through it
     Given the server authenticates

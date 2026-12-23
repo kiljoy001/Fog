@@ -377,6 +377,83 @@
       "complexity": 32.0,
       "crap": 32.0,
       "reason": "port of 9front C under test; accepted until split below the limit"
+    },
+    {
+      "class": "NinePSharp.Fog.FogMembershipCodec",
+      "method": "ParseOp(System.String)",
+      "complexity": 34.0,
+      "crap": 34.0,
+      "reason": "membership op parser table at the accepted complexity; covered by the membership codec tests"
+    },
+    {
+      "class": "NinePSharp.Fog.FogMembershipCodec",
+      "method": "ParseStatus(System.String)",
+      "complexity": 34.0,
+      "crap": 34.0,
+      "reason": "membership status parser table at the accepted complexity; covered by the membership codec tests"
+    },
+    {
+      "class": "NinePSharp.Fog.Server.FogKernelDispatcher",
+      "method": "Payload(NinePSharp.Parser.NinePMessage)",
+      "complexity": 26.0,
+      "crap": 702.0,
+      "reason": "v64-host Fog dispatcher exercised by the browser Fog tests; not covered by the dotnet test projects"
+    },
+    {
+      "class": "NinePSharp.Fog.Server.FogKernelDispatcher/<HandleAsync>d__14",
+      "method": "MoveNext()",
+      "complexity": 26.0,
+      "crap": 702.0,
+      "reason": "v64-host Fog dispatcher exercised by the browser Fog tests; not covered by the dotnet test projects"
+    },
+    {
+      "class": "NinePSharp.Fog.Server.FogKernelDispatcher/<DispatchAsync>d__10",
+      "method": "MoveNext()",
+      "complexity": 16.0,
+      "crap": 272.0,
+      "reason": "v64-host Fog dispatcher exercised by the browser Fog tests; not covered by the dotnet test projects"
+    },
+    {
+      "class": "NinePSharp.Fog.Server.FogKernelDispatcher/<WalkAsync>d__16",
+      "method": "MoveNext()",
+      "complexity": 12.0,
+      "crap": 156.0,
+      "reason": "v64-host Fog dispatcher exercised by the browser Fog tests; not covered by the dotnet test projects"
+    },
+    {
+      "class": "NinePSharp.Fog.Server.FogKernelDispatcher",
+      "method": "Child(System.String,System.String)",
+      "complexity": 10.0,
+      "crap": 110.0,
+      "reason": "v64-host Fog dispatcher exercised by the browser Fog tests; not covered by the dotnet test projects"
+    },
+    {
+      "class": "NinePSharp.Fog.Server.FogKernelDispatcher/<ReadAsync>d__18",
+      "method": "MoveNext()",
+      "complexity": 8.0,
+      "crap": 72.0,
+      "reason": "v64-host Fog dispatcher exercised by the browser Fog tests; not covered by the dotnet test projects"
+    },
+    {
+      "class": "NinePSharp.Fog.Server.FogKernelDispatcher/<AttachAsync>d__15",
+      "method": "MoveNext()",
+      "complexity": 6.0,
+      "crap": 42.0,
+      "reason": "v64-host Fog dispatcher exercised by the browser Fog tests; not covered by the dotnet test projects"
+    },
+    {
+      "class": "NinePSharp.Fog.Server.FogKernelDispatcher/<VersionAsync>d__13",
+      "method": "MoveNext()",
+      "complexity": 6.0,
+      "crap": 42.0,
+      "reason": "v64-host Fog dispatcher exercised by the browser Fog tests; not covered by the dotnet test projects"
+    },
+    {
+      "class": "NinePSharp.Fog.Server.FogKernelDispatcher/<WriteAsync>d__19",
+      "method": "MoveNext()",
+      "complexity": 6.0,
+      "crap": 42.0,
+      "reason": "v64-host Fog dispatcher exercised by the browser Fog tests; not covered by the dotnet test projects"
     }
   ]
 }

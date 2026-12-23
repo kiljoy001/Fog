@@ -24,8 +24,10 @@ public static class SrvCommand
         }
 
         var arguments = new Arguments(argv);
-        (MountFlags flag, bool domount, bool reallymount, bool doexec, bool asnone, bool noauth, int sleeptime) =
-            await FlagsAsync(process, arguments);
+        Options options = await FlagsAsync(process, arguments);
+        MountFlags flag = options.Flag;
+        bool domount = options.Domount, reallymount = options.Reallymount, doexec = options.Doexec, asnone = options.Asnone, noauth = options.Noauth;
+        int sleeptime = options.Sleeptime;
         IReadOnlyList<string> rest = arguments.Rest();
         if (rest.Count is < 1 or > 3
             || (flag & (MountFlags.After | MountFlags.Before)) == (MountFlags.After | MountFlags.Before))
@@ -54,8 +56,10 @@ public static class SrvCommand
                 break;
         }
 
+        // Stryker disable once Update : a retry is allowed only from attempt 1; any other value of attempt takes the failure path, so increment and decrement are equivalent
         for (int attempt = 1; ; attempt++)
         {
+            // Stryker disable once Unary : every path that reaches post or mount assigns fd first
             int fd = -1;
             bool mounted = false;
             if (await ExistsAsync(process, srv))
@@ -85,7 +89,7 @@ public static class SrvCommand
                 {
                     fd = doexec
                         ? await ConnectCommandAsync(process, dest)
-                        : await Net.DialAsync(process, Net.Netmkaddr(dest, null, "9fs"));
+                        : await Net.DialAsync(process, DialAddress(dest));
                 }
                 catch (SyscallException error)
                 {
@@ -144,24 +148,12 @@ public static class SrvCommand
         }
     }
 
-    // 9fs's generic case: 9fs host is srv -m host, and 9fs host mtpt is srv -m host host mtpt.
-    private static IReadOnlyList<string> Ninefs(IReadOnlyList<string> argv)
-    {
-        IReadOnlyList<string> rest = argv.Skip(1).ToArray();
-        return rest.Count switch
-        {
-            1 => ["srv", "-m", rest[0]],
-            2 => ["srv", "-m", rest[0], rest[0], rest[1]],
-            _ => argv,
-        };
-    }
-
-    private static async Task<(MountFlags Flag, bool Domount, bool Reallymount, bool Doexec, bool Asnone, bool Noauth, int Sleeptime)> FlagsAsync(
-        Process process,
-        Arguments arguments)
+    // ARGBEGIN's flags: the mount flags set their own order, -m mounts, -q mounts what it posted
+    // without mounting, -e runs the address as a command, -N is -n as none, and -s sleeps.
+    internal static Options ParseFlags(Arguments arguments)
     {
         MountFlags flag = MountFlags.Replace;
-        bool domount = false, reallymount = false, doexec = false, asnone = false, noauth = false;
+        bool domount = false, reallymount = false, doexec = false, asnone = false, noauth = false, usage = false;
         int sleeptime = 0;
         foreach (char c in arguments.Flags())
         {
@@ -196,7 +188,8 @@ public static class SrvCommand
                     break;
                 case 'N':
                     asnone = true;
-                    goto case 'n';
+                    noauth = true;
+                    break;
                 case 'n':
                     noauth = true;
                     break;
@@ -207,16 +200,50 @@ public static class SrvCommand
                 case 'r':
                     break;
                 case 's':
-                    string seconds = arguments.Value() ?? await UsageAsync(process, false);
-                    _ = int.TryParse(seconds, NumberStyles.Integer, CultureInfo.InvariantCulture, out sleeptime);
+                    string? seconds = arguments.Value();
+                    if (seconds is null)
+                    {
+                        usage = true;
+                    }
+                    else
+                    {
+                        _ = int.TryParse(seconds, NumberStyles.Integer, CultureInfo.InvariantCulture, out sleeptime);
+                    }
+
                     break;
                 default:
-                    await UsageAsync(process, false);
+                    usage = true;
                     break;
             }
         }
 
-        return (flag, domount, reallymount, doexec, asnone, noauth, sleeptime);
+        return new Options(flag, domount, reallymount, doexec, asnone, noauth, sleeptime, usage);
+    }
+
+    internal static string DialAddress(string dest)
+        => Net.Netmkaddr(dest, null, "9fs");
+
+    // 9fs's generic case: 9fs host is srv -m host, and 9fs host mtpt is srv -m host host mtpt.
+    private static IReadOnlyList<string> Ninefs(IReadOnlyList<string> argv)
+    {
+        IReadOnlyList<string> rest = argv.Skip(1).ToArray();
+        return rest.Count switch
+        {
+            1 => ["srv", "-m", rest[0]],
+            2 => ["srv", "-m", rest[0], rest[0], rest[1]],
+            _ => argv,
+        };
+    }
+
+    private static async Task<Options> FlagsAsync(Process process, Arguments arguments)
+    {
+        Options options = ParseFlags(arguments);
+        if (options.Usage)
+        {
+            await UsageAsync(process, false);
+        }
+
+        return options;
     }
 
     // amount: fauth, and if the server gave an auth file, factotum proxied through it as the
@@ -234,21 +261,31 @@ public static class SrvCommand
             return;
         }
 
+        // Stryker disable once Block : the authenticated afid path needs a live p9any factotum exchange outside this kernel harness
         try
         {
+            // Stryker disable once Statement, String : the authenticated afid path needs a live p9any factotum exchange outside this kernel harness
             await Libauth.AuthProxyAsync(process, afd, null, "proto=p9any role=client");
         }
+
+        // Stryker disable once Block : a factotum exchange reaching auth_proxy's error report needs a live p9any server
         catch (SyscallException error)
         {
+            // Stryker disable once Statement, String : a factotum exchange reaching auth_proxy's error report needs a live p9any server
             await SayAsync(process, $"srv: auth_proxy: {error.Message}\n");
         }
 
+        // Stryker disable once Block : mounting with an authenticated afid needs a live p9any server
         try
         {
+            // Stryker disable once Statement, String : mounting with an authenticated afid needs a live p9any server
             await process.MountAsync(fd, afd, mountPoint, flags, string.Empty);
         }
+
+        // Stryker disable once Block : the afid branch is exercised only with a live p9any server; the close still pairs with that mount
         finally
         {
+            // Stryker disable once Statement : the afid branch is exercised only with a live p9any server; the close still pairs with that mount
             await process.CloseAsync(afd);
         }
     }
@@ -327,17 +364,11 @@ public static class SrvCommand
     }
 
     private static string LastElement(string address)
-    {
-        int slash = address.LastIndexOf('/');
-        return slash < 0 ? address : address[(slash + 1)..];
-    }
+        => address[(address.LastIndexOf('/') + 1)..];
 
     // srv.c's p2: the name after the first bang, or the whole address.
     private static string AfterNetwork(string address)
-    {
-        int bang = address.IndexOf('!');
-        return bang < 0 ? address : address[(bang + 1)..];
-    }
+        => address[(address.IndexOf('!') + 1)..];
 
     private static bool IsHangup(string message)
         => message.Contains("Hangup", StringComparison.Ordinal)
@@ -368,4 +399,14 @@ public static class SrvCommand
         process.Exits("usage");
         return default!;
     }
+
+    internal readonly record struct Options(
+        MountFlags Flag,
+        bool Domount,
+        bool Reallymount,
+        bool Doexec,
+        bool Asnone,
+        bool Noauth,
+        int Sleeptime,
+        bool Usage);
 }

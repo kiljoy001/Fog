@@ -1,0 +1,17 @@
+Milestone 2 red before the Kernel namespace path:
+  vp98: cannot create /tmp/vp98: Invalid argument
+  /tmp/usbd.log: rc: can't open: denied
+  /tmp/ygg-start.log: rc: can't open: denied
+  mkdir: can't create /n/usb: denied
+
+Those lines were captured from the earlier BrowserFogTree vps boot. With
+the FogKernelDispatcher path the boot has none of them; the assertions
+in dev/test-v64-fog-write.mjs fail if any return.
+
+The same test also initially failed at `mkdir /n/host/m2` because the
+keyboard helper had no digit scancodes and the first keystrokes were
+lost while the Rio window took focus. The digit map and the 16-space
+warm-up are the fixes; the final run is:
+  WRITE PHASE PASS requests=5416 pending=0 mkdir=dir
+  write="fog-vps-ok" chmod=600 removeFile=true removeDir=true
+  V64-FOG-WRITE PASS

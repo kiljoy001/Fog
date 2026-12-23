@@ -2,6 +2,7 @@ using System.Diagnostics.CodeAnalysis;
 using System.Text;
 using System.Threading.Channels;
 using NinePSharp.Constants;
+using NinePSharp.Fog.Storage;
 using NinePSharp.Messages;
 using NinePSharp.Namespaces;
 
@@ -15,15 +16,18 @@ public sealed partial class Process
     private const string Fault = "sys: trap: fault write";
     private static readonly byte[] Managed = "\0fog "u8.ToArray();
     private readonly Channel<Waitmsg> waits = Channel.CreateUnbounded<Waitmsg>();
+    private readonly TaskCompletionSource<string> termination = new(TaskCreationOptions.RunContinuationsAsynchronously);
     private readonly TaskCompletionSource faulted = new(TaskCreationOptions.RunContinuationsAsynchronously);
     private readonly FogKernel kernel;
     private readonly VProcess process;
     private readonly Process? parent;
     private readonly ProcessDevices devices;
-    private LocalNamespaceDataPlane plane;
+    private INamespaceDataPlane plane;
     private Plan9FileSyscalls calls;
     private int children;
     private string? psstate;
+    private Func<string, Task>? reaper;
+    private string? reapNote;
 
     internal Process(FogKernel kernel, VProcess process, Process? parent, RamFs environment, string text, string user, long noteId)
     {
@@ -36,7 +40,7 @@ public sealed partial class Process
         Text = text;
         User = user;
         Started = kernel.Clock.GetTimestamp();
-        devices = new ProcessDevices(this, kernel.Files, kernel.Pipes, kernel.Slash, kernel.Mounts, kernel.Streams, kernel.Procs, kernel.Ip, kernel.Srv, kernel.Cap);
+        devices = new ProcessDevices(this, kernel.Files, kernel.Pipes, kernel.Slash, kernel.Mounts, kernel.Streams, kernel.Procs, kernel.Ip, kernel.Srv, kernel.Cap, kernel.PipeHost);
         (plane, calls) = Bind();
 
         // pidalloc: a process given no note group has one numbered by its own pid.
@@ -63,10 +67,16 @@ public sealed partial class Process
 
     public string Text { get; private set; }
 
+    // The cancellation that ends the program this process is running, set by a host before exec.
+    public CancellationToken ExecCancellation { get; set; }
+
     public string User { get; internal set; }
 
-    // The host's interfaces and resolver.
+    /// <summary>Gets the host's interfaces and resolver.</summary>
     public HostNetwork Host => kernel.Host;
+
+    /// <summary>Gets whether the kernel still lists this process.</summary>
+    public bool HasProcEntry => kernel.Processes.ContainsKey(Pid);
 
     internal FogKernel Kernel => kernel;
 
@@ -138,7 +148,9 @@ public sealed partial class Process
         using Interruption interruptible = Interruptible(CancellationToken.None);
         try
         {
-            return await NamedAsync(await calls.OpenAsync(path, new Plan9OpenRequest((byte)mode), interruptible.Token), path);
+            int opened = await NamedAsync(await calls.OpenAsync(path, new Plan9OpenRequest((byte)mode), interruptible.Token), path);
+            await SinkInstallAsync(opened, path, mode, 0, closeOnExec: false);
+            return opened;
         }
         catch (OperationCanceledException)
         {
@@ -176,7 +188,9 @@ public sealed partial class Process
         Namec(path);
         try
         {
-            return await NamedAsync(await calls.CreateAsync(path, new Plan9CreateRequest(permissions, mode)), path);
+            int created = await NamedAsync(await calls.CreateAsync(path, new Plan9CreateRequest(permissions, mode)), path);
+            await SinkInstallAsync(created, path, mode, 0, closeOnExec: false);
+            return created;
         }
         catch (NamespaceException error) when (error.Error == NamespaceError.ResourceNotFound)
         {
@@ -218,17 +232,68 @@ public sealed partial class Process
     public async ValueTask<(int First, int Second)> PipeAsync()
     {
         using Return returning = new(this, "Pipe");
-        var (first, second) = kernel.Pipes.Create();
-        int fd = await OpenPipeAsync(first);
+        if (kernel.PipeHost is { } host)
+        {
+            (ResourceOpenHandle read, ResourceOpenHandle write) = await host.CreateAsync(CancellationToken.None);
+            int first = InstallPipe(read, host);
+            try
+            {
+                int second = InstallPipe(write, host);
+                await SinkInstallAsync(first, null, NinePConstants.OREAD, 0, closeOnExec: false);
+                await SinkInstallAsync(second, null, NinePConstants.OWRITE, 0, closeOnExec: false);
+                return (first, second);
+            }
+            catch (SyscallException)
+            {
+                await CloseAsync(first);
+                throw;
+            }
+        }
+
+        var (firstEnd, secondEnd) = kernel.Pipes.Create();
+        int fd = await OpenPipeAsync(firstEnd);
         try
         {
-            return (fd, await OpenPipeAsync(second));
+            return (fd, await OpenPipeAsync(secondEnd));
         }
         catch (SyscallException)
         {
             await CloseAsync(fd);
             throw;
         }
+    }
+
+    /// <summary>
+    /// Installs a pipe's write end at the lowest free descriptor and returns that descriptor and
+    /// the identity of the read end, which belongs to a pipe host the caller reads.
+    /// </summary>
+    public async ValueTask<(int Fd, string ReadId)> InstallWritingPipeAsync()
+    {
+        using Return returning = new(this, "Pipe");
+        if (kernel.PipeHost is not { } host)
+        {
+            throw new SyscallException(Errors.BadArg);
+        }
+
+        (ResourceOpenHandle read, ResourceOpenHandle write) = await host.CreateAsync(CancellationToken.None);
+        int fd = InstallPipe(write, host);
+        await SinkInstallAsync(fd, null, NinePConstants.OWRITE, 0, closeOnExec: false);
+        return (fd, read.Resource.Identity.Device);
+    }
+
+    /// <summary>Installs the read end of a pipe with no writer at the lowest free descriptor.</summary>
+    public async ValueTask<int> InstallPipeReaderAsync()
+    {
+        using Return returning = new(this, "Pipe");
+        if (kernel.PipeHost is { } host)
+        {
+            int fd = InstallPipe(await host.CreateReaderAsync(CancellationToken.None), host);
+            await SinkInstallAsync(fd, null, NinePConstants.OREAD, 0, closeOnExec: false);
+            return fd;
+        }
+
+        (ResourceHandle first, _) = kernel.Pipes.Create();
+        return await OpenPipeAsync(first);
     }
 
     public async ValueTask<ReadOnlyMemory<byte>> ReadAsync(int fd, int count, CancellationToken cancellationToken = default)
@@ -266,7 +331,15 @@ public sealed partial class Process
         using Interruption interruptible = Interruptible(cancellationToken);
         try
         {
-            return await calls.PReadAsync(fd, offset, (uint)count, interruptible.Token);
+            ReadOnlyMemory<byte> data = await calls.PReadAsync(fd, offset, (uint)count, interruptible.Token);
+
+            // Stryker disable once Equality, Unary : every move of the descriptor's offset mirrors it into the sink, so an explicit offset of 0 reports the current one anyway
+            if (offset < 0)
+            {
+                await SinkOffsetAsync(fd);
+            }
+
+            return data;
         }
         catch (OperationCanceledException) when (!cancellationToken.IsCancellationRequested)
         {
@@ -290,7 +363,15 @@ public sealed partial class Process
         using Interruption interruptible = Interruptible(cancellationToken);
         try
         {
-            return (int)await calls.PWriteAsync(fd, offset, data, interruptible.Token);
+            int written = (int)await calls.PWriteAsync(fd, offset, data, interruptible.Token);
+
+            // Stryker disable once Equality, Unary : every move of the descriptor's offset mirrors it into the sink, so an explicit offset of 0 reports the current one anyway
+            if (offset < 0)
+            {
+                await SinkOffsetAsync(fd);
+            }
+
+            return written;
         }
         catch (OperationCanceledException) when (!cancellationToken.IsCancellationRequested)
         {
@@ -353,6 +434,30 @@ public sealed partial class Process
         }
     }
 
+    /// <summary>fsync: commits what the descriptor wrote, where its file server promises durability.</summary>
+    public async ValueTask SyncAsync(int fd)
+    {
+        ResourceOpenHandle handle = await HandleAsync(fd) ?? throw new SyscallException(Errors.BadFd);
+        if ((handle.Mode & 3) is not (NinePConstants.OWRITE or NinePConstants.ORDWR))
+        {
+            return;
+        }
+
+        if (devices.Device(handle.Resource) is not IDurableStore durable)
+        {
+            throw new SyscallException(Errors.NotSupported);
+        }
+
+        try
+        {
+            await durable.SyncAsync(handle, kernel.Context(Pid, User), CancellationToken.None);
+        }
+        catch (IOException error)
+        {
+            throw new SyscallException(error.Message);
+        }
+    }
+
     /// <summary>fwstat: as wstat, for the file a descriptor names.</summary>
     public async ValueTask FWStatAsync(int fd, Stat stat)
     {
@@ -378,6 +483,7 @@ public sealed partial class Process
         try
         {
             await process.Descriptors.CloseAsync(fd);
+            await SinkCloseAsync(fd);
         }
         catch (ArgumentException)
         {
@@ -444,7 +550,9 @@ public sealed partial class Process
 
         try
         {
-            return await calls.SeekAsync(fd, offset, (Plan9SeekWhence)whence);
+            long moved = await calls.SeekAsync(fd, offset, (Plan9SeekWhence)whence);
+            await SinkOffsetAsync(fd, moved);
+            return moved;
         }
         catch (ArgumentException)
         {
@@ -505,6 +613,11 @@ public sealed partial class Process
             throw new SyscallException(Errors.NoAttach);
         }
 
+        if (NamecProblem(old) is { } problem)
+        {
+            throw new SyscallException(problem);
+        }
+
         DescriptorLease transport = await TransportAsync(fd);
         uint afid = NinePConstants.NoFid;
         if (afd >= 0)
@@ -540,6 +653,7 @@ public sealed partial class Process
             }
         }
 
+        // Stryker disable once String : the frame name is read only by NameOf, which places it before a slash and passes through Clean, so "/" and "" give the same rooted path
         var source = new NamespaceMountSource(NamespaceChannel.Restore([new ChannelFrame("/", tree.Root)]), NinePConstants.ORDWR, aname, closeAsync: () => CloseAsync(fd));
         bool mounted = false;
         try
@@ -714,7 +828,9 @@ public sealed partial class Process
         using Return returning = new(this, "Dup");
         try
         {
-            return await process.Descriptors.DuplicateAsync(fd, target);
+            int duplicate = await process.Descriptors.DuplicateAsync(fd, target);
+            await SinkDuplicateAsync(fd, duplicate);
+            return duplicate;
         }
         catch (ArgumentException)
         {
@@ -729,6 +845,7 @@ public sealed partial class Process
         try
         {
             await process.Descriptors.RenumberAsync(fd, target);
+            await SinkRenumberAsync(fd, target);
         }
         catch (ArgumentException)
         {
@@ -858,6 +975,69 @@ public sealed partial class Process
         Exits("main");
     }
 
+    // The loader's view of an image: the header is read and the loader chain chooses, without
+    // changing the process, so a refusal leaves it as it was.
+    public async ValueTask<ProgramMain?> LoadProgramAsync(string path)
+    {
+        byte[] header = await ReadHeaderAsync(path);
+        return await LoadAsync(path, header);
+    }
+
+    /// <summary>Runs an already loaded program as this process, closing OCEXEC descriptors first.</summary>
+    public async Task ExecLoadedAsync(ProgramMain program, string path, IReadOnlyList<string> argv)
+    {
+        string elem = path[(path.LastIndexOf('/') + 1)..];
+        await process.Descriptors.CloseOnExecAsync();
+        Text = elem;
+        SaveArgs(argv);
+        Notify(null);
+        await program(this, argv);
+        Exits("main");
+    }
+
+    /// <summary>Runs an already loaded program through the process's normal exit and termination path.</summary>
+    public Task RunExecAsync(ProgramMain program, string path, IReadOnlyList<string> argv)
+        => RunAsync(_ => ExecLoadedAsync(program, path, argv));
+
+    /// <summary>Closes every descriptor this activation holds, as a process's end does.</summary>
+    public async ValueTask CloseDescriptorsAsync()
+    {
+        foreach (DescriptorSlot slot in process.Descriptors.Snapshot())
+        {
+            try
+            {
+                await process.Descriptors.CloseAsync(slot.Number);
+            }
+            catch (ArgumentException)
+            {
+            }
+            catch (SyscallException)
+            {
+            }
+        }
+    }
+
+    /// <summary>Restores one shared descriptor into this activation at the same number and offset.</summary>
+    public async ValueTask ImportDescriptorAsync(int fd, string path, int mode, long offset)
+    {
+        int temp = await calls.OpenAsync(path, new Plan9OpenRequest((byte)mode), CancellationToken.None);
+        if (temp != fd)
+        {
+            await process.Descriptors.DuplicateAsync(temp, fd);
+            await process.Descriptors.CloseAsync(temp);
+        }
+
+        if (offset != 0)
+        {
+            await calls.SeekAsync(fd, offset, Plan9SeekWhence.Set);
+        }
+
+        if (await HandleAsync(fd) is { } handle)
+        {
+            kernel.Names.AddOrUpdate(handle, Clean(path));
+        }
+    }
+
     // A loader's read of the image it claimed, as exec opens it; one longer than limit bytes is an
     // invalid exec header.
     public async Task<byte[]> ReadImageAsync(string path, int limit)
@@ -894,6 +1074,21 @@ public sealed partial class Process
         return kernel.Names.TryGetValue(handle, out string? name) ? name : "#|/" + (await FStatAsync(fd)).Name;
     }
 
+    /// <summary>iounit: the I/O unit the descriptor's open gave it; a descriptor that is not open has none.</summary>
+    public async ValueTask<int> IoUnitAsync(int fd)
+    {
+        using Return returning = new(this, "Iounit");
+        ResourceOpenHandle handle = await HandleAsync(fd) ?? throw new SyscallException(Errors.BadFd);
+        return unchecked((int)handle.IoUnit);
+    }
+
+    /// <summary>millisec: the whole milliseconds elapsed on the kernel's clock since it booted, truncated as sys.m's int is.</summary>
+    public int Millisec()
+    {
+        using Return returning = new(this, "Millisec");
+        return unchecked((int)(long)kernel.Clock.GetElapsedTime(kernel.Booted).TotalMilliseconds);
+    }
+
     /// <summary>sleep(2): at least the time asked for by the kernel's clock, or none; a note ends it, failing it "interrupted".</summary>
     public async ValueTask SleepAsync(long milliseconds)
     {
@@ -919,7 +1114,47 @@ public sealed partial class Process
     }
 
     [DoesNotReturn]
-    public void Exits(string? status) => throw new ExitException(status ?? string.Empty);
+    public void Exits(string? status) => throw new ExitException(IsReaped() ? reapNote! : status ?? string.Empty);
+
+    public bool IsReaped() => reapNote is not null;
+
+    // The helper registers how to stop its OS process; a REAP that arrived first runs it now.
+    public void SetReaper(Func<string, Task> helper)
+    {
+        string? note;
+        lock (debug)
+        {
+            reaper = helper;
+            note = reapNote;
+            if (note is null && notes.Remove("kill"))
+            {
+                reapNote = note = "kill";
+            }
+        }
+
+        if (note is not null)
+        {
+            _ = helper(note);
+        }
+    }
+
+    public async Task ReapAsync(string note)
+    {
+        lock (debug)
+        {
+            if (IsReaped())
+            {
+                return;
+            }
+
+            reapNote = note;
+        }
+
+        if (reaper is not null)
+        {
+            await reaper(note);
+        }
+    }
 
     /// <summary>
     /// The fault past the process's stack, met by a program that recurses as deep as its input takes
@@ -958,7 +1193,17 @@ public sealed partial class Process
         return message;
     }
 
+    // The terminal status, for a host that kills or watches this process directly.
+    public async Task<string> WaitForExitAsync(CancellationToken cancellationToken = default)
+    {
+        await Waiting.UntilAsync(termination.Task, cancellationToken);
+        return await termination.Task;
+    }
+
     // Rendezvous does not exist yet, so its group needs nothing.
+    // A spawned child, whose terminal message this process will receive.
+    internal void Adopt(long childPid) => Interlocked.Increment(ref children);
+
     // What a pipe end has queued and whether it has hung up, for a program that waits on readiness;
     // null for a descriptor that is not a pipe's end.
     // Whether the process holds the tree: by its root or dot, or, unless that table has been looked
@@ -1212,6 +1457,19 @@ public sealed partial class Process
             : throw new SyscallException(Errors.BadUseFd);
     }
 
+    private int InstallPipe(ResourceOpenHandle handle, IPipeHost host)
+    {
+        try
+        {
+            return process.Descriptors.Install(handle, () => host.CloseAsync(handle, CancellationToken.None));
+        }
+        catch (ArgumentOutOfRangeException)
+        {
+            _ = host.CloseAsync(handle, CancellationToken.None);
+            throw new SyscallException(Errors.NoFd);
+        }
+    }
+
     private async ValueTask<int> OpenPipeAsync(ResourceHandle end)
     {
         ResourceOpenHandle opened = await kernel.Pipes.OpenAsync(end, NinePConstants.ORDWR, kernel.Context(Pid, User), CancellationToken.None);
@@ -1298,10 +1556,86 @@ public sealed partial class Process
         throw new SyscallException(Errors.Union);
     }
 
-    private (LocalNamespaceDataPlane Plane, Plan9FileSyscalls Calls) Bind()
+    private (INamespaceDataPlane Plane, Plan9FileSyscalls Calls) Bind()
     {
-        var data = new LocalNamespaceDataPlane(process.ProcessGroup.MountTable, devices);
-        return (data, new Plan9FileSyscalls(process, data, () => kernel.Context(Pid, User), fileStats: new KernelFileStats(devices), attach: Attach));
+        var local = new LocalNamespaceDataPlane(process.ProcessGroup.MountTable, devices);
+        INamespaceDataPlane data = kernel.NamespaceDataPlane is { } group
+            ? new DeviceRoutePlane(group, local, devices.Handles)
+            : local;
+        var localStats = new KernelFileStats(devices);
+        IFileStatOperations fileStats = kernel.NamespaceDataPlane is null
+            ? localStats
+            : new PlaneFileStats(data, localStats, devices.Handles);
+        return (data, new Plan9FileSyscalls(process, data, () => kernel.Context(Pid, User), fileStats: fileStats, attach: Attach));
+    }
+
+    private string SinkPath(string path)
+        => Clean(path.StartsWith('/') || path.StartsWith('#') ? path : $"{NameOf(process.CurrentDirectory)}/{path}");
+
+    private async ValueTask SinkInstallAsync(int fd, string? path, int mode, long offset, bool closeOnExec)
+    {
+        if (kernel.DescriptorSink is { } sink)
+        {
+            await sink.InstallAsync(fd, path is null ? null : SinkPath(path), mode, offset, closeOnExec);
+        }
+    }
+
+    private async ValueTask SinkCloseAsync(int fd)
+    {
+        if (kernel.DescriptorSink is { } sink)
+        {
+            await sink.CloseAsync(fd);
+        }
+    }
+
+    private async ValueTask SinkDuplicateAsync(int source, int destination)
+    {
+        if (kernel.DescriptorSink is { } sink)
+        {
+            await sink.DuplicateAsync(source, destination);
+        }
+    }
+
+    private async ValueTask SinkRenumberAsync(int source, int destination)
+    {
+        if (kernel.DescriptorSink is { } sink)
+        {
+            await sink.RenumberAsync(source, destination);
+        }
+    }
+
+    private async ValueTask SinkOffsetAsync(int fd)
+    {
+        if (kernel.DescriptorSink is not { } sink)
+        {
+            return;
+        }
+
+        try
+        {
+            long now = await calls.SeekAsync(fd, 0, Plan9SeekWhence.Current);
+            await sink.OffsetAsync(fd, now);
+        }
+        catch (ArgumentException)
+        {
+        }
+        catch (SyscallException)
+        {
+        }
+        catch (NamespaceFidException)
+        {
+        }
+        catch (IOException)
+        {
+        }
+    }
+
+    private async ValueTask SinkOffsetAsync(int fd, long offset)
+    {
+        if (kernel.DescriptorSink is { } sink)
+        {
+            await sink.OffsetAsync(fd, offset);
+        }
     }
 
     private RamFs EnvironmentFor(RforkFlags flags)
@@ -1353,7 +1687,7 @@ public sealed partial class Process
 
         foreach (ExecLoader loader in kernel.Loaders)
         {
-            if (await loader(this, path, header) is { } program)
+            if (await loader(this, path, header, ExecCancellation) is { } program)
             {
                 return program;
             }
@@ -1459,6 +1793,7 @@ public sealed partial class Process
         }
 
         Exit();
+        termination.TrySetResult(status);
         await kernel.Table.TerminateAsync(Pid);
         parent?.Deliver(new Waitmsg(Pid, status.Length == 0 ? string.Empty : $"{Text} {Pid}: {status}"));
     }

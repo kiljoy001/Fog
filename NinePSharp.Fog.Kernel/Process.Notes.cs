@@ -100,6 +100,12 @@ public sealed partial class Process
                 return false;
             }
 
+            if (note == "kill" && reaper is not null)
+            {
+                _ = ReapAsync(note);
+                return true;
+            }
+
             notes.Add(note);
             interrupt.Cancel();
             return true;

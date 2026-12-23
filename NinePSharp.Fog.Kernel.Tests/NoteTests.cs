@@ -313,6 +313,31 @@ public sealed class NoteTests : IAsyncDisposable
         Assert.Equal("hold " + new string('a', kept), child.Process.Args);
     }
 
+    [Fact]
+    public async Task OwnPidNoteGroupDoesNotNeedASameUserMember()
+    {
+        await BootAsync();
+        Agent child = await StartAsync(true);
+        init.User = "none";
+
+        kernel.ChangeNoteId(init, child.Process, child.Pid);
+
+        Assert.Equal(child.Pid, child.Process.NoteId);
+    }
+
+    [Fact]
+    public async Task ANoneCallerCannotJoinAProcessToAnotherSameUserGroup()
+    {
+        await BootAsync();
+        Agent child = await StartAsync(true);
+        Agent other = await StartAsync(true, RforkFlags.Proc | RforkFlags.Noteg);
+        child.Process.User = "none";
+
+        IOException error = Assert.Throws<IOException>(() => kernel.ChangeNoteId(child.Process, init, other.Pid));
+
+        Assert.Equal(Errors.Permission, error.Message);
+    }
+
     public ValueTask DisposeAsync()
     {
         holding.TrySetResult(true);

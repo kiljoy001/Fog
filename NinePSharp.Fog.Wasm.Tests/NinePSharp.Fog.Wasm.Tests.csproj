@@ -19,6 +19,8 @@
 
   <ItemGroup>
     <ProjectReference Include="..\NinePSharp.Fog.Wasm\NinePSharp.Fog.Wasm.csproj" />
+    <ProjectReference Include="..\NinePSharp.Fog.Gefs\NinePSharp.Fog.Gefs.csproj" />
+    <ProjectReference Include="..\NinePSharp.Fog.Wasm.Helper\NinePSharp.Fog.Wasm.Helper.csproj" />
   </ItemGroup>
 
   <ItemGroup>

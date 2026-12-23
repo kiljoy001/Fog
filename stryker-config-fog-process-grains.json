@@ -1,0 +1,44 @@
+{
+  "stryker-config": {
+    "project": "NinePSharp.Fog.ProcessGrains.csproj",
+    "test-projects": [
+      "NinePSharp.Fog.ProcessGrains.Tests.csproj"
+    ],
+    "mutate": [
+      "FogProcess.cs",
+      "FogProcessState.cs",
+      "FogProcessStateCodec.cs",
+      "PidAllocator.cs",
+      "ProcessGroupPlanner.cs",
+      "DescriptorGroupState.cs",
+      "EnvironmentGroupState.cs",
+      "PipeGroupState.cs",
+      "NoteGroupState.cs",
+      "FogProcessGrain.cs",
+      "GrainDescriptorSink.cs",
+      "GrainPipeDevice.cs",
+      "GrainPipeHost.cs",
+      "PidAllocatorGrain.cs",
+      "DescriptorGroupGrain.cs",
+      "EnvironmentGroupGrain.cs",
+      "PipeGrain.cs",
+      "NoteGroupGrain.cs",
+      "FogProcessPlacementDirector.cs",
+      "AffinityRegistryGrain.cs",
+      "AffinityRegistryState.cs",
+      "SiloFailureSink.cs",
+      "SiloFailureWatcher.cs",
+      "SiloHealth.cs",
+      "ProcessFailureNotifier.cs",
+      "SupervisorGrain.cs"
+    ],
+    "mutation-level": "Standard",
+    "additional-timeout": 60000,
+    "thresholds": {
+      "high": 100,
+      "low": 100,
+      "break": 100
+    },
+    "concurrency": 4
+  }
+}

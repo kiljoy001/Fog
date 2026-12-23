@@ -1,0 +1,8 @@
+After extracting the current settings unchanged (6a0efce), from
+experiments/v64-host:
+
+$ node dev/test-vps-boot-config.mjs
+AssertionError [ERR_ASSERTION]: relay undefined must not attach a NIC
+  actual: 'virtio'
+  expected: 'none'
+exit=1

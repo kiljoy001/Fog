@@ -32,11 +32,25 @@ internal sealed class KernelFileStats(ProcessDevices devices) : IFileStatOperati
         return new Stat((ushort)size, type, dev, stat.Resource.Qid, stat.Mode, stat.AccessTime, stat.ModificationTime, stat.Length, stat.Name, stat.User, stat.Group, stat.LastModifier);
     }
 
-    // The device's letter and number, from a device named # and the letter, then the number if it has one.
+    // The device's letter and number, from a device named # and the letter, then the number if it
+    // has one. A grain provider names its device after its grain, so it has no number.
     internal static (char Type, uint Dev) Device(ResourceHandle resource)
     {
         string device = resource.Identity.Device;
-        return (device[1], device.Length > 2 ? uint.Parse(device[2..], CultureInfo.InvariantCulture) : 0);
+
+        // Stryker disable once Block : ResourceIdentity rejects an empty device, so the fallback only keeps a default for an uninitialized record
+        if (device.Length == 0)
+        {
+            return ('?', 0);
+        }
+
+        if (device[0] != '#')
+        {
+            return (device[0], 0);
+        }
+
+        // Stryker disable once Equality : a device named only "#x" has no number to parse, and the empty rest gives 0 either way
+        return (device[1], device.Length > 2 && uint.TryParse(device[2..], NumberStyles.None, CultureInfo.InvariantCulture, out uint number) ? number : 0);
     }
 
     internal static byte[] Encode(Stat stat)

@@ -4,7 +4,8 @@ Feature: The kernel boots its root as 9front's bootrc and /lib/namespace build i
   env, fd, mnt, n, net, net.alt, proc, rc, root, srv and shr. The boot store is mounted on /root
   and bound after the root device on /, as bootrc's "mount /srv/boot /root" and "bind -a $rootdir /"
   do, so the store's own directories, such as /adm, /lib, /tmp and /usr, are reached through / and
-  / itself takes no new files. The kernel's devices are then bound as /lib/namespace binds them, the
+  / creates new files in the writable store. The kernel's devices are then bound as /lib/namespace
+  binds them, the
   console #c on /dev, #d on /fd, and #e on /env with creation, and the store's /rc on /rc, as
   "bind $rootdir/rc /rc" puts rc's library there. Fog has no $cputype, so in place of
   "bind /$cputype/bin /bin" the store's /bin is bound on /bin with creation, and a program copied
@@ -38,9 +39,17 @@ Feature: The kernel boots its root as 9front's bootrc and /lib/namespace build i
     Then the call fails with "permission denied: '/mnt'"
 
   @FOG_KERNEL_039
-  Scenario: The root takes no new files
-    When the process creates "/notes" holding "lost"
-    Then the call fails with "mounted directory forbids creation: '/notes'"
+  Scenario: The root creates new files in the store
+    When the process creates "/notes" holding "kept"
+    Then reading "/notes" gives "kept"
+    And reading "/root/notes" gives "kept"
+
+  @FOG_KERNEL_039
+  Scenario: A directory created at the root can be a bind target
+    Given the store's "/tmp/notes" holds "kept"
+    When the process creates the directory "/resume"
+    And the process binds "/root/tmp" onto "/resume"
+    Then reading "/resume/notes" gives "kept"
 
   @FOG_KERNEL_039
   Scenario: The root is a mount point, so it is not renamed

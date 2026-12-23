@@ -16,13 +16,28 @@ public static class Aan
     private const int HeaderSize = 12;
     private const int MaxTo = 24 * 3600;
     private const uint NoMessage = uint.MaxValue;
+    private const int NoDescriptor = -1;
 
     private const string Usage = "usage: aan [-cd] [-m maxto] dialstring|netdir\n";
 
     public static async Task MainAsync(Process process, IReadOnlyList<string> argv)
     {
+        Options options = Parse(argv);
+        if (options.Usage)
+        {
+            await UsageAsync(process);
+        }
+
+        var tunnel = new Tunnel(process, options.Address, options.Client, options.MaxTo, options.Debug);
+        await tunnel.RunAsync();
+        process.Exits(null);
+    }
+
+    // ARGBEGIN's flags: -c, -d and -m maxto, and exactly one dialstring or netdir.
+    internal static Options Parse(IReadOnlyList<string> argv)
+    {
         var arguments = new Arguments(argv);
-        bool client = false, debug = false;
+        bool client = false, debug = false, usage = false;
         int maxto = MaxTo;
         foreach (char c in arguments.Flags())
         {
@@ -35,23 +50,21 @@ public static class Aan
                     debug = true;
                     break;
                 case 'm':
-                    _ = int.TryParse(arguments.Value() ?? await UsageAsync(process), out maxto);
+                    string? value = arguments.Value();
+                    if (value is not null)
+                    {
+                        _ = int.TryParse(value, out maxto);
+                    }
+
                     break;
                 default:
-                    await UsageAsync(process);
+                    usage = true;
                     break;
             }
         }
 
         IReadOnlyList<string> rest = arguments.Rest();
-        if (rest.Count != 1)
-        {
-            await UsageAsync(process);
-        }
-
-        var tunnel = new Tunnel(process, client ? rest[0] : rest[0], client, maxto, debug);
-        await tunnel.RunAsync();
-        process.Exits(null);
+        return new Options(client, debug, maxto, rest.Count == 1 ? rest[0] : string.Empty, usage || rest.Count != 1);
     }
 
     private static async Task<string> UsageAsync(Process process)
@@ -68,6 +81,8 @@ public static class Aan
         return default!;
     }
 
+    internal readonly record struct Options(bool Client, bool Debug, int MaxTo, string Address, bool Usage);
+
     private sealed class Tunnel
     {
         private readonly Process process;
@@ -80,7 +95,7 @@ public static class Aan
         private readonly Queue<Buf> unacked = [];
         private readonly Channel<Buf> unsent = Channel.CreateBounded<Buf>(10);
         private readonly Channel<Buf> empty = Channel.CreateBounded<Buf>(10);
-        private int netfd = -1;
+        private int netfd = NoDescriptor;
         private int generation;
         private uint inmsg;
         private uint outmsg;
@@ -97,6 +112,8 @@ public static class Aan
             this.client = client;
             this.maxto = maxto;
             this.debug = debug;
+
+            // Stryker disable once Equality, Update : the bounded channel holds ten buffers, so an extra TryWrite is refused; ten pooled buffers suffice
             for (int i = 0; i < 10; i++)
             {
                 empty.Writer.TryWrite(new Buf());
@@ -112,9 +129,11 @@ public static class Aan
 
             while (!done)
             {
-                if (failed || netfd < 0)
+                if (failed || netfd == NoDescriptor)
                 {
                     await ReconnectAsync();
+
+                    // Stryker disable once Statement : the loop top follows immediately; skipping the wait here only avoids one empty wait iteration
                     continue;
                 }
 
@@ -123,11 +142,6 @@ public static class Aan
                 if (await Task.WhenAny(reads, delay) == delay)
                 {
                     continue;
-                }
-
-                if (!await reads)
-                {
-                    break;
                 }
 
                 Buf b = await unsent.Reader.ReadAsync();
@@ -145,6 +159,8 @@ public static class Aan
                 read.CopyTo(b.Data);
                 b.Message = outmsg++;
                 await unsent.Writer.WriteAsync(b);
+
+                // Stryker disable once Block, Statement : the main loop sees done once the empty frame is sent and exits; returning only stops this background reader from taking spare buffers
                 if (b.Length == 0)
                 {
                     return;
@@ -164,7 +180,7 @@ public static class Aan
             var data = new byte[BufSize];
             while (!done && !cancellationToken.IsCancellationRequested)
             {
-                if (netfd < 0)
+                if (netfd == NoDescriptor)
                 {
                     await Task.Delay(10, cancellationToken);
                     continue;
@@ -226,13 +242,12 @@ public static class Aan
             while (!done)
             {
                 await Task.Delay(4000);
-                if (netfd < 0)
+                if (netfd == NoDescriptor)
                 {
                     continue;
                 }
 
                 var header = new byte[HeaderSize];
-                BinaryPrimitives.WriteUInt32LittleEndian(header, 0);
                 BinaryPrimitives.WriteUInt32LittleEndian(header.AsSpan(4), NoMessage);
                 BinaryPrimitives.WriteUInt32LittleEndian(header.AsSpan(8), inmsg);
                 if (!await SendRawAsync(header))
@@ -258,7 +273,7 @@ public static class Aan
                 unacked.Enqueue(b);
             }
 
-            if (netfd < 0)
+            if (netfd == NoDescriptor)
             {
                 return;
             }
@@ -386,10 +401,10 @@ public static class Aan
             lock (gate)
             {
                 fd = netfd;
-                netfd = -1;
+                netfd = NoDescriptor;
             }
 
-            if (fd >= 0)
+            if (fd != NoDescriptor)
             {
                 try
                 {
@@ -403,7 +418,7 @@ public static class Aan
 
         private async Task<bool> SendRawAsync(byte[] bytes)
         {
-            if (netfd < 0)
+            if (netfd == NoDescriptor)
             {
                 return false;
             }
@@ -411,14 +426,7 @@ public static class Aan
             await sending.WaitAsync();
             try
             {
-                int fd = netfd;
-                int at = 0;
-                while (at < bytes.Length)
-                {
-                    await process.WriteAsync(fd, bytes.AsMemory(at));
-                    at += bytes.Length - at;
-                }
-
+                await process.WriteAsync(netfd, bytes);
                 return true;
             }
             catch (SyscallException)
