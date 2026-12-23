@@ -179,10 +179,11 @@ public static class FogSecurityGuard
     private static void RequireKernel(_IKernelState kernel, string name)
     {
         ArgumentNullException.ThrowIfNull(kernel, name);
-        _IExportLimits l = kernel.dtor_limits;
+
+        // ValidKernel's ValidLimits holds each limit above zero, so only the generation's sign is
+        // left for a nat to need.
         Require(
-            kernel.dtor_authorityGen.Sign >= 0 && l.dtor_maxSessions.Sign >= 0 && l.dtor_fidsPerSession.Sign >= 0 &&
-            l.dtor_requestsPerSession.Sign >= 0 && l.dtor_maxMessageSize.Sign >= 0 && __default.ValidKernel(kernel),
+            kernel.dtor_authorityGen.Sign >= 0 && __default.ValidKernel(kernel),
             name,
             "the kernel state is not valid");
     }
