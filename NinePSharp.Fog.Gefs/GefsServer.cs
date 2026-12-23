@@ -201,8 +201,9 @@ public sealed class GefsServer : IDisposable
         }
     }
 
-    // The console's snap -l: each label, and whether its tree is mutable.
-    public IReadOnlyList<(string Name, bool Mutable)> Labels()
+    // The console's snap -l: each label, whether its tree is mutable, and the generation of the
+    // snapshot it names, which a later snapshot's is above.
+    public IReadOnlyList<(string Name, bool Mutable, long Gen)> Labels()
     {
         lock (store.Gate)
         {

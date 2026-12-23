@@ -299,14 +299,14 @@ internal sealed class Store : IDeadlists
         => Snaps.Lookup(Keys.Label(label)) is { } v ? (BinaryPrimitives.ReadInt64BigEndian(v.AsSpan(1)), BinaryPrimitives.ReadInt32BigEndian(v.AsSpan(9))) : null;
 
     // listsnap: every label, in order, and whether it names a mutable tree.
-    public List<(string Name, bool Mutable)> Labels()
+    public List<(string Name, bool Mutable, long Gen)> Labels()
     {
-        var all = new List<(string, bool)>();
+        var all = new List<(string, bool, long)>();
         var scan = new Scan([(byte)KeyType.Label]);
         scan.Enter(Snaps);
         while (scan.Next())
         {
-            all.Add((System.Text.Encoding.UTF8.GetString(scan.Key.AsSpan(1)), (BinaryPrimitives.ReadInt32BigEndian(scan.Value.AsSpan(9)) & Mutable) != 0));
+            all.Add((System.Text.Encoding.UTF8.GetString(scan.Key.AsSpan(1)), (BinaryPrimitives.ReadInt32BigEndian(scan.Value.AsSpan(9)) & Mutable) != 0, BinaryPrimitives.ReadInt64BigEndian(scan.Value.AsSpan(1))));
         }
 
         return all;

@@ -339,6 +339,7 @@ public sealed class GefsCommand
         {
             Launch(gefs, p => ConnAsync(p, server, srvfd, srvfd));
             Launch(gefs, p => ConsAsync(p, server, ctlfd));
+            Launch(gefs, p => SnapAsync(p, server));
             if (stdio)
             {
                 Launch(gefs, p => ConnAsync(p, server, 0, 1));
@@ -390,8 +391,8 @@ public sealed class GefsCommand
         }
     }
 
-    private void Launch(Process parent, Func<Process, Task> body)
-        => parent.Fork(RforkFlags.Proc | RforkFlags.Fdg | RforkFlags.Nowait, async p =>
+    private void Launch(Process parent, Func<Process, Task> body, RforkFlags flags = RforkFlags.Fdg)
+        => parent.Fork(RforkFlags.Proc | RforkFlags.Nowait | flags, async p =>
         {
             lock (procs)
             {
@@ -400,6 +401,34 @@ public sealed class GefsCommand
 
             await body(p);
         });
+
+    // The snapshots as files, posted on /srv/srv.snap, its owner's alone as the console is; the
+    // procs serving them are the server's, ended with the rest.
+    private async Task SnapAsync(Process p, GefsServer server)
+    {
+        Srv.Enter(p);
+        var files = new SnapFiles(server, () => owner ?? "none");
+        files.Srv.Forker = (fn, flags) =>
+        {
+            Launch(
+                Srv.Up,
+                async c =>
+                {
+                    Srv.Enter(c);
+                    await fn();
+                },
+                RforkFlags.Mem | flags);
+            return Task.CompletedTask;
+        };
+        int fd = await files.Srv.PostAsync($"{srvname}.snap");
+        if (fd < 0)
+        {
+            await p.WriteAsync(2, Encoding.UTF8.GetBytes($"gefs: post {srvname}.snap: {files.Srv.Errstr}\n"));
+            return;
+        }
+
+        await p.CloseAsync(fd);
+    }
 
     // runfs: one connection's messages, until the client hangs up.
     private Task ConnAsync(Process p, GefsServer server, int rfd, int wfd)

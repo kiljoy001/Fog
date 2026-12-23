@@ -100,6 +100,58 @@ public sealed class GefsCommandTests : IAsyncLifetime
     }
 
     [Fact]
+    public async Task SnapshotsAreCommittedListedAndRolledBackThroughFiles()
+    {
+        await RcAsync("gefs -r glenda -z 64m -f /tmp/a.gefs");
+        await ServeAsync();
+        Assert.Equal((string.Empty, string.Empty), await RcAsync("mount -nc /srv/a /n/a && mkdir -p /n/s && mount -n /srv/a.snap /n/s"));
+        Assert.Equal(("changes\nctl\nlog\n", string.Empty), await RcAsync("ls /n/s/main | sed 's,.*/,,'"));
+        Assert.Equal(("a /f\n", string.Empty), await RcAsync("echo one >/n/a/f && cat /n/s/main/changes"));
+        Assert.Equal(("1\n", string.Empty), await RcAsync("echo commit >/n/s/main/ctl && cat /n/s/main/log"));
+        Assert.Equal((string.Empty, string.Empty), await RcAsync("cat /n/s/main/changes"));
+        Assert.Equal(("m /f\na /g\n", string.Empty), await RcAsync("echo two >/n/a/f && echo new >/n/a/g && cat /n/s/main/changes"));
+
+        // Refused while a file of the tree is open, here as the shell's standard input.
+        (string refused, string status) = await RcAsync("echo rollback 1 >/n/s/main/ctl </n/a/g");
+        Assert.Contains("rollback -- files are open", refused, StringComparison.Ordinal);
+        Assert.NotEqual(string.Empty, status);
+
+        // The tree as it was is committed first, as 2, so the rollback is undone by rolling back to it.
+        Assert.Equal(("one\n1\n2\n", string.Empty), await RcAsync("echo rollback 1 >/n/s/main/ctl && cat /n/a/f /n/s/main/log"));
+        Assert.Equal((string.Empty, string.Empty), await RcAsync("test ! -e /n/a/g"));
+        Assert.Equal(("two\nnew\n", string.Empty), await RcAsync("echo rollback 2 >/n/s/main/ctl && cat /n/a/f /n/a/g"));
+
+        // That rollback is undoable too: the tree it left, as commit 1 had it, is 3.
+        Assert.Equal(("1\n2\n3\nkept\n", string.Empty), await RcAsync("echo commit kept >/n/s/main/ctl && cat /n/s/main/log"));
+        Assert.Equal(("1\n3\nkept\n", string.Empty), await RcAsync("echo drop 2 >/n/s/main/ctl && cat /n/s/main/log"));
+        foreach ((string line, string error) in (List<(string, string)>)[
+            ("commit kept", "commit 'kept' exists"),
+            ("commit .hidden", "bad commit name '.hidden'"),
+            ("rollback nope", "no commit 'nope'"),
+            ("drop nope", "no commit 'nope'"),
+            ("frob", "usage: commit [name] | rollback name | drop name")])
+        {
+            Assert.Contains(error, (await RcAsync($"echo {line} >/n/s/main/ctl")).Out, StringComparison.Ordinal);
+        }
+
+        // A tree forked on the console is a directory of its own.
+        Assert.Equal("forked: work from main\n", await ConsoleAsync("snap -m main work"));
+        Assert.Equal(("main\nwork\n", string.Empty), await RcAsync("ls /n/s | sed 's,.*/,,'"));
+        Assert.Equal((string.Empty, string.Empty), await RcAsync("cat /n/s/work/log"));
+    }
+
+    [Theory]
+    [InlineData("1", true)]
+    [InlineData("tests-pass", true)]
+    [InlineData("v1.2_rc", true)]
+    [InlineData("", false)]
+    [InlineData(".hidden", false)]
+    [InlineData("a/b", false)]
+    [InlineData("a@b", false)]
+    [InlineData("a b", false)]
+    public void ACommitNameIsAPlainToken(string name, bool plain) => Assert.Equal(plain, SnapFiles.IsName(name));
+
+    [Fact]
     public async Task AStoreIsServedOnEachAddressAnnounced()
     {
         await RcAsync("gefs -r glenda -z 64m -f /tmp/a.gefs");
