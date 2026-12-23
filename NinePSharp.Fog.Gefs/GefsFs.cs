@@ -64,6 +64,9 @@ public sealed class GefsFs : IResourceDataOperations, IResourceWStatOperations
 
     public ResourceHandle Root => Reading(view => Handle(Find(view, 0).Dir));
 
+    // The owner of the tree's root.
+    public string Owner => owner;
+
     // The label whose tree this is.
     internal string Label { get; }
 

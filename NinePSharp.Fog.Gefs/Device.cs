@@ -1,7 +1,8 @@
 namespace NinePSharp.Fog.Gefs;
 
-// A device: a store of 16 KiB blocks, read and written whole at their offsets.
-internal abstract class Device
+// A device: a store of 16 KiB blocks, read and written whole at their offsets. Its calls are made
+// one at a time, by the store's one writer or its readers, and may block.
+public abstract class Device
 {
     public abstract long Size { get; }
 

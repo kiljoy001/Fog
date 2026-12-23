@@ -55,6 +55,14 @@ public sealed class GefsServer : IDisposable
         }
     }
 
+    // gefs -r: a store reamed on a device, its root owned by owner, served once reamed.
+    public static GefsServer Ream(Device device, string owner, Func<string, string, bool> inGroup, TimeProvider clock)
+        => new(device, Store.Ream(device, Arenas(device.Size / Format.BlockSize), owner, clock), inGroup, clock);
+
+    // loadfs: the store a device holds; one that holds none is refused.
+    public static GefsServer Load(Device device, Func<string, string, bool> inGroup, TimeProvider clock)
+        => new(device, Store.Open(device), inGroup, clock);
+
     // ream.c: an arena for each 4 TiB of the device, and no fewer than 8 or more than 32.
     public static int Arenas(long blocks)
     {
@@ -168,6 +176,15 @@ public sealed class GefsServer : IDisposable
         lock (store.Gate)
         {
             store.Tag(label, name, mutable);
+        }
+    }
+
+    // The console's snap -l: each label, and whether its tree is mutable.
+    public IReadOnlyList<(string Name, bool Mutable)> Labels()
+    {
+        lock (store.Gate)
+        {
+            return store.Labels();
         }
     }
 

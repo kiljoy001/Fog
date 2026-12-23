@@ -276,6 +276,20 @@ internal sealed class Store : IDeadlists
     public (long Gen, int Flags)? FindLabel(string label)
         => Snaps.Lookup(Keys.Label(label)) is { } v ? (BinaryPrimitives.ReadInt64BigEndian(v.AsSpan(1)), BinaryPrimitives.ReadInt32BigEndian(v.AsSpan(9))) : null;
 
+    // listsnap: every label, in order, and whether it names a mutable tree.
+    public List<(string Name, bool Mutable)> Labels()
+    {
+        var all = new List<(string, bool)>();
+        var scan = new Scan([(byte)KeyType.Label]);
+        scan.Enter(Snaps);
+        while (scan.Next())
+        {
+            all.Add((System.Text.Encoding.UTF8.GetString(scan.Key.AsSpan(1)), (BinaryPrimitives.ReadInt32BigEndian(scan.Value.AsSpan(9)) & Mutable) != 0));
+        }
+
+        return all;
+    }
+
     public TreeEntry Snapshot(long gen) => TreeEntry.Read(Snaps.Lookup(Keys.Snap(gen)) ?? throw new GefsException("internal error"));
 
     private static Message Label(string name, long gen, int flags)
