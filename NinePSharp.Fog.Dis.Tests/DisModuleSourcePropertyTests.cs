@@ -39,7 +39,7 @@ public sealed class DisModuleSourcePropertyTests
     }
 
     [Fact]
-    public async Task AFileTheNamespaceLacksIsTheKernelsErrorAndLeavesNoDescriptor()
+    public async Task AFileTheNamespaceLacksIsTheKernelsErrorInInfernosOrderAndLeavesNoDescriptor()
     {
         Process process = Boot();
         await process.CloseAsync(await process.CreateAsync("/probe", NinePConstants.OWRITE, 0b110_110_110));
@@ -48,7 +48,9 @@ public sealed class DisModuleSourcePropertyTests
 
         SyscallException error = await Assert.ThrowsAsync<SyscallException>(() => DisModuleSource.ReadAsync(process, "/no/such.dis", 1 << 20));
 
-        Assert.Equal(expected, error.Message);
+        // The kernel's file does not exist: '/no', named as far as its walk went, as Inferno names it.
+        Assert.Equal("file does not exist: '/no'", expected);
+        Assert.Equal("'/no' file does not exist", error.Message);
         Assert.Equal(next, NextFd(process));
     }
 

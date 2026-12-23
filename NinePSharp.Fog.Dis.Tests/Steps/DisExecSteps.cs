@@ -1,5 +1,6 @@
 using System.Globalization;
 using System.Text;
+using System.Text.RegularExpressions;
 using NinePSharp.Constants;
 using NinePSharp.Fog.Dis;
 using NinePSharp.Fog.Kernel;
@@ -28,6 +29,10 @@ public sealed class DisExecSteps
     private string piped = string.Empty;
     private string bits = "64";
     private string? hostPath;
+    private bool closed;
+    private string flag = string.Empty;
+    private bool standard;
+    private string[] procs = [];
     private FileServerHarness? server;
 
     [Given("a kernel that runs Dis modules")]
@@ -103,6 +108,227 @@ public sealed class DisExecSteps
         string image = $"{Path.GetFileNameWithoutExtension(name)}.{bitness}.dis";
         return WriteAsync(path, Fixture(image));
     }
+
+    // FOG_DIS_08: sysspawn binds /tmp/sp/a over /tmp/sp/b, then spawns; each Prog dups a file it
+    // opens to a number of its own and the other looks for it.
+    [When("^a Prog binds /a over /b and then spawns a Prog$")]
+    public Task WhenSpawned() => PipedAsync("/bin/sysspawn", ["sysspawn"]);
+
+    [Then("^the spawned Prog sees /a at /b$")]
+    public void ThenSpawnedSees()
+    {
+        Assert.Contains("child sees the bind 1\n", piped, StringComparison.Ordinal);
+        Assert.Equal(string.Empty, waited!.Message);
+    }
+
+    [Then("^a descriptor either Prog opens afterwards is visible to the other$")]
+    public void ThenDescriptorsShared()
+    {
+        Assert.Contains("child holds the parent's 1\n", piped, StringComparison.Ordinal);
+        Assert.Contains("parent holds the child's 1\n", piped, StringComparison.Ordinal);
+    }
+
+    // FOG_DIS_09: syspctl, given the flag, spawns its sibling before the pctl.
+    [Given(@"^a Prog that spawned a sibling before calling pctl\((\w+), nil\)$")]
+    public void GivenSibling(string name) => flag = name;
+
+    // The Prog binds, opens or sets in the group the flag gave it; the sibling reports what it sees.
+    [When(@"^the Prog changes its (namespace|descriptors|environment)$")]
+    public Task WhenChanges(string group) => PipedAsync("/bin/syspctl", ["syspctl", flag]);
+
+    [Then(@"^the sibling's (namespace|descriptors|environment) is unchanged$")]
+    public void ThenSiblingUnchanged(string group)
+    {
+        string expected = group switch
+        {
+            "namespace" => "prog sees marker 1\nsibling sees marker 0\n",
+            "descriptors" => "prog opened 1\nsibling holds it 0\n",
+            _ => "prog set pvar 1\nsibling has pvar 0\n",
+        };
+        Assert.Equal(expected, piped);
+        Assert.Equal(string.Empty, waited!.Message);
+    }
+
+    // The process's other Fog process, init, which shares its namespace and environment groups:
+    // no bind on /tmp/pc/b, no pvar, and no descriptor 20.
+    [Then("^other Fog processes see no change$")]
+    public async Task ThenOthersUnchanged()
+    {
+        await Assert.ThrowsAsync<SyscallException>(async () => await init.StatAsync("/tmp/pc/b/marker"));
+        await Assert.ThrowsAsync<SyscallException>(async () => await init.OpenAsync("/env/pvar", NinePConstants.OREAD));
+        await Assert.ThrowsAsync<SyscallException>(async () => await init.DupAsync(20, -1));
+    }
+
+    // FOG_DIS_10: sysnewfd dups a file to 5, run with /dev/null as 0 and 2 and its output as 1.
+    [Given("^a Prog holding descriptors 0, 1, 2 and 5$")]
+    public void GivenHolding() => standard = true;
+
+    [When(@"^it calls pctl\(NEWFD, 1 :: 5 :: nil\)$")]
+    public Task WhenNewFd() => PipedAsync("/bin/sysnewfd", ["sysnewfd"], standard);
+
+    [Then("^it holds descriptors 1 and 5 only$")]
+    public void ThenHolds()
+    {
+        Assert.Equal("before 0 1 2 5\nafter 1 5\n", piped);
+        Assert.Equal(string.Empty, waited!.Message);
+    }
+
+    // FOG_DIS_11: sysprogs says the ids its four Progs' pctl gives, then waits; /proc is read
+    // while it does, and it is killed.
+    [When("^a Dis program spawns three Progs$")]
+    public Task WhenThreeProgs() => NotedAsync(
+        "/bin/sysprogs",
+        said => said.Count(c => c == '\n') == 4,
+        async process =>
+        {
+            int fd = await init.OpenAsync("/proc", NinePConstants.OREAD);
+            var entries = new List<string>();
+            for (IReadOnlyList<NinePSharp.Messages.Stat> block; (block = await init.DirReadAsync(fd)).Count > 0;)
+            {
+                entries.AddRange(block.Select(entry => entry.Name));
+            }
+
+            await init.CloseAsync(fd);
+            var table = new List<string>();
+            foreach (string pid in entries.Where(name => name.All(char.IsAsciiDigit)))
+            {
+                try
+                {
+                    table.Add($"{pid} {(await ReadAsync($"/proc/{pid}/status")).Split(' ', 2)[0]}");
+                }
+                catch (SyscallException)
+                {
+                    // Gone between the listing and the read.
+                }
+            }
+
+            procs = [.. table];
+            process.Kill();
+        });
+
+    [Then("^Fog's process table holds one process for the program$")]
+    public void ThenOneProcess()
+        => Assert.Equal([child.ToString(System.Globalization.CultureInfo.InvariantCulture)], procs.Where(entry => entry.EndsWith(" sysprogs", StringComparison.Ordinal)).Select(entry => entry.Split(' ')[0]));
+
+    [Then("^each pctl returns a distinct id that no Fog process holds$")]
+    public void ThenDistinctIds()
+    {
+        string[] ids = piped.Split('\n', StringSplitOptions.RemoveEmptyEntries);
+        Assert.Equal(4, ids.Distinct().Count());
+        Assert.Empty(ids.Intersect(procs.Select(entry => entry.Split(' ')[0])));
+        Assert.All(ids, id => Assert.True(long.Parse(id, System.Globalization.CultureInfo.InvariantCulture) > 0, id));
+    }
+
+    // FOG_DIS_12: greet installed at /tmp/gsrc/greet.dis and an empty /dis/lib; sysloadprog's
+    // first Prog forks its namespace and binds the one over the other.
+    [Given("^a library module bound at /dis/lib/greet.dis in one Prog's namespace only$")]
+    public async Task GivenPrivateLibrary()
+    {
+        foreach (string dir in (string[])["/tmp/gsrc", "/dis", "/dis/lib"])
+        {
+            try
+            {
+                await init.CloseAsync(await init.CreateAsync(dir, NinePConstants.OREAD, (uint)NinePConstants.FileMode9P.DMDIR | 0b111_111_101));
+            }
+            catch (SyscallException)
+            {
+                // There already.
+            }
+        }
+
+        await WriteAsync("/tmp/gsrc/greet.dis", Fixture($"greet.{bits}.dis"));
+    }
+
+    [When("^that Prog loads /dis/lib/greet.dis$")]
+    public Task WhenProgLoads() => PipedAsync("/bin/sysloadprog", ["sysloadprog"]);
+
+    [Then("^the load succeeds$")]
+    public void ThenLoaded() => Assert.StartsWith("bound hello from greet\n", piped, StringComparison.Ordinal);
+
+    [Then("^the same load in a Prog without that binding returns nil$")]
+    public async Task ThenSiblingNil()
+    {
+        string missing = (await Assert.ThrowsAsync<SyscallException>(async () => await init.OpenAsync("/dis/lib/greet.dis", NinePConstants.OREAD))).Message;
+        Assert.Equal($"bound hello from greet\nsibling nil: {Inferno(missing)}\n", piped);
+        Assert.Equal(string.Empty, waited!.Message);
+    }
+
+    // FOG_DIS_13: sysfdgc drops its only FD, then sleeps, which the VM collects before.
+    [When("^a Dis program opens a file and drops every reference to its FD$")]
+    public Task WhenDropsFd() => PipedAsync("/bin/sysfdgc", ["sysfdgc"]);
+
+    [Then("^after the VM collects it the kernel no longer holds that descriptor$")]
+    public void ThenFdClosed()
+    {
+        Assert.Equal("open 1\nclosed 1\n", piped);
+        Assert.Equal(string.Empty, waited!.Message);
+    }
+
+    // FOG_DIS_38: sysnet, given a free port to announce, one that nothing announces and one to
+    // dial from.
+    [When("^a Dis program announces a TCP address, a Prog listens on it, and another Prog dials it$")]
+    public Task WhenNetworked()
+        => PipedAsync("/bin/sysnet", ["sysnet", .. Enumerable.Range(0, 3).Select(_ => InfernoTreeTests.FreePort().ToString(System.Globalization.CultureInfo.InvariantCulture))]);
+
+    [Then("^each Connection holds the descriptors and directory Inferno's does$")]
+    public void ThenConnections()
+    {
+        Assert.StartsWith("announce 0 ctl 1 data 0 dir 1\ndial 0 ctl 1 data 1 dir 1\nlisten 0 ctl 1 data 0 dir 1\n", piped, StringComparison.Ordinal);
+        Assert.Equal(string.Empty, waited!.Message);
+    }
+
+    [Then("^the listening Prog accepts the call and the dialer reads back what it wrote$")]
+    public void ThenEchoed() => Assert.Contains("\ndialer read echo hello\n", piped, StringComparison.Ordinal);
+
+    [Then("^a dial from a local port reaches the listener from that port$")]
+    public void ThenFromLocal() => Assert.Contains("\nlocal dial 0\nremote from local 1\n", piped, StringComparison.Ordinal);
+
+    [Then("^a dial nothing answers fails with nil descriptors$")]
+    public void ThenRefused() => Assert.EndsWith("\nrefused -1 ctl 0 data 0\n", piped, StringComparison.Ordinal);
+
+    // FOG_DIS_14: syskill's reader Prog parks on a pipe whose writer it holds itself, in a
+    // descriptor group of its own, and its first Prog loops once it has said "ready".
+    [Given(@"^a (\d+)-bit Dis program with one Prog parked on a pipe read and one Prog in a loop$")]
+    public Task GivenKillable(string bitness) => GivenFixture(bitness, "syskill.b", "/bin/syskill");
+
+    // Killed once it has said "ready", and read on until every copy of its output closes.
+    [When("^the Fog process is killed$")]
+    public Task WhenKilled() => NotedAsync("/bin/syskill", said => said == "ready\n", process =>
+    {
+        process.Kill();
+        return Task.CompletedTask;
+    });
+
+    // FOG_DIS_37: the note written to its /proc note file, as rc's kill writes one, once it has
+    // said "ready".
+    [When(@"^the note ""(\w+)"" is written to the Fog process's /proc note file$")]
+    public Task WhenNoted(string note) => NotedAsync("/bin/syskill", said => said == "ready\n", async process =>
+    {
+        int fd = await init.OpenAsync($"/proc/{process.Pid.ToString(System.Globalization.CultureInfo.InvariantCulture)}/note", NinePConstants.OWRITE);
+        await init.WriteAsync(fd, Encoding.UTF8.GetBytes(note));
+        await init.CloseAsync(fd);
+    });
+
+    [Then(@"^both Progs end, the parent's Waitmsg reports ""(\w+)""$")]
+    public void ThenNoted(string note)
+    {
+        Assert.Equal("ready\n", piped);
+        Assert.Equal(child, waited!.Pid);
+        Assert.EndsWith($": {note}", waited.Message, StringComparison.Ordinal);
+    }
+
+    [Then("^both Progs end, the parent's Waitmsg reports the kill$")]
+    public void ThenKilled()
+    {
+        Assert.Equal("ready\n", piped);
+        Assert.Equal(child, waited!.Pid);
+        Assert.EndsWith(": kill", waited.Message, StringComparison.Ordinal);
+    }
+
+    // The output's end came: no Prog's descriptor group, the process's or the reader's own,
+    // holds the pipe's writer.
+    [Then("^no descriptor of the program stays open$")]
+    public void ThenNothingOpen() => Assert.True(closed);
 
     [Given(@"^""(\S+)"" holds ""(.*)"" with mode 8r([0-7]+)$")]
     public async Task GivenFileWithMode(string path, string contents, string mode)
@@ -242,11 +468,11 @@ public sealed class DisExecSteps
         {
             string host = (await Assert.ThrowsAsync<SyscallException>(async () => await init.OpenAsync(hostPath, NinePConstants.OREAD))).Message;
             Assert.StartsWith("file does not exist", host, StringComparison.Ordinal);
-            expected = expected.Replace("<no such host file>", host, StringComparison.Ordinal);
+            expected = expected.Replace("<no such host file>", Inferno(host), StringComparison.Ordinal);
         }
 
         Assert.Equal(
-            expected.Replace("<no such file>", missing, StringComparison.Ordinal).Replace("<empty path>", empty, StringComparison.Ordinal).Replace("<bad fd>", badFd, StringComparison.Ordinal),
+            expected.Replace("<no such file>", Inferno(missing), StringComparison.Ordinal).Replace("<empty path>", Inferno(empty), StringComparison.Ordinal).Replace("<bad fd>", Inferno(badFd), StringComparison.Ordinal),
             piped);
         Assert.Equal(string.Empty, waited!.Message);
     }
@@ -255,7 +481,7 @@ public sealed class DisExecSteps
     public async Task ThenErrorText()
     {
         string missing = (await Assert.ThrowsAsync<SyscallException>(async () => await init.OpenAsync("/does/not/exist", NinePConstants.OREAD))).Message;
-        Assert.Equal(missing + "\n", piped);
+        Assert.Equal(Inferno(missing) + "\n", piped);
         Assert.Equal(string.Empty, waited!.Message);
     }
 
@@ -299,11 +525,53 @@ public sealed class DisExecSteps
         }
     }
 
+    // The kernel's text as a Dis program is given it: 9front's "error: 'name'" as Inferno's
+    // "'name' error", and any other text as it is.
+    private static string Inferno(string kernel)
+        => Regex.Match(kernel, "^(?<error>.*): (?<name>'.*')$", RegexOptions.Singleline) is { Success: true } named
+            ? $"{named.Groups["name"].Value} {named.Groups["error"].Value}"
+            : kernel;
+
     private static byte[] Fixture(string name) => File.ReadAllBytes(Path.Combine(AppContext.BaseDirectory, "Fixtures", name));
 
     private static string Unescape(string text) => text.Replace("\\n", "\n", StringComparison.Ordinal);
 
-    private async Task PipedAsync(string path, string[] argv)
+    // The program run with its output on a pipe, and once what it has said is ready, the note
+    // given; then read on until every copy of its output closes.
+    private async Task NotedAsync(string path, Func<string, bool> ready, Func<Process, Task> note)
+    {
+        var (first, second) = await init.PipeAsync();
+        var started = new TaskCompletionSource<Process>(TaskCreationOptions.RunContinuationsAsynchronously);
+        child = init.Fork(RforkFlags.Fdg, async process =>
+        {
+            started.SetResult(process);
+            await process.DupAsync(first, 1);
+            foreach (int end in new[] { first, second }.Where(end => end != 1))
+            {
+                await process.CloseAsync(end);
+            }
+
+            await process.ExecAsync(path, [Path.GetFileName(path)]);
+        });
+        await init.CloseAsync(first);
+        var output = new StringBuilder();
+        for (ReadOnlyMemory<byte> block; !(block = await init.ReadAsync(second, 8192).AsTask().WaitAsync(Bound)).IsEmpty;)
+        {
+            output.Append(Encoding.UTF8.GetString(block.Span));
+            if (ready(output.ToString()))
+            {
+                await note(await started.Task);
+            }
+        }
+
+        closed = true;
+        await init.CloseAsync(second);
+        piped = output.ToString();
+        waited = await init.WaitAsync().WaitAsync(Bound);
+    }
+
+    // With standard, /dev/null is the program's descriptors 0 and 2 beside its output on 1.
+    private async Task PipedAsync(string path, string[] argv, bool standard = false)
     {
         var (first, second) = await init.PipeAsync();
         child = init.Fork(RforkFlags.Fdg, async process =>
@@ -314,19 +582,54 @@ public sealed class DisExecSteps
                 await process.CloseAsync(end);
             }
 
+            if (standard)
+            {
+                int none = await process.OpenAsync("/dev/null", NinePConstants.ORDWR);
+                foreach (int fd in new[] { 0, 2 }.Where(fd => fd != none))
+                {
+                    await process.DupAsync(none, fd);
+                }
+
+                if (none is not 0 and not 2)
+                {
+                    await process.CloseAsync(none);
+                }
+            }
+
             await process.ExecAsync(path, argv);
         });
         await init.CloseAsync(first);
         var output = new StringBuilder();
         Task<Waitmsg> wait = init.WaitAsync().WaitAsync(Bound);
-        for (ReadOnlyMemory<byte> block; !(block = await init.ReadAsync(second, 8192).AsTask().WaitAsync(Bound)).IsEmpty;)
+        try
         {
-            output.Append(Encoding.UTF8.GetString(block.Span));
+            for (ReadOnlyMemory<byte> block; !(block = await init.ReadAsync(second, 8192).AsTask().WaitAsync(Bound)).IsEmpty;)
+            {
+                output.Append(Encoding.UTF8.GetString(block.Span));
+            }
+        }
+        catch (TimeoutException)
+        {
+            // What it said before it stopped, for the failure to show.
+            throw new TimeoutException($"{string.Join(' ', argv)} said, before it stopped (exit seen: {wait.IsCompletedSuccessfully}):\n{output}");
         }
 
         await init.CloseAsync(second);
         waited = await wait;
         piped = output.ToString();
+    }
+
+    private async Task<string> ReadAsync(string path)
+    {
+        int fd = await init.OpenAsync(path, NinePConstants.OREAD);
+        var text = new StringBuilder();
+        for (ReadOnlyMemory<byte> block; !(block = await init.ReadAsync(fd, 8192)).IsEmpty;)
+        {
+            text.Append(Encoding.UTF8.GetString(block.Span));
+        }
+
+        await init.CloseAsync(fd);
+        return text.ToString();
     }
 
     private async Task WriteAsync(string path, byte[] contents)

@@ -17,6 +17,31 @@ public sealed class DisSysPropertyTests
     [Property(MaxTest = 100)]
     public bool DirRoundTripsAt64Bits(int seed) => RoundTrip(WordSize.Bits64, seed);
 
+    // 9front's "error: 'name'" is given as Inferno's "'name' error", for any error and name. A name
+    // that ends in ": " makes text that reads two ways, "e: 'n: '", which the last ": '" splits as
+    // the error "e: 'n" naming nothing.
+    [Property(MaxTest = 200)]
+    public bool AKernelErrorNamingAFileIsInInfernosOrder(NonEmptyString error, NonEmptyString name)
+    {
+        string said = error.Get.Replace("'", string.Empty, StringComparison.Ordinal);
+        string file = name.Get.Replace("'", string.Empty, StringComparison.Ordinal);
+        return said.Length == 0 || file.EndsWith(": ", StringComparison.Ordinal)
+            || DisSys.InfernoOrder($"{said}: '{file}'") == $"'{file}' {said}";
+    }
+
+    // A text naming no file at its end is given as it is.
+    [Property(MaxTest = 200)]
+    public bool AnErrorNamingNoFileIsUnchanged(NonEmptyString error)
+        => error.Get.EndsWith('\'') || DisSys.InfernoOrder(error.Get) == error.Get;
+
+    [Fact]
+    public void InfernosOrderIsWhatShsNonexistentReads()
+    {
+        Assert.Equal("'/tmp/g' file does not exist", DisSys.InfernoOrder("file does not exist: '/tmp/g'"));
+        Assert.Equal("'#I' mount/attach disallowed", DisSys.InfernoOrder("mount/attach disallowed: '#I'"));
+        Assert.Equal("bad directory format", DisSys.InfernoOrder("bad directory format"));
+    }
+
     [Property(MaxTest = 20)]
     public bool ReadSeekAndPreadAgree(int seed)
     {

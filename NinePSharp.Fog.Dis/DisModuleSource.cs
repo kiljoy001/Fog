@@ -15,10 +15,19 @@ internal static class DisModuleSource
     private const int Block = 8192;
 
     /// <summary>The bytes of the module at <paramref name="path"/> in the process's namespace.</summary>
-    /// <exception cref="SyscallException">The kernel's error, or <see cref="TooLong"/>.</exception>
+    /// <exception cref="SyscallException">The kernel's error in Inferno's order, or <see cref="TooLong"/>.</exception>
     public static async Task<byte[]> ReadAsync(Process process, string path, int limit)
     {
-        int fd = await process.OpenAsync(path, NinePConstants.OREAD);
+        int fd;
+        try
+        {
+            fd = await process.OpenAsync(path, NinePConstants.OREAD);
+        }
+        catch (SyscallException error)
+        {
+            throw new SyscallException(DisSys.InfernoOrder(error.Message));
+        }
+
         try
         {
             var image = new MemoryStream();

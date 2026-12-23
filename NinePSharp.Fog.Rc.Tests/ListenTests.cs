@@ -287,6 +287,27 @@ public sealed class ListenTests : IAsyncLifetime
         Assert.Contains(kernel.Processes.Values, p => p.Args.Contains("tcp * /bin/service", StringComparison.Ordinal));
     }
 
+    // dial's local address goes to the connect, as call's "connect dest local" does, and the call
+    // names its conversation's directory, which listen's call names from its own end.
+    [Fact]
+    public async Task ADialFromALocalAddressConnectsFromItAndNamesItsConversation()
+    {
+        (int announced, string dir) = await Commands.Net.AnnounceAsync(init, "tcp!127.0.0.1!17150");
+        Task<(int Ctl, string Dir)> listening = Commands.Net.ListenAsync(init, dir);
+        Commands.Net.Call call = await Commands.Net.DialCtlAsync(init, "tcp!127.0.0.1!17150", "127.0.0.1!17151");
+        (int ctl, string answered) = await listening;
+
+        Assert.Matches(@"^/net/tcp/\d+$", call.Dir);
+        Assert.Contains($" {call.Dir}/data\n", await ReadAsync($"/proc/{init.Pid}/fd"), StringComparison.Ordinal);
+        Assert.Equal("127.0.0.1!17151\n", await ReadAsync($"{call.Dir}/local"));
+        Assert.Equal("127.0.0.1!17150\n", await ReadAsync($"{call.Dir}/remote"));
+        Assert.Equal("127.0.0.1!17151\n", await ReadAsync($"{answered}/remote"));
+        foreach (int fd in (int[])[call.Data, call.Ctl, ctl, announced])
+        {
+            await init.CloseAsync(fd);
+        }
+    }
+
     // The condition, waited for while the clock moves on a little at a time, as listen staggers
     // each announcement by a sleep.
     private async Task WaitForAsync(Func<Task<bool>> condition)

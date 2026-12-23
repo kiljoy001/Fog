@@ -424,12 +424,39 @@ Feature: Dis programs run as Fog processes with the kernel as Sys
       """
       namespace hello from greet
       bound hello from greet
-      unbound nil: file does not exist: '/tmp/b/greet.dis'
+      unbound nil: '/tmp/b/greet.dis' file does not exist
       readonly hello from greet
-      writeonly nil: permission denied: '/tmp/wo.dis'
-      missing nil: file does not exist: '/dis'
+      writeonly nil: '/tmp/wo.dis' permission denied
+      missing nil: '/dis' file does not exist
       builtin nil: module not built-in
       host nil: <no such host file>
+
+      """
+
+    Examples:
+      | bits |
+      | 64   |
+      | 32   |
+
+  @FOG_DIS_36
+  Scenario Outline: export serves a tree on a pipe, stream copies through its mount, and an MREADONLY bind changes nothing
+    Given the <bits>-bit fixture "sysexport.b" installed at /bin/sysexport
+    When a process execs /bin/sysexport with argv "sysexport"
+    Then it prints, with the kernel's own error texts
+      """
+      export 0
+      mount 1
+      exported
+      streamed 9
+      through: made
+      bind 1
+      write: '/tmp/fogexp/ro/f' permission denied
+      read ok
+      create: '/tmp/fogexp/ro/h' mounted directory forbids creation
+      remove: '/tmp/fogexp/ro/g' permission denied
+      both: bad arg in system call
+      export file: not a directory
+      done
 
       """
 
@@ -441,52 +468,105 @@ Feature: Dis programs run as Fog processes with the kernel as Sys
   # Slice 3: spawn and per-Prog environments
 
   @FOG_DIS_08
-  Scenario: A spawned Prog shares its parent's environment
+  Scenario Outline: A spawned Prog shares its parent's environment
+    Given the <bits>-bit fixture "sysspawn.b" installed at /bin/sysspawn
     When a Prog binds /a over /b and then spawns a Prog
     Then the spawned Prog sees /a at /b
     And a descriptor either Prog opens afterwards is visible to the other
 
+    Examples:
+      | bits |
+      | 64   |
+      | 32   |
+
   @FOG_DIS_09
   Scenario Outline: pctl changes only the calling Prog's environment
-    Given a Prog that spawned a sibling before calling pctl(<flag>, nil)
+    Given the <bits>-bit fixture "syspctl.b" installed at /bin/syspctl
+    And a Prog that spawned a sibling before calling pctl(<flag>, nil)
     When the Prog changes its <group>
     Then the sibling's <group> is unchanged
     And other Fog processes see no change
 
     Examples:
-      | flag    | group       |
-      | FORKNS  | namespace   |
-      | NEWNS   | namespace   |
-      | FORKFD  | descriptors |
-      | NEWFD   | descriptors |
-      | FORKENV | environment |
-      | NEWENV  | environment |
+      | flag    | group       | bits |
+      | FORKNS  | namespace   | 64   |
+      | NEWNS   | namespace   | 64   |
+      | FORKFD  | descriptors | 64   |
+      | NEWFD   | descriptors | 64   |
+      | FORKENV | environment | 64   |
+      | NEWENV  | environment | 64   |
+      | FORKNS  | namespace   | 32   |
+      | NEWNS   | namespace   | 32   |
+      | FORKFD  | descriptors | 32   |
+      | NEWFD   | descriptors | 32   |
+      | FORKENV | environment | 32   |
+      | NEWENV  | environment | 32   |
 
   @FOG_DIS_10
-  Scenario: NEWFD keeps only the descriptors in movefd
-    Given a Prog holding descriptors 0, 1, 2 and 5
+  Scenario Outline: NEWFD keeps only the descriptors in movefd
+    Given the <bits>-bit fixture "sysnewfd.b" installed at /bin/sysnewfd
+    And a Prog holding descriptors 0, 1, 2 and 5
     When it calls pctl(NEWFD, 1 :: 5 :: nil)
     Then it holds descriptors 1 and 5 only
 
+    Examples:
+      | bits |
+      | 64   |
+      | 32   |
+
   @FOG_DIS_11
-  Scenario: Progs are not Fog processes
+  Scenario Outline: Progs are not Fog processes
+    Given the <bits>-bit fixture "sysprogs.b" installed at /bin/sysprogs
     When a Dis program spawns three Progs
     Then Fog's process table holds one process for the program
     And each pctl returns a distinct id that no Fog process holds
 
+    Examples:
+      | bits |
+      | 64   |
+      | 32   |
+
   # Slice 4: load and FD finalization
 
   @FOG_DIS_12
-  Scenario: load reads a module through the Prog's namespace
-    Given a library module bound at /dis/lib/greet.dis in one Prog's namespace only
+  Scenario Outline: load reads a module through the Prog's namespace
+    Given the <bits>-bit fixture "sysloadprog.b" installed at /bin/sysloadprog
+    And a library module bound at /dis/lib/greet.dis in one Prog's namespace only
     When that Prog loads /dis/lib/greet.dis
     Then the load succeeds
     And the same load in a Prog without that binding returns nil
 
+    Examples:
+      | bits |
+      | 64   |
+      | 32   |
+
   @FOG_DIS_13
-  Scenario: Dropping the last ref FD closes the descriptor
+  Scenario Outline: Dropping the last ref FD closes the descriptor
+    Given the <bits>-bit fixture "sysfdgc.b" installed at /bin/sysfdgc
     When a Dis program opens a file and drops every reference to its FD
     Then after the VM collects it the kernel no longer holds that descriptor
+
+    Examples:
+      | bits |
+      | 64   |
+      | 32   |
+
+  # Slice 5: dial, announce and listen
+
+  @FOG_DIS_38
+  Scenario Outline: A Dis program announces, listens and dials through /net
+    Given the <bits>-bit fixture "sysnet.b" installed at /bin/sysnet
+    When a Dis program announces a TCP address, a Prog listens on it, and another Prog dials it
+    Then each Connection holds the descriptors and directory Inferno's does
+    And the listening Prog accepts the call and the dialer reads back what it wrote
+    And a dial from a local port reaches the listener from that port
+    And a dial nothing answers fails with nil descriptors
+
+    Examples:
+      | bits |
+      | 64   |
+      | 32   |
 
   # Slice 7: draw9
 
@@ -539,8 +619,25 @@ Feature: Dis programs run as Fog processes with the kernel as Sys
   # Slice 6: kill
 
   @FOG_DIS_14
-  Scenario: Killing the process ends every Prog, parked or running
-    Given a Dis program with one Prog parked on a pipe read and one Prog in a loop
+  Scenario Outline: Killing the process ends every Prog, parked or running
+    Given a <bits>-bit Dis program with one Prog parked on a pipe read and one Prog in a loop
     When the Fog process is killed
     Then both Progs end, the parent's Waitmsg reports the kill
     And no descriptor of the program stays open
+
+    Examples:
+      | bits |
+      | 64   |
+      | 32   |
+
+  @FOG_DIS_37
+  Scenario Outline: A note other than kill ends every Prog with the note's text
+    Given a <bits>-bit Dis program with one Prog parked on a pipe read and one Prog in a loop
+    When the note "hangup" is written to the Fog process's /proc note file
+    Then both Progs end, the parent's Waitmsg reports "hangup"
+    And no descriptor of the program stays open
+
+    Examples:
+      | bits |
+      | 64   |
+      | 32   |

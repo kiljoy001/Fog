@@ -61,7 +61,9 @@ Exit status follows Inferno's convention: a command fails by raising `"fail:reas
 the reason as its status. An uncaught `fail:reason` in the first Prog ends the process with
 status `reason`; any other uncaught exception ends it with the exception's text; returning from
 `init` ends it with an empty status. A Fog parent waiting on the process receives that status in
-its Waitmsg.
+its Waitmsg. When every Prog left is blocked on a channel and nothing can wake one, no kernel
+call or sleep pending, the process ends with disvm-sharp's deadlock error as its status, where
+Inferno's Progs would wait for ever.
 
 ## Progs are threads of the process
 
@@ -113,17 +115,22 @@ as Inferno's `release()` and `acquire()` around a kernel call allow.
 | `bind`, `mount`, `unmount`, `fauth` | the kernel's namespace and mount driver |
 | `fversion` | a failing stub until a later slice: it sets the kernel's "not supported" error and returns `(-1, nil)`, never succeeding silently |
 | `pipe` | the kernel's pipe device |
-| `dial`, `announce`, `listen` | `/net` in the Prog's namespace, as Plan 9's dial does |
+| `dial`, `announce`, `listen` | `/net` in the Prog's namespace, as Plan 9's dial does, below |
 | `sleep`, `millisec` | the kernel's clock; a sleep parks the Prog and millisec reads the milliseconds since boot |
 | `print`, `fprint`, `sprint`, `aprint`, `werrstr` | formatting in the VM; output written to descriptor 1 or the given FD |
 | `pctl` | the Prog's environment, as above |
-| `stream` | a copy loop between two descriptors |
+| `stream` | `Sys_stream`'s copy loop between two descriptors: reads gathered into writes of the buffer's size, ended by a short write, a failed read or the end of the source |
+| `export` | the calling Prog's namespace served as 9P on the given descriptor, by an environment of its own as below |
 | `byte2char`, `char2byte`, `utfbytes`, `tokenize` | pure functions in the VM |
-| `export`, `file2chan` | later slices; until then they are unbound, so a module importing one fails to load, never succeeding silently |
+| `file2chan` | a later slice; until then it is unbound, so a module importing it fails to load, never succeeding silently |
 
 A Sys function that fails returns what `sys.m` gives for failure (`-1`, nil or a tuple with
 `-1`) and sets the Prog's error string to the kernel's error text, which `%r` formats, as in
-Inferno. A Fog error string is the kernel's own; Fog does not translate it to Inferno wording.
+Inferno. A Fog error string is the kernel's own wording, in Inferno's order: the kernel's
+`file does not exist: '/tmp/g'` is the Prog's `'/tmp/g' file does not exist`, as Inferno names
+the file first, so that Inferno's `sh`, whose `nonexistent()` reads the end of the error, creates
+a file `>>` names and finds no command where it should. Text that names no file at its end is the
+kernel's as it is. A load's error is in the same order.
 
 Fog follows inferno.c's `Sys_*` closely. Where its kernel or the two Dis word sizes make a
 difference, this profile says so:
@@ -145,9 +152,35 @@ difference, this profile says so:
   interrupt the same way as every other Sys failure.
 - `fversion` is bound to a stub that fails as the table says until a later slice implements it on
   the mount driver.
+- `dial`, `announce` and `listen` are 9front's `dial`, `announce` and `listen` over the calling
+  Prog's `/net`, as `kdial`, `kannounce` and `klisten` are emu's over its own. `dial` gives `0`
+  and a `Connection` holding the call's data, its ctl and its conversation's directory, a local
+  address going to the connect as `connect dest local`. Emu's `connect` reads that local address as
+  a port only; Fog's `/net` takes `[addr!]port`, as 9front's does, so a port alone means the same
+  in both. `announce` and `listen` give the ctl and the directory with `dfd` nil, as Inferno's
+  do, and a program that accepts a call opens the directory's `data`. `listen` reads only the `Connection`'s `dir`. A failure gives `-1` and both
+  descriptors nil.
+- `export` serves the calling Prog's namespace from the directory it names, as Inferno's `export`
+  does: in an environment that shares the Prog's namespace and environment groups with a
+  descriptor group holding only the transport, so the server holds nothing else the Prog had
+  open. `EXPASYNC` returns at once; without it the call returns when the connection
+  ends. A name that is not a directory fails with the kernel's "not a directory". The server
+  serves until its transport hangs up or the run ends.
+- `bind` and `mount` take Inferno's `MREADONLY` (purgatorio's own flag, 8): what is reached
+  through the bound or mounted directory opens only to read, and is never created, removed or
+  changed by `wstat` through it, with the kernel's "permission denied" for a file and "mounted
+  directory forbids creation" for a create. A bind of what was itself reached read-only is
+  read-only. `MCREATE` with `MREADONLY`, and a flag `sys.m` does not give, fail with "bad arg in
+  system call", as `bindmount`'s `Ebadarg` does. Purgatorio checks a create only in the bound
+  directory itself; Fog refuses one in a directory below it too.
 
 A `ref FD` is closed when the Dis heap drops its last reference, as Inferno's FD destructor
-closes it; a program that never calls close does not leak the descriptor past the reference.
+closes it; a program that never calls close does not leak the descriptor past the reference. The
+VM collects rather than counts, so the close comes when it next collects, and it collects before
+it waits for the kernel; an FD that a parked call was given stays open until the call returns.
+Until then the number stays taken: a program that drops an FD and opens or dups another at once
+may be given a different number than Inferno gives, and a `fildes` made only to look at a
+descriptor holds a number of its own until the next collection.
 
 ## Modules come from the namespace
 
@@ -232,13 +265,27 @@ the oracle the two are tested against for 2D.
 draw9 is not Plan 9's or Inferno's `devdraw` protocol. Fog does not provide Inferno's `$Draw`
 module, `Draw->Context`, `wmlib` or Tk; Inferno programs built on them load but cannot draw.
 
+## The prog device
+
+The run's Progs are Inferno's prog device behind the process's `#p`: a directory for each running
+Prog, named by its id, holding `ctl`, which takes `kill` and `killgrp`, and `wait`, from which each
+read gives the end of one Prog that Prog spawned after the open, or its own, as `pid
+"module":status`, as `devprog`'s `Qwait` gives them. A Prog that has ended has no directory.
+
 ## Kill and notes
 
-Killing the Fog process ends every Prog in it, including Progs parked in a kernel call, and
-closes their descriptors as any killed process's are. Inferno has no notes; until Fog serves
-`/prog`, a note other than kill posted to a Dis process ends it as an uncaught exception with the
-note's text. Killing one Prog or one Prog group from outside the process needs `/prog` and is a
-later slice.
+Killing the Fog process ends every Prog in it at once, including Progs parked in a kernel call,
+and closes their descriptors as any killed process's are: a Prog makes its calls in an
+environment of its own, or loops making none, so a note waiting for a call of the process's would
+wait for one that may never come. The process exits with the note. Inferno has no notes; a note
+other than kill posted to a Dis process ends it the same way, as an uncaught exception of the
+note's text ends a Prog, and the process exits with the note.
+
+When a run ends, by its last Prog's end or by a note, the environments its Progs made end once
+the process has let go its descriptors, so a descriptor it held open on a mount an `export` server
+answers is closed while the server still answers; an environment's end interrupts every call still
+waiting in it. Killing one Prog or one Prog group from outside the process needs `/prog` and is a
+later slice; within it, the prog device's `ctl` does it.
 
 ## What disvm-sharp must provide
 
@@ -294,14 +341,22 @@ before the next starts.
    brought ahead of slice 4: until then the VM read the path a program gave from the silo host's
    disk, so a Dis program could run any module on the host and learn which host files exist.
    Proof: FOG_DIS_35, in both word sizes.
-3. `spawn` and per-Prog environments: the kernel syscall context, `pctl` with every flag.
+3. `spawn` and per-Prog environments: the kernel syscall context, `pctl` with every flag. Proof:
+   FOG_DIS_08 to FOG_DIS_11, in both word sizes, each fixture's lines as purgatorio's `emu`
+   prints them.
 4. `load` through each Prog's own namespace (FOG_DIS_12), on slice 3's per-Prog environments;
-   `ref FD` finalization.
-5. `dial`, `announce`, `listen`, `stream`.
-6. Kill and notes as above.
+   `ref FD` finalization (FOG_DIS_13). Proof: both, in both word sizes.
+5. `dial`, `announce`, `listen`. Proof: FOG_DIS_38, in both word sizes, each line as
+   purgatorio's `emu` prints it.
+6. Kill and notes as above. Proof: FOG_DIS_14 and FOG_DIS_37, in both word sizes.
 7. The draw9 device in the namespace. Proof: Vaultfall, unchanged, exec'd in Fog, draws
    through `/dev/draw` and reads `/data`.
-8. `export` and `file2chan`, then `/prog`.
+8. `file2chan`, then `/prog`. `export`, `stream`, `MREADONLY` and the prog device are brought
+   ahead of this slice for Inferno's `sh` and the agent harness. Proof: FOG_DIS_36, in both word
+   sizes, matching what purgatorio's `emu` prints for the same fixture, but for the file that
+   Fog's kernel names at the front of an error where Inferno's names none; and purgatorio's
+   agent, unchanged, passing its namespace self test and making the tool call purgatorio's
+   llm9p bridge asks for in its mock mode, as its `test/run.sh` checks both under `emu`.
 9. The general scene device: its own spec first, then meshes, textures, materials, nodes, lights
    and cameras as files, rendered by the WebGPU and Vulkan targets, with Vaultfall moved onto
    it. Proof: a Limbo program on one machine renders a lit, textured,

@@ -13,10 +13,11 @@
   </ItemGroup>
 
   <ItemGroup>
-    <PackageReference Include="DisVM" Version="0.1.5" />
+    <PackageReference Include="DisVM" Version="0.1.6" />
   </ItemGroup>
 
   <ItemGroup>
+    <ProjectReference Include="..\NinePSharp.Fog.Commands\NinePSharp.Fog.Commands.csproj" />
     <ProjectReference Include="..\NinePSharp.Fog.Kernel\NinePSharp.Fog.Kernel.csproj" />
   </ItemGroup>
 

@@ -6,8 +6,8 @@ using NinePSharp.Fog.Kernel;
 namespace NinePSharp.Fog.Commands;
 
 // libc's dial(2) and its companions, as 9front's dial.c and announce.c: each fails as they do, with
-// the error they leave in errstr. Only what Fog's programs call is here: dial without a local
-// address, which cs never gives either, and no reject or getnetconninfo.
+// the error they leave in errstr. Only what Fog's programs call is here: no reject or
+// getnetconninfo.
 public static class Net
 {
     private const int Maxstring = 128;
@@ -36,10 +36,11 @@ public static class Net
     }
 
     // dial: through /net, then /net.alt unless /net's call was refused or interrupted; /net.alt's
-    // error is kept only when it is more than a lack of translation or of the network.
-    public static async Task<Call> DialCtlAsync(Process process, string dest)
+    // error is kept only when it is more than a lack of translation or of the network. A local
+    // address goes to the connect, as call's "connect dest local" does.
+    public static async Task<Call> DialCtlAsync(Process process, string dest, string? local = null)
     {
-        var ds = Parse(dest);
+        var ds = Parse(dest) with { Local = local };
         if (ds.NetDir is not null)
         {
             return await CsdialAsync(process, ds);
@@ -164,7 +165,7 @@ public static class Net
         int p = buf.IndexOf('!', StringComparison.Ordinal);
         if (p < 0)
         {
-            return new Dialstring(null, "net", buf);
+            return new Dialstring(null, "net", buf, null);
         }
 
         // A # device's directory starts at its first /, if that comes before the !.
@@ -172,11 +173,11 @@ public static class Net
 
         if (buf[start] != '/')
         {
-            return new Dialstring(null, buf[..p], buf[(p + 1)..]);
+            return new Dialstring(null, buf[..p], buf[(p + 1)..], null);
         }
 
         int p2 = buf.LastIndexOf('/', p);
-        return new Dialstring(buf[..p2], buf[(p2 + 1)..p], buf[(p + 1)..]);
+        return new Dialstring(buf[..p2], buf[(p2 + 1)..p], buf[(p + 1)..], null);
     }
 
     // csdial: each translation cs gives, tried in turn, or the clone of the protocol without cs. The
@@ -251,8 +252,8 @@ public static class Net
             string name = (await ReadAsync(process, cfd, 255)).TrimStart(' ');
             string number = Libc.Strtoul(name, 0, out _).ToString(CultureInfo.InvariantCulture);
             string protodir = cname[..cname.LastIndexOf('/')];
-            await process.WriteAsync(cfd, Encoding.UTF8.GetBytes($"connect {remote}"));
-            return new Call(await process.OpenAsync($"{protodir}/{number}/data", NinePConstants.ORDWR), cfd);
+            await process.WriteAsync(cfd, Encoding.UTF8.GetBytes(ds.Local is null ? $"connect {remote}" : $"connect {remote} {ds.Local}"));
+            return new Call(await process.OpenAsync($"{protodir}/{number}/data", NinePConstants.ORDWR), cfd, $"{protodir}/{number}");
         }
         catch (SyscallException)
         {
@@ -323,8 +324,8 @@ public static class Net
     private static async Task<string> ReadAsync(Process process, int fd, int count)
         => Encoding.UTF8.GetString((await process.ReadAsync(fd, count)).Span);
 
-    // A dialed call: its data and its ctl.
-    public readonly record struct Call(int Data, int Ctl);
+    // A dialed call: its data, its ctl and its conversation's directory, as dial's dir gives it.
+    public readonly record struct Call(int Data, int Ctl, string Dir);
 
-    private sealed record Dialstring(string? NetDir, string Proto, string Rem);
+    private sealed record Dialstring(string? NetDir, string Proto, string Rem, string? Local);
 }
