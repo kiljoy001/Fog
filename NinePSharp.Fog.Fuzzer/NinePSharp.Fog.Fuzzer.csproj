@@ -21,4 +21,10 @@
     <PackageReference Include="SharpFuzz" Version="2.2.0" />
   </ItemGroup>
 
+  <!-- fog-dis-load's loaders, compiled by both limbos with the Dis test fixtures. -->
+  <ItemGroup>
+    <EmbeddedResource Include="..\NinePSharp.Fog.Dis.Tests\Fixtures\loadonly.32.dis" LogicalName="loadonly.32.dis" />
+    <EmbeddedResource Include="..\NinePSharp.Fog.Dis.Tests\Fixtures\loadonly.64.dis" LogicalName="loadonly.64.dis" />
+  </ItemGroup>
+
 </Project>

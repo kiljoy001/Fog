@@ -21,7 +21,12 @@ internal static class DisProgram
         IReadOnlyList<string> argv,
         CancellationToken cancellationToken)
     {
-        var vm = new DisVm(module.WordSize) { EndWithLastProg = true };
+        // load reads through the process's namespace, never the silo host's disk.
+        var vm = new DisVm(module.WordSize)
+        {
+            EndWithLastProg = true,
+            ModuleSource = path => DisModuleSource.ReadAsync(process, path, DisLoader.ImageLimit),
+        };
         vm.RegisterNativeModule(DisSys.Create(process));
         vm.RegisterNativeModule(MathNative.Create());
         vm.RegisterNativeModule(IPintsNative.Create());
