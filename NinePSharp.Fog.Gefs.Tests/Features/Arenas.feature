@@ -310,6 +310,7 @@ Feature: Arenas divide a device's blocks and log every allocation, after 9front'
   Scenario: A device file is made at its full size and reads back what was written
     Given a new device file of 40 blocks
     Then the file is 40 blocks long
+    And on Unix the file is readable and writable by its owner alone
     When block 5 of it is written, and it is closed and opened again
     Then block 5 reads back as written
     And opening it a second time while it is open fails

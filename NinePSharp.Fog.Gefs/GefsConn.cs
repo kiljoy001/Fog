@@ -9,9 +9,12 @@ namespace NinePSharp.Fog.Gefs;
 
 // fs.c's runfs for one connection: each 9P message read whole and answered in turn, each fid's
 // tree, file and user kept as gefs's Fid keeps them, and an attach authenticated through an auth
-// file factotum speaks for, as gefs does without -A. Where gefs would read or write a fid not
-// opened for it, or fault on an auth fid used as a file, Fog refuses with gefs's errors.
-public sealed class GefsConn(GefsServer server, Func<int, Task<byte[]>> readn, Func<byte[], Task> write, Func<Task<IGefsAuth>> authnew)
+// file factotum speaks for, as gefs does without -A; with noauth, as gefs -A, there is no auth
+// file and an attach is taken for the user it names. Before an attach's tree is looked up,
+// attaching, when given, sees its name and user, and may make the tree or refuse the attach:
+// Fog's, not gefs's. Where gefs would read or write a fid not opened for it, or fault on an auth
+// fid used as a file, Fog refuses with gefs's errors.
+public sealed class GefsConn(GefsServer server, Func<int, Task<byte[]>> readn, Func<byte[], Task> write, Func<Task<IGefsAuth>> authnew, bool noauth = false, Func<string, string, Task>? attaching = null)
 {
     // Max9p, and the iounit before Tversion sets one.
     public const int Max9p = 32 * 1024;
@@ -27,6 +30,7 @@ public sealed class GefsConn(GefsServer server, Func<int, Task<byte[]>> readn, F
     private const string Einuse = "resource in use";
     private const string Enouser = "user does not exist";
     private const string Ebadu = "attach -- unknown user or failed authentication";
+    private const string Eauth = "authentication failed";
     private const string Erdonly = "file system read only";
     private const string Eauthp = "authread -- auth protocol not finished";
     private const string Eauthd = "authread -- not enough data";
@@ -254,6 +258,11 @@ public sealed class GefsConn(GefsServer server, Func<int, Task<byte[]>> readn, F
     // fsauth: an auth file for any user but none, with a new qid, its conversation factotum's.
     private async Task<ISerializable> AuthAsync(Tauth m)
     {
+        if (noauth)
+        {
+            throw new IOException(Eauth);
+        }
+
         if (m.Uname == "none")
         {
             throw new IOException(Enone);
@@ -276,6 +285,11 @@ public sealed class GefsConn(GefsServer server, Func<int, Task<byte[]>> readn, F
     // fsattach: the tree, the user, the authentication, then the permit for a name starting with %.
     private async Task<ISerializable> AttachAsync(Tattach m)
     {
+        if (attaching is not null)
+        {
+            await attaching(m.Aname, m.Uname);
+        }
+
         GefsFs fs = server.Mount(m.Aname, m.Uname);
         if (m.Afid != NinePConstants.NoFid)
         {
@@ -288,7 +302,7 @@ public sealed class GefsConn(GefsServer server, Func<int, Task<byte[]>> readn, F
 
             authok = true;
         }
-        else if (m.Uname != "none" || !authok)
+        else if (!noauth && (m.Uname != "none" || !authok))
         {
             throw new IOException(Ebadu);
         }

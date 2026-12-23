@@ -150,6 +150,40 @@ Feature: A store is served over 9P, as gefs's fs.c serves a connection
       | Tauth 100 glenda main  | Rerror can't open /mnt/factotum/rpc   |
       | Tread 100 0 100        | Rerror unknown fid                    |
 
+  @FOG_GEFS_717
+  Scenario: Without authentication, as gefs -A, an attach is taken for the user it names
+    Given a client connected to the server without authentication
+    And the client has versioned the connection with a message size of 8216
+    When the client sends:
+      | message                     | reply                            |
+      | Tauth 100 glenda main       | Rerror authentication failed     |
+      | Tauth 101 none main         | Rerror authentication failed     |
+      | Tattach 1 -1 glenda main    | Rattach dir                      |
+      | Tattach 2 -1 none main      | Rattach dir                      |
+      | Tattach 3 -1 adm %main      | Rattach dir                      |
+      | Tattach 4 -1 glenda %main   | Rerror permission denied         |
+      | Tattach 5 -1 stranger main  | Rerror user does not exist       |
+      | Tattach 6 -1 glenda nosuch  | Rerror attach -- bad specifier   |
+      | Tattach 7 100 glenda main   | Rerror unknown fid               |
+      | Tcreate 3 made 0644 1       | Rcreate file 8216                |
+      | Tcreate 1 other 0644 1      | Rerror permission denied         |
+
+  @FOG_GEFS_717
+  Scenario: Without authentication, an attach's tree may be made, or the attach refused, before it is looked up
+    Given a client connected to the server without authentication, its attaches making their trees
+    And the client has versioned the connection with a message size of 8216
+    When the client sends:
+      | message                      | reply                             |
+      | Tattach 1 -1 adm agents      | Rattach dir                       |
+      | Tcreate 1 made 0644 1        | Rcreate file 8216                 |
+      | Tattach 2 -1 glenda agents   | Rattach dir                       |
+      | Twalk 2 3 made               | Rwalk file                        |
+      | Tattach 4 -1 glenda main     | Rattach dir                       |
+      | Twalk 4 5 made               | Rerror directory entry not found  |
+      | Tattach 6 -1 glenda refused  | Rerror not a scratch label        |
+      | Tattach 6 -1 stranger other  | Rerror user does not exist        |
+    Then the attaches seen were "adm agents, glenda agents, glenda main, glenda refused, stranger other"
+
   @FOG_GEFS_712
   Scenario: A member of adm attached to %main has the permit
     Given the client has versioned the connection with a message size of 8216

@@ -439,6 +439,15 @@ public sealed class ArenaSteps : IDisposable
     [Then(@"^the file is (\d+) blocks long$")]
     public void ThenFileLength(long blocks) => Assert.Equal(blocks * B, new FileInfo(path!).Length);
 
+    [Then("on Unix the file is readable and writable by its owner alone")]
+    public void ThenFileOwnersAlone()
+    {
+        if (!OperatingSystem.IsWindows())
+        {
+            Assert.Equal(UnixFileMode.UserRead | UnixFileMode.UserWrite, File.GetUnixFileMode(path!));
+        }
+    }
+
     [When(@"^block (\d+) of it is written, and it is closed and opened again$")]
     public void WhenFileWritten(long block)
     {

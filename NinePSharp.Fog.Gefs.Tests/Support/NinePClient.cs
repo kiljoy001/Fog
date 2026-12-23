@@ -18,9 +18,9 @@ internal sealed class NinePClient
     private byte[] pending = [];
     private ushort tag;
 
-    public NinePClient(GefsServer server, Func<Task<IGefsAuth>> authnew)
+    public NinePClient(GefsServer server, Func<Task<IGefsAuth>> authnew, bool noauth = false, Func<string, string, Task>? attaching = null)
     {
-        Conn = new GefsConn(server, ReadnAsync, reply => Deaf ? throw new IOException("i/o on hungup channel") : toClient.Writer.WriteAsync(reply).AsTask(), authnew);
+        Conn = new GefsConn(server, ReadnAsync, reply => Deaf ? throw new IOException("i/o on hungup channel") : toClient.Writer.WriteAsync(reply).AsTask(), authnew, noauth, attaching);
         Serving = Task.Run(Conn.ServeAsync);
     }
 

@@ -10,6 +10,7 @@ namespace NinePSharp.Fog.Gefs.Tests.Steps;
 public sealed class ConnSteps(StoreContext context)
 {
     private readonly List<ScriptedAuth> conversations = [];
+    private readonly List<string> attaches = [];
     private NinePClient? client;
     private string? factotumDown;
     private byte[] reply = [];
@@ -32,6 +33,34 @@ public sealed class ConnSteps(StoreContext context)
             conversations.Add(auth);
             return Task.FromResult<IGefsAuth>(auth);
         });
+
+    // gefs -A: no auth file, and factotum never asked.
+    [Given("a client connected to the server without authentication")]
+    public void GivenClientWithoutAuth()
+        => client = new NinePClient(context.Server!, () => throw new InvalidOperationException("factotum asked without authentication"), noauth: true);
+
+    // As fog scratch serves its store: an attach's name it has no tree for is made a fork of main,
+    // and "refused" is refused; every attach seen is recorded.
+    [Given("a client connected to the server without authentication, its attaches making their trees")]
+    public void GivenClientMaking()
+        => client = new NinePClient(context.Server!, () => throw new InvalidOperationException("factotum asked without authentication"), noauth: true, attaching: (aname, uname) =>
+        {
+            attaches.Add($"{uname} {aname}");
+            if (aname == "refused")
+            {
+                throw new GefsException("not a scratch label");
+            }
+
+            if (aname != "main" && context.Store!.FindLabel(aname) is null)
+            {
+                context.Server!.Snap("main", aname, true);
+            }
+
+            return Task.CompletedTask;
+        });
+
+    [Then(@"^the attaches seen were ""(.*)""$")]
+    public void ThenAttaches(string seen) => Assert.Equal(seen, string.Join(", ", attaches));
 
     [Given(@"^the client has versioned the connection with a message size of (\d+)$")]
     public async Task GivenVersioned(int msize) => Assert.Equal($"Rversion {msize} 9P2000", NinePClient.Text(await Client.RpcAsync($"Tversion {msize} 9P2000")));
