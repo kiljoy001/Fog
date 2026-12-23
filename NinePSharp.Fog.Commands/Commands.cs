@@ -8,6 +8,7 @@ public static class Commands
     public static IReadOnlyDictionary<string, ProgramMain> All { get; } = new Dictionary<string, ProgramMain>
     {
         ["auth/aescbc"] = Aescbc.MainAsync,
+        ["aan"] = Aan.MainAsync,
         ["auth/factotum"] = Factotum.MainAsync,
         ["auth/newns"] = AuthNewns.MainAsync,
         ["auth/secstore"] = Secstore.MainAsync,
@@ -42,10 +43,13 @@ public static class Commands
         ["pwd"] = Pwd.MainAsync,
         ["read"] = Read.MainAsync,
         ["rm"] = Rm.MainAsync,
+        ["rimport"] = Rimport.MainAsync,
         ["sed"] = Sed.MainAsync,
         ["date"] = Date.MainAsync,
         ["seq"] = Seq.MainAsync,
         ["sort"] = Sort.MainAsync,
+        ["srv"] = SrvCommand.MainAsync,
+        ["9fs"] = SrvCommand.MainAsync,
         ["sleep"] = Sleep.MainAsync,
         ["tee"] = Tee.MainAsync,
         ["test"] = Test.MainAsync,

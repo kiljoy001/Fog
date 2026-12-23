@@ -26,5 +26,23 @@ applies the control export's session, fid, request, message-size and lifetime bo
   after the root would get number 0, the "no parent" sentinel.
 - `bash scripts/run-quality.sh`: passed; merged coverage 86.06% lines, 77.77% branches.
 
-Not yet done: `/n/{name}` resolution and import, installation by writing `/bin/{app}`, each
+`srv(1)` now dials a machine's 9P service, posts the connection in `/srv`, and, with `-m` or a
+mount flag, mounts it; `/bin/9fs` is the `srv -m` form for a host (`NinePSharp.Fog.Commands/SrvCommand.cs`,
+with a loopback test in `NinePSharp.Fog.Rc.Tests/SrvTests.cs`).  The test suite also mounts a real
+9front VM's `exportfs -r` over TCP when `FOG_SRV_9FRONT` names the forwarded address
+(`tcp!127.0.0.1!15564` in the VM harness), reads and creates through the mounted tree, and runs
+concurrent mounts and creates.  `NinePSharp.Fog.Coyote.Tests/SrvInterleavingTests.cs` explores
+concurrent `srv` mounts under Coyote with data-race checking.  This is 9front's mechanism for
+mounting a raw 9P server.
+
+`rimport(1)` (`NinePSharp.Fog.Commands/Rimport.cs`) follows 9front's `rimport`: it dials rcpu,
+authenticates through factotum, negotiates TLS-PSK, sends `exec exportfs -r <tree>`, and mounts the
+resulting conversation.  Fog has no devtls, so `Process.MountStreamAsync` mounts the C# TLS stream
+through `StreamPeer`/`StreamLease`, and a holder process keeps the conversation's descriptor open
+after `rimport` exits.  The test mounts `dev9p.rentonsoftworks.coin:/lib/ndb` and reads `common`
+when `FOG_RIMPORT_PASS` is set, and mounts the posted `/srv` file a second time.  `-s` posts the
+stream descriptor as 9front's rimport posts fd 0.  `-p` (aan) is the one flag not implemented, as
+Fog has no aan.
+
+Not yet done: `/n/{name}` resolution on walk, `rimport -p`, installation by writing `/bin/{app}`, each
 application's own namespace, and resource-side (grain) authorization checks.
