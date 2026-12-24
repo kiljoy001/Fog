@@ -1614,5 +1614,13 @@
     "commit": "d62f414",
     "print": "dc39d799bb21c8b8",
     "reason": "the LEB128 offset walks backward into the preamble, so the component reader rereads the same section without end"
+  },
+  {
+    "file": "FogSecurityGuard.cs",
+    "mutator": "PostIncrementExpression to PostDecrementExpression mutation",
+    "line": "i++;",
+    "commit": "50e62c96c8c0",
+    "print": "5ce940b03a7327df",
+    "reason": "HasLoneSurrogate steps back over the low half of a pair, and the loop's own i++ brings it to the same index again, for ever"
   }
 ]
