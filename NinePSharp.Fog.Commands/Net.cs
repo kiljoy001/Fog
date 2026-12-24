@@ -252,6 +252,8 @@ public static class Net
             string name = (await ReadAsync(process, cfd, 255)).TrimStart(' ');
             string number = Libc.Strtoul(name, 0, out _).ToString(CultureInfo.InvariantCulture);
             string protodir = cname[..cname.LastIndexOf('/')];
+
+            // Stryker disable once Conditional : with no local address the other arm writes "connect remote " instead, and devip, as Fog's ip device, tokenizes a ctl message, so its trailing blank is not a field
             await process.WriteAsync(cfd, Encoding.UTF8.GetBytes(ds.Local is null ? $"connect {remote}" : $"connect {remote} {ds.Local}"));
             return new Call(await process.OpenAsync($"{protodir}/{number}/data", NinePConstants.ORDWR), cfd, $"{protodir}/{number}");
         }

@@ -208,6 +208,8 @@ public static class Aan
                     }
 
                     done = true;
+
+                    // Stryker disable once Statement : the loop condition reads done, so without the return an empty frame's zero-byte read and write lead back to it and it ends there
                     return;
                 }
 
@@ -232,6 +234,8 @@ public static class Aan
                 catch (SyscallException)
                 {
                     done = true;
+
+                    // Stryker disable once Statement : the loop condition reads done next, so the loop ends without the return too
                     return;
                 }
             }
@@ -349,6 +353,8 @@ public static class Aan
                 if (!await SendRawAsync([.. header, .. b.Data.AsSpan(0, b.Length)]))
                 {
                     failed = true;
+
+                    // Stryker disable once Statement : the call is lost, so each later buffer's send fails as well and only sets failed again; the main loop reconnects and resends them all
                     return;
                 }
             }
