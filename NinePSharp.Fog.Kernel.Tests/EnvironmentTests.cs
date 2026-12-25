@@ -157,6 +157,42 @@ public sealed class EnvironmentTests
         Assert.Equal([reader, writer], init.OpenDescriptors());
     }
 
+    // An environment with descriptors of its own closes them at its end: a pipe whose last writer
+    // it held reads as ended.
+    [Fact]
+    public async Task AnEnvironmentsEndClosesTheDescriptorsItAloneHeld()
+    {
+        Process init = await BootAsync();
+        (int reader, int writer) = await init.PipeAsync();
+        Process environment = init.ForkEnvironment(RforkFlags.Fdg);
+        await init.CloseAsync(writer);
+        Task<ReadOnlyMemory<byte>> read = init.ReadAsync(reader, 10).AsTask();
+        Assert.False(read.IsCompleted);
+
+        await environment.EndEnvironmentAsync().AsTask().WaitAsync(Bound);
+
+        Assert.Equal(0, (await read.WaitAsync(Bound)).Length);
+    }
+
+    // A process that ends closes the descriptors it alone held: a pipe whose last writer was the
+    // child's reads as ended once the child is gone.
+    [Fact]
+    public async Task AProcessesEndClosesTheDescriptorsItAloneHeld()
+    {
+        Process init = await BootAsync();
+        (int reader, int writer) = await init.PipeAsync();
+        var go = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        init.Fork(RforkFlags.Proc | RforkFlags.Fdg, _ => go.Task);
+        await init.CloseAsync(writer);
+        Task<ReadOnlyMemory<byte>> read = init.ReadAsync(reader, 10).AsTask();
+        Assert.False(read.IsCompleted);
+
+        go.SetResult();
+        await init.WaitAsync().WaitAsync(Bound);
+
+        Assert.Equal(0, (await read.WaitAsync(Bound)).Length);
+    }
+
     // The descriptors open in a group are numbered lowest first.
     [Fact]
     public async Task OpenDescriptorsAreGivenLowestFirst()
