@@ -56,6 +56,28 @@ public sealed class ReadOnlyBindTests
         Assert.Equal("mounted directory forbids creation: '/ro-mnt/new'", create.Message);
     }
 
+    // A mount point's flags are those of the mount it crossed, not of one made later on the
+    // directory it leads to: /ro-dir bound on /rw-mnt, then itself made the mount point of a
+    // read-only bind, is still removed through /rw-mnt, as the remove of /rw-mnt is of /ro-dir.
+    [Fact]
+    public async Task AMountPointIsJudgedByTheMountItCrossedNotByOneOnWhatItLeadsTo()
+    {
+        Process init = await BootAsync();
+        await MakeAsync(init);
+        foreach (string dir in (string[])["/ro-dir", "/rw-mnt"])
+        {
+            await init.CloseAsync(await init.CreateAsync(dir, NinePConstants.OREAD, (uint)NinePConstants.FileMode9P.DMDIR | 0b111_111_101));
+        }
+
+        await init.BindAsync("/ro-dir", "/rw-mnt", MountFlags.Replace);
+        await init.BindAsync("/ro-src", "/ro-dir", MountFlags.Replace | MountFlags.ReadOnly);
+
+        await init.RemoveAsync("/rw-mnt");
+
+        SyscallException gone = await Assert.ThrowsAsync<SyscallException>(async () => await init.StatAsync("/ro-dir"));
+        Assert.Equal("file does not exist: '/ro-dir'", gone.Message);
+    }
+
     // bindmount's Ebadarg: a member both creating and read-only, or a flag it does not know.
     [Theory]
     [InlineData(MountFlags.Create | MountFlags.ReadOnly)]

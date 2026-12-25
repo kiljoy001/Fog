@@ -834,6 +834,11 @@ public sealed partial class Process
         {
             await new NamespaceSyscalls(devices, Attach).BindAsync(process, name, old, flags);
         }
+        catch (IOException error)
+        {
+            // A # name's device that cannot be attached here, as namec's error is the call's.
+            throw new SyscallException(error.Message);
+        }
         catch (NamespaceException error) when (error.Error == NamespaceError.ResourceNotFound)
         {
             throw await NotFoundAsync(await ResolvesAsync(name) ? old : name);
@@ -1012,6 +1017,8 @@ public sealed partial class Process
 
         // The new root is dot as it is, read-only still when dot was reached through MREADONLY.
         ChannelFrame dot = process.CurrentDirectory.Frames[^1];
+
+        // Stryker disable once String : NameOf puts a / after the first frame's name and Clean takes // as /, so the root frame named / or named nothing gives every name alike
         NamespaceChannel root = NamespaceChannel.Restore([new ChannelFrame("/", dot.Handle, ReadOnly: dot.ReadOnly)]);
         process.ChangeRoot(root);
         process.ChangeDirectory(root);
@@ -1046,6 +1053,7 @@ public sealed partial class Process
 
     // A number from the kernel's id space, which no process or other reservation has while it lasts,
     // as a Dis Prog is numbered.
+    // Stryker disable once Checked : VProcessTable counts its ids from 1 and gives no way to start further on, so a test past int.MaxValue would take over two billion reservations
     public int ReserveId() => checked((int)kernel.Table.ReserveId());
 
     // pctl(NODEVS): # names other than |, e and a bare s can no longer be attached in this

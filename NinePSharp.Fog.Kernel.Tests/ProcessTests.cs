@@ -113,8 +113,10 @@ public sealed class ProcessTests
         await init.AlarmAsync(0);
         init.Millisec();
         await init.HostAsync(_ => Task.FromResult(0)).WaitAsync(KernelDriver.Bound);
+        init.ForkEnvironment(RforkFlags.Fdg);
+        init.RootAtDirectory();
         Assert.Equal(
-            "Create Pwrite Pread Fstat Seek Fd2path Iounit Dup Dup Close Fwstat Close Stat Wstat Open Close Pipe Chdir Bind Open Close Unmount Remove Rfork Rfork Await Sleep Alarm Millisec none",
+            "Create Pwrite Pread Fstat Seek Fd2path Iounit Dup Dup Close Fwstat Close Stat Wstat Open Close Pipe Chdir Bind Open Close Unmount Remove Rfork Rfork Await Sleep Alarm Millisec none Rfork Rfork",
             string.Join(' ', names.Select(n => n ?? "none")));
     }
 

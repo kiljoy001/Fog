@@ -78,6 +78,52 @@ public sealed class ReapNoteTests
         Assert.Null(init.TakeNote());
     }
 
+    // A reaper of kill alone, set after a note that is not kill waited, leaves that note waiting.
+    [Fact]
+    public async Task AReaperOfKillSetLateLeavesANoteThatIsNotKillWaiting()
+    {
+        Process init = await FogKernel.InMemory(new Dictionary<string, ProgramMain>()).BootAsync();
+        var reaped = new List<string>();
+        Assert.True(init.PostNote("hangup"));
+
+        init.SetReaper(note =>
+        {
+            lock (reaped)
+            {
+                reaped.Add(note);
+            }
+
+            return Task.CompletedTask;
+        });
+
+        Assert.False(init.IsReaped());
+        Assert.Equal("hangup", init.TakeNote());
+        lock (reaped)
+        {
+            Assert.Empty(reaped);
+        }
+    }
+
+    // A process already reaped, given a reaper of every note, has that reaper told the note it was
+    // reaped by, and no other.
+    [Fact]
+    public async Task AReaperOfEveryNoteSetAfterAReapIsToldTheReapNote()
+    {
+        Process init = await FogKernel.InMemory(new Dictionary<string, ProgramMain>()).BootAsync();
+        await init.ReapAsync("kill");
+        var reaped = new TaskCompletionSource<string>(TaskCreationOptions.RunContinuationsAsynchronously);
+
+        init.SetReaper(
+            note =>
+            {
+                reaped.TrySetResult(note);
+                return Task.CompletedTask;
+            },
+            everyNote: true);
+
+        Assert.Equal("kill", await reaped.Task.WaitAsync(TimeSpan.FromSeconds(5)));
+    }
+
     [Fact]
     public async Task AKillNoteWithoutAReaperIsQueuedAndNotReaped()
     {
