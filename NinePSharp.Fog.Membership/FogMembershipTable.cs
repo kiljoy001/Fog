@@ -12,17 +12,23 @@ namespace NinePSharp.Fog.Membership;
 /// </summary>
 public sealed class FogMembershipTable : IMembershipTable
 {
-    private readonly FogTransactionClient client;
+    private readonly IFogMembershipExecutor executor;
     private readonly IAdmissionList admissions;
     private readonly FogMembershipOptions options;
     private string? controlBoot;
 
     public FogMembershipTable(FogTransactionClient client, IAdmissionList admissions, FogMembershipOptions options)
+        : this(new FogMembershipControlExecutor(client, options), admissions, options)
     {
-        ArgumentNullException.ThrowIfNull(client);
+    }
+
+    /// <summary>A table whose operations run in <paramref name="executor"/>: the control host, or the data node's table file.</summary>
+    public FogMembershipTable(IFogMembershipExecutor executor, IAdmissionList admissions, FogMembershipOptions options)
+    {
+        ArgumentNullException.ThrowIfNull(executor);
         ArgumentNullException.ThrowIfNull(admissions);
         ArgumentNullException.ThrowIfNull(options);
-        this.client = client;
+        this.executor = executor;
         this.admissions = admissions;
         this.options = options;
     }
@@ -268,33 +274,10 @@ public sealed class FogMembershipTable : IMembershipTable
         bool read = false,
         CancellationToken cancellationToken = default)
     {
-        var inputs = new Dictionary<string, byte[]>(StringComparer.Ordinal)
-        {
-            ["request"] = FogMembershipCodec.SerializeRequest(request, options.MaximumBytes),
-        };
-        if (entry is not null)
-        {
-            inputs["entry"] = FogMembershipCodec.SerializeRows(entry, options.MaximumBytes, options.MaximumRows);
-        }
-
-        if (votes is not null)
-        {
-            inputs["votes"] = FogMembershipCodec.SerializeVotes(votes, options.MaximumBytes, options.MaximumRows);
-        }
-
-        string[] outputs = read ? ["reply", "entries", "suspects"] : ["reply"];
-        IReadOnlyDictionary<string, byte[]> result = await client.ExecuteAsync(
-            FogMembershipOptions.ServiceName,
-            inputs,
-            outputs,
-            cancellationToken).ConfigureAwait(false);
-        FogMembershipReply reply = FogMembershipCodec.ParseReply(result["reply"], options.MaximumBytes);
-        IReadOnlyList<FogMembershipRow> entries = read
-            ? FogMembershipCodec.ParseRows(result["entries"], options.MaximumBytes, options.MaximumRows)
-            : [];
-        IReadOnlyList<FogMembershipVote> suspectVotes = read
-            ? FogMembershipCodec.ParseVotes(result["suspects"], options.MaximumBytes, options.MaximumRows)
-            : [];
+        FogMembershipResult outcome = await executor.ExecuteAsync(request, entry, votes, read, cancellationToken).ConfigureAwait(false);
+        FogMembershipReply reply = outcome.Reply;
+        IReadOnlyList<FogMembershipRow> entries = outcome.Entries;
+        IReadOnlyList<FogMembershipVote> suspectVotes = outcome.Votes;
         if (reply.Op != request.Op || (read && reply.RowCount != entries.Count))
         {
             throw new FogException("invalid-request");

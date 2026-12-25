@@ -2,6 +2,14 @@
 
 Status: proposal for review. No code, no tests and no deployment in this change.
 
+> **Superseded in part (2026-12-23).** Cluster membership no longer goes through 9mint, a
+> Tendermint chain or a control host. One data node, set up by hand, serves one gefs over the
+> network holding all cluster data, and Orleans's membership table is a file in it, kept under
+> an exclusive lock so a table version is a compare-and-swap. There is no election; moving the
+> data node is manual. What is built is described in
+> [NinePSharp.Fog.Membership](../../../NinePSharp.Fog.Membership/README.md). The DID admission,
+> chain and control-host parts below are kept for the record and do not decide.
+
 This document follows the specification that already decides the shape:
 [the Fog architecture](../fog-architecture/README.md) ("agreed direction; where an
 older specification disagrees, this one decides"), and the concrete version-one

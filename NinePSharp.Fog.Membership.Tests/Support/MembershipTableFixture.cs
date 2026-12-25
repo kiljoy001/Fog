@@ -7,18 +7,26 @@ namespace NinePSharp.Fog.Membership.Tests.Support;
 internal sealed class MembershipTableFixture : IAsyncDisposable
 {
     internal MembershipTableFixture(FogMembershipOptions? options = null)
+        : this(new FakeMembershipControlHost(), options)
     {
-        Host = new FakeMembershipControlHost();
+    }
+
+    internal MembershipTableFixture(IMembershipTableHost host, FogMembershipOptions? options = null)
+    {
+        Host = host;
         Admissions = new FakeAdmissionList();
         Options = options ?? new FogMembershipOptions(
             FakeMembershipControlHost.ServiceId,
             FakeMembershipControlHost.ClusterId,
             TimeSpan.FromSeconds(30));
-        Table = new FogMembershipTable(Host.Client, Admissions, Options);
+        Table = new FogMembershipTable(Host.Executor(Options), Admissions, Options);
         Gateway = new FogGatewayListProvider(Table, Options);
     }
 
-    public FakeMembershipControlHost Host { get; }
+    public IMembershipTableHost Host { get; }
+
+    /// <summary>The control host, for tests of its transport and of its replies going wrong.</summary>
+    public FakeMembershipControlHost Control => (FakeMembershipControlHost)Host;
 
     public FakeAdmissionList Admissions { get; }
 
@@ -29,6 +37,9 @@ internal sealed class MembershipTableFixture : IAsyncDisposable
     public FogGatewayListProvider Gateway { get; }
 
     public async ValueTask DisposeAsync() => await Host.DisposeAsync();
+
+    /// <summary>A fixture whose table is kept as files, as on the cluster's data node.</summary>
+    internal static MembershipTableFixture OnFiles(FogMembershipOptions? options = null) => new(new FileMembershipTableHost(), options);
 
     internal async Task InitializeAsync(bool tryInit = true) => await Table.InitializeMembershipTable(tryInit);
 

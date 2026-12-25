@@ -12,11 +12,23 @@ public sealed class MembershipGuardTests
     public async Task ConstructorNullsAreRejected()
     {
         await using var fixture = new MembershipTableFixture();
-        Assert.Throws<ArgumentNullException>(() => new FogMembershipTable(null!, fixture.Admissions, fixture.Options));
-        Assert.Throws<ArgumentNullException>(() => new FogMembershipTable(fixture.Host.Client, null!, fixture.Options));
-        Assert.Throws<ArgumentNullException>(() => new FogMembershipTable(fixture.Host.Client, fixture.Admissions, null!));
+        Assert.Throws<ArgumentNullException>(() => new FogMembershipTable((NinePSharp.Fog.Server.FogTransactionClient)null!, fixture.Admissions, fixture.Options));
+        Assert.Throws<ArgumentNullException>(() => new FogMembershipTable(fixture.Control.Client, null!, fixture.Options));
+        Assert.Throws<ArgumentNullException>(() => new FogMembershipTable(fixture.Control.Client, fixture.Admissions, null!));
         Assert.Throws<ArgumentNullException>(() => new FogGatewayListProvider(null!, fixture.Options));
         Assert.Throws<ArgumentNullException>(() => new FogGatewayListProvider(fixture.Table, null!));
+    }
+
+    [Fact]
+    public async Task ExecutorsAndTheTableOverThemRefuseNulls()
+    {
+        await using var fixture = new MembershipTableFixture();
+        IFogMembershipExecutor executor = fixture.Control.Executor(fixture.Options);
+        Assert.Throws<ArgumentNullException>(() => new FogMembershipTable((IFogMembershipExecutor)null!, fixture.Admissions, fixture.Options));
+        Assert.Throws<ArgumentNullException>(() => new FogMembershipTable(executor, fixture.Admissions, null!));
+        Assert.Throws<ArgumentNullException>(() => new FogMembershipControlExecutor(null!, fixture.Options));
+        Assert.Throws<ArgumentNullException>(() => new FogMembershipControlExecutor(fixture.Control.Client, null!));
+        await Assert.ThrowsAsync<ArgumentNullException>(() => new FogMembershipControlExecutor(fixture.Control.Client, fixture.Options).ExecuteAsync(null!, null, null, false, default));
     }
 
     [Fact]
@@ -41,7 +53,7 @@ public sealed class MembershipGuardTests
     {
         await using var fixture = new MembershipTableFixture();
         await fixture.Gateway.InitializeGatewayListProvider();
-        Assert.False(fixture.Host.LastTryInit);
+        Assert.False(fixture.Control.LastTryInit);
     }
 
     [Fact]
@@ -135,7 +147,7 @@ public sealed class MembershipGuardTests
     {
         await using var fixture = new MembershipTableFixture();
         await fixture.InitializeAsync();
-        fixture.Host.CorruptOp = true;
+        fixture.Control.CorruptOp = true;
 
         var error = await Assert.ThrowsAsync<FogException>(() => fixture.Table.ReadAll());
         Assert.Equal("invalid-request", error.Code);
@@ -146,7 +158,7 @@ public sealed class MembershipGuardTests
     {
         await using var fixture = new MembershipTableFixture();
         await fixture.InitializeAsync();
-        fixture.Host.CorruptRowCount = true;
+        fixture.Control.CorruptRowCount = true;
 
         var error = await Assert.ThrowsAsync<FogException>(() => fixture.Table.ReadAll());
         Assert.Equal("invalid-request", error.Code);
@@ -160,7 +172,7 @@ public sealed class MembershipGuardTests
         var address = MembershipTestData.Address(11630);
         fixture.Admissions.Admit(address, "did:write");
         TableVersion current = await fixture.VersionAsync();
-        fixture.Host.CorruptRowCount = true;
+        fixture.Control.CorruptRowCount = true;
 
         Assert.True(await fixture.Table.InsertRow(MembershipTestData.Entry(address), MembershipTestData.Next(current)));
     }
@@ -178,7 +190,7 @@ public sealed class MembershipGuardTests
     {
         await using var fixture = new MembershipTableFixture();
         await fixture.InitializeAsync();
-        fixture.Host.ForcedFailure = (FogMembershipOp.DeleteAll, "unavailable");
+        fixture.Control.ForcedFailure = (FogMembershipOp.DeleteAll, "unavailable");
 
         var error = await Assert.ThrowsAsync<FogException>(() =>
             fixture.Table.DeleteMembershipTableEntries(FakeMembershipControlHost.ClusterId));
@@ -190,7 +202,7 @@ public sealed class MembershipGuardTests
     {
         await using var fixture = new MembershipTableFixture();
         await fixture.InitializeAsync();
-        fixture.Host.ForcedFailure = (FogMembershipOp.Cleanup, "unavailable");
+        fixture.Control.ForcedFailure = (FogMembershipOp.Cleanup, "unavailable");
 
         var error = await Assert.ThrowsAsync<FogException>(() =>
             fixture.Table.CleanupDefunctSiloEntries(new DateTimeOffset(MembershipTestData.Start)));
@@ -202,7 +214,7 @@ public sealed class MembershipGuardTests
     {
         await using var fixture = new MembershipTableFixture();
         await fixture.InitializeAsync();
-        fixture.Host.ForcedFailure = (FogMembershipOp.ReadRow, "unavailable");
+        fixture.Control.ForcedFailure = (FogMembershipOp.ReadRow, "unavailable");
 
         var error = await Assert.ThrowsAsync<FogException>(() => fixture.Table.ReadRow(MembershipTestData.Address(11631)));
         Assert.Equal("unavailable", error.Code);
@@ -213,7 +225,7 @@ public sealed class MembershipGuardTests
     {
         await using var fixture = new MembershipTableFixture();
         await fixture.InitializeAsync();
-        fixture.Host.ForcedFailure = (FogMembershipOp.ReadAll, "unavailable");
+        fixture.Control.ForcedFailure = (FogMembershipOp.ReadAll, "unavailable");
 
         var error = await Assert.ThrowsAsync<FogException>(() => fixture.Table.ReadAll());
         Assert.Equal("unavailable", error.Code);
@@ -226,7 +238,7 @@ public sealed class MembershipGuardTests
         await fixture.InitializeAsync();
         var address = MembershipTestData.Address(11632);
         fixture.Admissions.Admit(address, "did:alive");
-        fixture.Host.ForcedFailure = (FogMembershipOp.Alive, "unavailable");
+        fixture.Control.ForcedFailure = (FogMembershipOp.Alive, "unavailable");
 
         var error = await Assert.ThrowsAsync<FogException>(() => fixture.Table.UpdateIAmAlive(MembershipTestData.Entry(address)));
         Assert.Equal("unavailable", error.Code);
@@ -240,7 +252,7 @@ public sealed class MembershipGuardTests
         var address = MembershipTestData.Address(11633);
         fixture.Admissions.Admit(address, "did:unexpected");
         TableVersion current = await fixture.VersionAsync();
-        fixture.Host.ForcedFailure = (FogMembershipOp.Insert, "invalid");
+        fixture.Control.ForcedFailure = (FogMembershipOp.Insert, "invalid");
 
         var error = await Assert.ThrowsAsync<FogException>(() =>
             fixture.Table.InsertRow(MembershipTestData.Entry(address), MembershipTestData.Next(current)));
@@ -255,7 +267,7 @@ public sealed class MembershipGuardTests
         var address = MembershipTestData.Address(11634);
         fixture.Admissions.Admit(address, "did:silent");
         TableVersion current = await fixture.VersionAsync();
-        fixture.Host.ForcedFailure = (FogMembershipOp.Insert, null);
+        fixture.Control.ForcedFailure = (FogMembershipOp.Insert, null);
 
         var error = await Assert.ThrowsAsync<FogException>(() =>
             fixture.Table.InsertRow(MembershipTestData.Entry(address), MembershipTestData.Next(current)));
@@ -269,7 +281,7 @@ public sealed class MembershipGuardTests
         await fixture.InitializeAsync();
         var address = MembershipTestData.Address(11635);
         await fixture.JoinAsync(address, "did:two-rows");
-        fixture.Host.CorruptReadRowCount = true;
+        fixture.Control.CorruptReadRowCount = true;
 
         var error = await Assert.ThrowsAsync<FogException>(() => fixture.Table.ReadRow(address));
         Assert.Equal("invalid-request", error.Code);
@@ -282,7 +294,7 @@ public sealed class MembershipGuardTests
         await fixture.InitializeAsync();
         var address = MembershipTestData.Address(11636);
         await fixture.JoinAsync(address, "did:no-etag");
-        fixture.Host.CorruptRowEtag = true;
+        fixture.Control.CorruptRowEtag = true;
 
         var error = await Assert.ThrowsAsync<FogException>(() => fixture.Table.ReadRow(address));
         Assert.Equal("invalid-request", error.Code);

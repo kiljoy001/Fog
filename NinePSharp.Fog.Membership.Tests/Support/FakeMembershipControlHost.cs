@@ -12,28 +12,22 @@ namespace NinePSharp.Fog.Membership.Tests.Support;
 /// loopback TLS 9P listener. It is a reference implementation for the adapter tests only; the
 /// production control-host service is a later slice.
 /// </summary>
-internal sealed class FakeMembershipControlHost : IAsyncDisposable
+internal sealed class FakeMembershipControlHost : IMembershipTableHost
 {
     internal const string ServiceId = "fog-test";
     internal const string ClusterId = "cluster-test";
     internal const int MaximumBytes = 65536;
     internal const int MaximumRows = 4096;
 
-    private readonly object gate = new();
-    private readonly Dictionary<string, RowState> rows = new(StringComparer.Ordinal);
-    private readonly string boot = Convert.ToHexStringLower(RandomNumberGenerator.GetBytes(16));
+    private readonly FogMembershipLedger ledger = new(ServiceId, ClusterId);
     private readonly X509Certificate2 serverCertificate;
     private readonly X509Certificate2 nodeCertificate;
     private readonly FogNodePolicy policy;
     private readonly FogNinePDispatcher dispatcher;
     private readonly FogNodeListener listener;
-    private int version;
-    private long sequence;
-    private string tableEtag;
 
     internal FakeMembershipControlHost()
     {
-        tableEtag = NextEtag();
         serverCertificate = Certificate("control.test");
         nodeCertificate = Certificate("worker.test");
         policy = new FogNodePolicy(
@@ -64,38 +58,11 @@ internal sealed class FakeMembershipControlHost : IAsyncDisposable
         listener.Start();
     }
 
-    public int Version
-    {
-        get
-        {
-            lock (gate)
-            {
-                return version;
-            }
-        }
-    }
+    public int Version => ledger.Version;
 
-    public string TableEtag
-    {
-        get
-        {
-            lock (gate)
-            {
-                return tableEtag;
-            }
-        }
-    }
+    public string TableEtag => ledger.TableEtag;
 
-    public int Count
-    {
-        get
-        {
-            lock (gate)
-            {
-                return rows.Count;
-            }
-        }
-    }
+    public int Count => ledger.Count;
 
     public FogTransactionClient Client => new(Connect, "worker", 4096, 1 << 20, TimeSpan.FromSeconds(15));
 
@@ -118,6 +85,8 @@ internal sealed class FakeMembershipControlHost : IAsyncDisposable
 
     public bool CorruptRowEtag { get; set; }
 
+    public IFogMembershipExecutor Executor(FogMembershipOptions options) => new FogMembershipControlExecutor(Client, options);
+
     public async ValueTask DisposeAsync()
     {
         await listener.DisposeAsync();
@@ -127,32 +96,7 @@ internal sealed class FakeMembershipControlHost : IAsyncDisposable
     }
 
     /// <summary>Inserts a row without going through admission, for read/cleanup/gateway fixtures.</summary>
-    internal void Seed(FogMembershipRow row, params FogMembershipVote[] votes)
-    {
-        lock (gate)
-        {
-            var stored = row with { RowEtag = NextEtag() };
-            rows.Add(Key(stored.Ip, stored.Port, stored.Generation), new RowState(stored, [.. votes]));
-        }
-    }
-
-    private static string Key(string ip, int port, int generation) =>
-        ip + ":" + port.ToString(System.Globalization.CultureInfo.InvariantCulture) + ":" + generation.ToString(System.Globalization.CultureInfo.InvariantCulture);
-
-    private static bool Address(FogMembershipRequest request, out string key)
-    {
-        key = string.Empty;
-        if (request.Ip is null || request.Port is null || request.Generation is null)
-        {
-            return false;
-        }
-
-        key = Key(request.Ip, request.Port.Value, request.Generation.Value);
-        return true;
-    }
-
-    private static bool Matches(FogMembershipRequest request, FogMembershipRow row) =>
-        request.Ip == row.Ip && request.Port == row.Port && request.Generation == row.Generation;
+    public void Seed(FogMembershipRow row, params FogMembershipVote[] votes) => ledger.Seed(row, votes);
 
     private static X509Certificate2 Certificate(string name)
     {
@@ -220,181 +164,12 @@ internal sealed class FakeMembershipControlHost : IAsyncDisposable
         IReadOnlyList<FogMembershipRow> entry,
         IReadOnlyList<FogMembershipVote> suspects)
     {
-        lock (gate)
+        if (request.Op == FogMembershipOp.Init)
         {
-            if (!string.Equals(request.ServiceId, ServiceId, StringComparison.Ordinal) ||
-                !string.Equals(request.ClusterId, ClusterId, StringComparison.Ordinal))
-            {
-                return (Failure(request, "cluster"), [], []);
-            }
-
-            if (request.Op == FogMembershipOp.Init)
-            {
-                LastTryInit = request.TryInit;
-                return (new FogMembershipReply(request.Op, boot, true, null, version, tableEtag, 0), [], []);
-            }
-
-            if (!string.Equals(request.ControlBoot, boot, StringComparison.Ordinal))
-            {
-                return (Failure(request, "boot"), [], []);
-            }
-
-            return request.Op switch
-            {
-                FogMembershipOp.ReadRow => ReadRow(request),
-                FogMembershipOp.ReadAll => ReadAll(request),
-                FogMembershipOp.Insert => Insert(request, entry, suspects),
-                FogMembershipOp.Update => Update(request, entry, suspects),
-                FogMembershipOp.Alive => Alive(request, entry),
-                FogMembershipOp.Cleanup => Cleanup(request),
-                FogMembershipOp.DeleteAll => DeleteAll(request),
-                _ => (Failure(request, "invalid"), [], []),
-            };
+            LastTryInit = request.TryInit;
         }
+
+        FogMembershipResult result = ledger.Apply(request, entry, suspects);
+        return (result.Reply, result.Entries, result.Votes);
     }
-
-    private (FogMembershipReply Reply, IReadOnlyList<FogMembershipRow> Entries, IReadOnlyList<FogMembershipVote> Votes) ReadRow(FogMembershipRequest request)
-    {
-        if (!Address(request, out string key))
-        {
-            return (Failure(request, "invalid"), [], []);
-        }
-
-        if (!rows.TryGetValue(key, out RowState? state))
-        {
-            return (Success(request, 0), [], []);
-        }
-
-        return (Success(request, 1), [state.Row], [.. state.Votes]);
-    }
-
-    private (FogMembershipReply Reply, IReadOnlyList<FogMembershipRow> Entries, IReadOnlyList<FogMembershipVote> Votes) ReadAll(FogMembershipRequest request) =>
-        (Success(request, rows.Count),
-            [.. rows.Values.Select(state => state.Row)],
-            [.. rows.Values.SelectMany(state => state.Votes)
-                .OrderBy(vote => vote.TargetIp, StringComparer.Ordinal)
-                .ThenBy(vote => vote.TargetPort)
-                .ThenBy(vote => vote.TargetGeneration)
-                .ThenBy(vote => vote.Ordinal)]);
-
-    private (FogMembershipReply Reply, IReadOnlyList<FogMembershipRow> Entries, IReadOnlyList<FogMembershipVote> Votes) Insert(
-        FogMembershipRequest request,
-        IReadOnlyList<FogMembershipRow> entry,
-        IReadOnlyList<FogMembershipVote> suspects)
-    {
-        if (!Address(request, out string key) || entry.Count != 1 || !Matches(request, entry[0]))
-        {
-            return (Failure(request, "invalid"), [], []);
-        }
-
-        if (request.TableVersion != version + 1 || !string.Equals(request.TableEtag, tableEtag, StringComparison.Ordinal))
-        {
-            return (Failure(request, "conflict"), [], []);
-        }
-
-        if (rows.ContainsKey(key))
-        {
-            return (Failure(request, "conflict"), [], []);
-        }
-
-        var stored = entry[0] with { RowEtag = NextEtag() };
-        rows.Add(key, new RowState(stored, [.. suspects]));
-        version++;
-        tableEtag = NextEtag();
-        return (Success(request, 0), [], []);
-    }
-
-    private (FogMembershipReply Reply, IReadOnlyList<FogMembershipRow> Entries, IReadOnlyList<FogMembershipVote> Votes) Update(
-        FogMembershipRequest request,
-        IReadOnlyList<FogMembershipRow> entry,
-        IReadOnlyList<FogMembershipVote> suspects)
-    {
-        if (!Address(request, out string key) || entry.Count != 1 || !Matches(request, entry[0]))
-        {
-            return (Failure(request, "invalid"), [], []);
-        }
-
-        if (!rows.TryGetValue(key, out RowState? current))
-        {
-            return (Failure(request, "conflict"), [], []);
-        }
-
-        if (!string.Equals(request.RowEtag, current.Row.RowEtag, StringComparison.Ordinal) ||
-            request.TableVersion != version + 1 ||
-            !string.Equals(request.TableEtag, tableEtag, StringComparison.Ordinal))
-        {
-            return (Failure(request, "conflict"), [], []);
-        }
-
-        var stored = entry[0] with { RowEtag = NextEtag() };
-        rows[key] = new RowState(stored, [.. suspects]);
-        version++;
-        tableEtag = NextEtag();
-        return (Success(request, 0), [], []);
-    }
-
-    private (FogMembershipReply Reply, IReadOnlyList<FogMembershipRow> Entries, IReadOnlyList<FogMembershipVote> Votes) Alive(
-        FogMembershipRequest request,
-        IReadOnlyList<FogMembershipRow> entry)
-    {
-        if (!Address(request, out string key) || entry.Count != 1 || !Matches(request, entry[0]))
-        {
-            return (Failure(request, "invalid"), [], []);
-        }
-
-        if (rows.TryGetValue(key, out RowState? current))
-        {
-            long alive = Math.Max(FogMembershipTime.ParseTicks(current.Row.AliveTicks), FogMembershipTime.ParseTicks(entry[0].AliveTicks));
-            rows[key] = current with { Row = current.Row with { AliveTicks = FogMembershipTime.FormatTicks(alive) } };
-        }
-
-        return (Success(request, 0), [], []);
-    }
-
-    private (FogMembershipReply Reply, IReadOnlyList<FogMembershipRow> Entries, IReadOnlyList<FogMembershipVote> Votes) Cleanup(FogMembershipRequest request)
-    {
-        if (request.BeforeTicks is null)
-        {
-            return (Failure(request, "invalid"), [], []);
-        }
-
-        long cutoff = FogMembershipTime.ParseTicks(request.BeforeTicks);
-        var remove = rows.Where(pair =>
-            pair.Value.Row.Status == FogMemberStatus.Dead &&
-            Math.Max(
-                Math.Max(FogMembershipTime.ParseTicks(pair.Value.Row.StartTicks), FogMembershipTime.ParseTicks(pair.Value.Row.AliveTicks)),
-                pair.Value.Votes.Count == 0 ? 0 : pair.Value.Votes.Max(vote => FogMembershipTime.ParseTicks(vote.VoteTicks))) < cutoff)
-            .Select(pair => pair.Key)
-            .ToArray();
-        foreach (string key in remove)
-        {
-            rows.Remove(key);
-        }
-
-        if (remove.Length != 0)
-        {
-            version++;
-            tableEtag = NextEtag();
-        }
-
-        return (Success(request, 0), [], []);
-    }
-
-    private (FogMembershipReply Reply, IReadOnlyList<FogMembershipRow> Entries, IReadOnlyList<FogMembershipVote> Votes) DeleteAll(FogMembershipRequest request)
-    {
-        rows.Clear();
-        version++;
-        tableEtag = NextEtag();
-        return (Success(request, 0), [], []);
-    }
-
-    private FogMembershipReply Success(FogMembershipRequest request, int count) =>
-        new(request.Op, boot, true, null, version, tableEtag, count);
-
-    private FogMembershipReply Failure(FogMembershipRequest request, string error) =>
-        new(request.Op, boot, false, error, version, tableEtag, 0);
-
-    private string NextEtag() => boot + "-" + (++sequence).ToString(System.Globalization.CultureInfo.InvariantCulture);
-
-    private sealed record RowState(FogMembershipRow Row, List<FogMembershipVote> Votes);
 }

@@ -6,12 +6,12 @@ using Xunit;
 
 namespace NinePSharp.Fog.Membership.Tests;
 
-public sealed class MembershipRoundTripTests
+public class MembershipRoundTripTests
 {
     [Fact]
     public async Task EveryStatusNameRoundTripsThroughTheTable()
     {
-        await using var fixture = new MembershipTableFixture();
+        await using var fixture = NewFixture();
         await fixture.InitializeAsync();
         int port = 11300;
         foreach (SiloStatus status in Enum.GetValues<SiloStatus>())
@@ -27,7 +27,7 @@ public sealed class MembershipRoundTripTests
     [Fact]
     public async Task NullAndEmptyNamesStayDistinct()
     {
-        await using var fixture = new MembershipTableFixture();
+        await using var fixture = NewFixture();
         await fixture.InitializeAsync();
         var address = MembershipTestData.Address(11310);
         fixture.Admissions.Admit(address, "did:names");
@@ -42,7 +42,7 @@ public sealed class MembershipRoundTripTests
     [Fact]
     public async Task ALocalStartTimeIsConvertedToUtcWithoutGuessingTheReceiverZone()
     {
-        await using var fixture = new MembershipTableFixture();
+        await using var fixture = NewFixture();
         await fixture.InitializeAsync();
         var address = MembershipTestData.Address(11311);
         fixture.Admissions.Admit(address, "did:local");
@@ -57,7 +57,7 @@ public sealed class MembershipRoundTripTests
     [Fact]
     public async Task AnUnspecifiedNonZeroTimeIsRejected()
     {
-        await using var fixture = new MembershipTableFixture();
+        await using var fixture = NewFixture();
         await fixture.InitializeAsync();
         var address = MembershipTestData.Address(11312);
         fixture.Admissions.Admit(address, "did:unspecified");
@@ -72,7 +72,7 @@ public sealed class MembershipRoundTripTests
     [Fact]
     public async Task ZeroUnspecifiedTicksAreTheUtcZeroSentinel()
     {
-        await using var fixture = new MembershipTableFixture();
+        await using var fixture = NewFixture();
         await fixture.InitializeAsync();
         var address = MembershipTestData.Address(11313);
         fixture.Admissions.Admit(address, "did:zero");
@@ -89,7 +89,7 @@ public sealed class MembershipRoundTripTests
     [Fact]
     public async Task SuspectVotesKeepTheirOrderAndRepeatedSuspectors()
     {
-        await using var fixture = new MembershipTableFixture();
+        await using var fixture = NewFixture();
         await fixture.InitializeAsync();
         var address = MembershipTestData.Address(11314);
         var first = MembershipTestData.Address(11315);
@@ -110,7 +110,7 @@ public sealed class MembershipRoundTripTests
     [Fact]
     public async Task NegativeAndZeroZonesArePreserved()
     {
-        await using var fixture = new MembershipTableFixture();
+        await using var fixture = NewFixture();
         await fixture.InitializeAsync();
         var address = MembershipTestData.Address(11317);
         fixture.Admissions.Admit(address, "did:zones");
@@ -120,4 +120,7 @@ public sealed class MembershipRoundTripTests
         Assert.Equal(int.MinValue, member.UpdateZone);
         Assert.Equal(0, member.FaultZone);
     }
+
+    /// <summary>A fixture on the table's store: the control host here, the data node's files in <see cref="MembershipRoundTripTestsOnFiles"/>.</summary>
+    internal virtual MembershipTableFixture NewFixture(FogMembershipOptions? options = null) => new(options);
 }

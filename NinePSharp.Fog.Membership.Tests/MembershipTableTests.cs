@@ -6,12 +6,12 @@ using Xunit;
 
 namespace NinePSharp.Fog.Membership.Tests;
 
-public sealed class MembershipTableTests
+public class MembershipTableTests
 {
     [Fact]
     public async Task InitializeIsIdempotentAndStartsAtVersionZero()
     {
-        await using var fixture = new MembershipTableFixture();
+        await using var fixture = NewFixture();
         await fixture.InitializeAsync(true);
         var first = await fixture.Table.ReadAll();
         Assert.Equal(0, first.Version.Version);
@@ -26,7 +26,7 @@ public sealed class MembershipTableTests
     [Fact]
     public async Task InitializeFalseReadsTheExistingTableAndDoesNotCreateAnother()
     {
-        await using var fixture = new MembershipTableFixture();
+        await using var fixture = NewFixture();
         await fixture.InitializeAsync(false);
         var snapshot = await fixture.Table.ReadAll();
         Assert.Equal(0, snapshot.Version.Version);
@@ -36,7 +36,7 @@ public sealed class MembershipTableTests
     [Fact]
     public async Task InsertAndReadRowRoundTripOneAddress()
     {
-        await using var fixture = new MembershipTableFixture();
+        await using var fixture = NewFixture();
         await fixture.InitializeAsync();
         var address = MembershipTestData.Address(11111);
         await fixture.JoinAsync(address, "did:one");
@@ -52,7 +52,7 @@ public sealed class MembershipTableTests
     [Fact]
     public async Task AnAdmittedSiloThatHasNotJoinedHasNoRow()
     {
-        await using var fixture = new MembershipTableFixture();
+        await using var fixture = NewFixture();
         await fixture.InitializeAsync();
         var address = MembershipTestData.Address(11112);
         fixture.Admissions.Admit(address, "did:two");
@@ -65,7 +65,7 @@ public sealed class MembershipTableTests
     [Fact]
     public async Task AnUnadmittedAddressIsAbsentEvenWhenItIsEnrolled()
     {
-        await using var fixture = new MembershipTableFixture();
+        await using var fixture = NewFixture();
         await fixture.InitializeAsync();
         var address = MembershipTestData.Address(11113);
         fixture.Admissions.Enroll(address, "did:three");
@@ -77,7 +77,7 @@ public sealed class MembershipTableTests
     [Fact]
     public async Task AnUnknownAddressIsAbsent()
     {
-        await using var fixture = new MembershipTableFixture();
+        await using var fixture = NewFixture();
         await fixture.InitializeAsync();
 
         var snapshot = await fixture.Table.ReadRow(MembershipTestData.Address(11114));
@@ -87,7 +87,7 @@ public sealed class MembershipTableTests
     [Fact]
     public async Task AnUnadmittedInsertIsRefused()
     {
-        await using var fixture = new MembershipTableFixture();
+        await using var fixture = NewFixture();
         await fixture.InitializeAsync();
         var address = MembershipTestData.Address(11115);
         fixture.Admissions.Enroll(address, "did:four");
@@ -102,7 +102,7 @@ public sealed class MembershipTableTests
     [Fact]
     public async Task AnUnknownAddressInsertIsRefused()
     {
-        await using var fixture = new MembershipTableFixture();
+        await using var fixture = NewFixture();
         await fixture.InitializeAsync();
         TableVersion current = await fixture.VersionAsync();
 
@@ -114,7 +114,7 @@ public sealed class MembershipTableTests
     [Fact]
     public async Task InsertingTheSameAddressTwiceIsAConflict()
     {
-        await using var fixture = new MembershipTableFixture();
+        await using var fixture = NewFixture();
         await fixture.InitializeAsync();
         var address = MembershipTestData.Address(11117);
         await fixture.JoinAsync(address, "did:five");
@@ -127,7 +127,7 @@ public sealed class MembershipTableTests
     [Fact]
     public async Task InsertWithAStaleTableEtagIsAConflict()
     {
-        await using var fixture = new MembershipTableFixture();
+        await using var fixture = NewFixture();
         await fixture.InitializeAsync();
         await fixture.JoinAsync(MembershipTestData.Address(11118), "did:six");
         var attempted = MembershipTestData.Address(11119);
@@ -141,7 +141,7 @@ public sealed class MembershipTableTests
     [Fact]
     public async Task InsertWithANonSuccessorVersionIsAConflict()
     {
-        await using var fixture = new MembershipTableFixture();
+        await using var fixture = NewFixture();
         await fixture.InitializeAsync();
         var attempted = MembershipTestData.Address(11120);
         fixture.Admissions.Admit(attempted, "did:seven-b");
@@ -154,7 +154,7 @@ public sealed class MembershipTableTests
     [Fact]
     public async Task UpdateRequiresTheRowAndBothEtags()
     {
-        await using var fixture = new MembershipTableFixture();
+        await using var fixture = NewFixture();
         await fixture.InitializeAsync();
         var address = MembershipTestData.Address(11121);
         await fixture.JoinAsync(address, "did:seven");
@@ -172,7 +172,7 @@ public sealed class MembershipTableTests
     [Fact]
     public async Task UpdateReplacesTheRowAndItsSuspectVotes()
     {
-        await using var fixture = new MembershipTableFixture();
+        await using var fixture = NewFixture();
         await fixture.InitializeAsync();
         var address = MembershipTestData.Address(11123);
         var peer = MembershipTestData.Address(11124);
@@ -208,7 +208,7 @@ public sealed class MembershipTableTests
     [Fact]
     public async Task AliveChangesOnlyTheAliveTimeAndNeverTheTableVersion()
     {
-        await using var fixture = new MembershipTableFixture();
+        await using var fixture = NewFixture();
         await fixture.InitializeAsync();
         var address = MembershipTestData.Address(11125);
         await fixture.JoinAsync(address, "did:nine", start: MembershipTestData.Start, alive: MembershipTestData.Start);
@@ -229,7 +229,7 @@ public sealed class MembershipTableTests
     [Fact]
     public async Task AnOlderAliveTimeCannotMoveTheTimeBackward()
     {
-        await using var fixture = new MembershipTableFixture();
+        await using var fixture = NewFixture();
         await fixture.InitializeAsync();
         var address = MembershipTestData.Address(11126);
         await fixture.JoinAsync(address, "did:ten", alive: MembershipTestData.Alive);
@@ -243,7 +243,7 @@ public sealed class MembershipTableTests
     [Fact]
     public async Task AliveOnAnAdmittedMissingRowIsAnIdempotentNoOp()
     {
-        await using var fixture = new MembershipTableFixture();
+        await using var fixture = NewFixture();
         await fixture.InitializeAsync();
         var address = MembershipTestData.Address(11127);
         fixture.Admissions.Admit(address, "did:eleven");
@@ -257,7 +257,7 @@ public sealed class MembershipTableTests
     [Fact]
     public async Task AliveForAnUnadmittedAddressIsRefused()
     {
-        await using var fixture = new MembershipTableFixture();
+        await using var fixture = NewFixture();
         await fixture.InitializeAsync();
         var address = MembershipTestData.Address(11128);
         fixture.Admissions.Enroll(address, "did:twelve");
@@ -269,7 +269,7 @@ public sealed class MembershipTableTests
     [Fact]
     public async Task CleanupRemovesOnlyOldDeadRowsAndAdvancesTheVersionOnce()
     {
-        await using var fixture = new MembershipTableFixture();
+        await using var fixture = NewFixture();
         await fixture.InitializeAsync();
         var deadOld = MembershipTestData.Address(11129);
         var deadNew = MembershipTestData.Address(11130);
@@ -291,7 +291,7 @@ public sealed class MembershipTableTests
     [Fact]
     public async Task CleanupKeepsADeadRowWithASuspectVoteAfterTheCutoff()
     {
-        await using var fixture = new MembershipTableFixture();
+        await using var fixture = NewFixture();
         await fixture.InitializeAsync();
         var dead = MembershipTestData.Address(11132);
         var peer = MembershipTestData.Address(11133);
@@ -312,7 +312,7 @@ public sealed class MembershipTableTests
     [Fact]
     public async Task DeleteAllClearsRowsButNotAdmissionAndAdvancesTheVersion()
     {
-        await using var fixture = new MembershipTableFixture();
+        await using var fixture = NewFixture();
         await fixture.InitializeAsync();
         await fixture.JoinAsync(MembershipTestData.Address(11134), "did:e");
         await fixture.JoinAsync(MembershipTestData.Address(11135), "did:f");
@@ -333,7 +333,7 @@ public sealed class MembershipTableTests
     [Fact]
     public async Task DeleteAllForAnotherClusterIsRefusedWithoutChangingRows()
     {
-        await using var fixture = new MembershipTableFixture();
+        await using var fixture = NewFixture();
         await fixture.InitializeAsync();
         await fixture.JoinAsync(MembershipTestData.Address(11136), "did:g");
 
@@ -345,7 +345,7 @@ public sealed class MembershipTableTests
     [Fact]
     public async Task ReadAllFiltersUnadmittedRowsSeededInTheSharedTable()
     {
-        await using var fixture = new MembershipTableFixture();
+        await using var fixture = NewFixture();
         await fixture.InitializeAsync();
         var admitted = MembershipTestData.Address(11137);
         var sealedOut = MembershipTestData.Address(11138);
@@ -361,7 +361,7 @@ public sealed class MembershipTableTests
     [Fact]
     public async Task EverySuccessfulReplacementGetsANewVersionAndEtag()
     {
-        await using var fixture = new MembershipTableFixture();
+        await using var fixture = NewFixture();
         await fixture.InitializeAsync();
         var versions = new List<int>();
         var etags = new HashSet<string>(StringComparer.Ordinal) { (await fixture.VersionAsync()).VersionEtag };
@@ -384,10 +384,12 @@ public sealed class MembershipTableTests
     [Fact]
     public async Task InitializeWithAWrongServiceIsAProtocolFailure()
     {
-        await using var fixture = new MembershipTableFixture(
-            new FogMembershipOptions("other-service", FakeMembershipControlHost.ClusterId, TimeSpan.FromSeconds(30)));
+        await using var fixture = NewFixture(new FogMembershipOptions("other-service", FakeMembershipControlHost.ClusterId, TimeSpan.FromSeconds(30)));
 
         var error = await Assert.ThrowsAsync<FogException>(() => fixture.Table.InitializeMembershipTable(true));
         Assert.Equal("cluster", error.Code);
     }
+
+    /// <summary>A fixture on the table's store: the control host here, the data node's files in <see cref="MembershipTableTestsOnFiles"/>.</summary>
+    internal virtual MembershipTableFixture NewFixture(FogMembershipOptions? options = null) => new(options);
 }

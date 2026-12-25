@@ -9,7 +9,15 @@
       "FogGatewayListProvider.cs",
       "FogMembershipOptions.cs",
       "../NinePSharp.Fog/FogMembershipCodec.cs",
-      "../NinePSharp.Fog/FogMembershipTime.cs"
+      "../NinePSharp.Fog/FogMembershipTime.cs",
+      "FogMembershipLedger.cs",
+      "FogMembershipStore.cs",
+      "FogMembershipDirectorySlots.cs",
+      "FogMembershipNinePSlots.cs",
+      "FogMembershipFileExecutor.cs",
+      "FogMembershipControlExecutor.cs",
+      "FogConfiguredAdmissionList.cs",
+      "FogClusteringExtensions.cs"
     ],
     "mutation-level": "Standard",
     "ignore-methods": [

@@ -5,12 +5,12 @@ using Xunit;
 
 namespace NinePSharp.Fog.Membership.Tests;
 
-public sealed class GatewayListProviderTests
+public class GatewayListProviderTests
 {
     [Fact]
     public async Task OnlyActiveAdmittedRowsWithANonzeroProxyPortBecomeGateways()
     {
-        await using var fixture = new MembershipTableFixture();
+        await using var fixture = NewFixture();
         await fixture.InitializeAsync();
         var active = MembershipTestData.Address(11400);
         var created = MembershipTestData.Address(11401);
@@ -31,7 +31,7 @@ public sealed class GatewayListProviderTests
     [Fact]
     public async Task AnIPv6GatewayIsBracketed()
     {
-        await using var fixture = new MembershipTableFixture();
+        await using var fixture = NewFixture();
         await fixture.InitializeAsync();
         var address = MembershipTestData.Address("::1", 11410, 9);
         await fixture.JoinAsync(address, "did:ipv6", SiloStatus.Active, proxyPort: 6004);
@@ -44,7 +44,7 @@ public sealed class GatewayListProviderTests
     [Fact]
     public async Task AnEmptyTablePublishesNoGateways()
     {
-        await using var fixture = new MembershipTableFixture();
+        await using var fixture = NewFixture();
         await fixture.InitializeAsync();
 
         await fixture.Gateway.InitializeGatewayListProvider();
@@ -54,8 +54,11 @@ public sealed class GatewayListProviderTests
     [Fact]
     public async Task TheProviderIsUpdatableAndUsesTheConfiguredStaleness()
     {
-        await using var fixture = new MembershipTableFixture();
+        await using var fixture = NewFixture();
         Assert.True(fixture.Gateway.IsUpdatable);
         Assert.Equal(TimeSpan.FromSeconds(30), fixture.Gateway.MaxStaleness);
     }
+
+    /// <summary>A fixture on the table's store: the control host here, the data node's files in <see cref="GatewayListProviderTestsOnFiles"/>.</summary>
+    internal virtual MembershipTableFixture NewFixture(FogMembershipOptions? options = null) => new(options);
 }
