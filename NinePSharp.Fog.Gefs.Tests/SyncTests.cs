@@ -237,6 +237,60 @@ public sealed class SyncTests
         Assert.Equal(siblingOnLeft ? [24, 10] : [10, 24], children);
     }
 
+    [Fact]
+    public async Task ClosingTheServerWaitsForTheTimersCommit()
+    {
+        var clock = new LateTimer();
+        var device = new MemoryDevice(1600);
+        Store store = Store.Ream(device, 2, "adm", clock);
+        var server = new GefsServer(device, store, StoreContext.InGroup, clock);
+        await WriteOutAsync(server);
+        device.HoldNext("flush");
+        Task tick = Task.Run(clock.Fire);
+        device.WaitHeld("flush");
+
+        // The commit has taken the changes, so the store no longer says it has any.
+        Assert.False(store.Changed);
+        Task closing = Task.Run(server.Dispose);
+        await Assert.ThrowsAsync<TimeoutException>(() => closing.WaitAsync(TimeSpan.FromMilliseconds(300)));
+
+        device.Let("flush");
+        await tick.WaitAsync(Bounded.Limit);
+        await closing.WaitAsync(Bounded.Limit);
+        Assert.Null(server.Failure);
+    }
+
+    [Fact]
+    public async Task ATimerThatFiresOnceTheServerIsClosedWritesNothing()
+    {
+        var clock = new LateTimer();
+        var device = new MemoryDevice(1600);
+        Store store = Store.Ream(device, 2, "adm", clock);
+        var server = new GefsServer(device, store, StoreContext.InGroup, clock);
+        GefsFs files = await WriteOutAsync(server);
+        server.Dispose();
+        Assert.False(clock.Made!.Change(TimeSpan.FromHours(1), Timeout.InfiniteTimeSpan), "the timer is let go");
+
+        // A change made as the server closes, too late for its last commit.
+        ResourceOperationContext context = Context();
+        await files.CreateAndOpenAsync(files.Root, "late", 0b110_110_110, NinePConstants.OWRITE, context, CancellationToken.None);
+        Assert.True(store.Changed);
+        int before = device.Writes;
+        clock.Fire();
+        Assert.Equal(before, device.Writes);
+        Assert.True(store.Changed);
+    }
+
+    private static async Task<GefsFs> WriteOutAsync(GefsServer server)
+    {
+        GefsFs files = server.Attach("main", "adm");
+        ResourceOperationContext context = Context();
+        ResourceOpenHandle open = await files.CreateAndOpenAsync(files.Root, "out", 0b110_110_110, NinePConstants.OWRITE, context, CancellationToken.None);
+        await files.WriteAsync(open, 0, "kept"u8.ToArray(), context, CancellationToken.None);
+        await files.ClunkAsync(open, context, CancellationToken.None);
+        return files;
+    }
+
     private static byte[] Key(int n) => [0x10, (byte)(n >> 8), (byte)n];
 
     private static (GefsServer Server, Store Store, MemoryDevice Device) NewServer()
@@ -251,4 +305,21 @@ public sealed class SyncTests
         => NinePClient.Text(await client.RpcAsync(request));
 
     private static ResourceOperationContext Context() => new(new ResourceOperationId("sync", 1), 1, "adm");
+
+    // A clock whose timers fire when a test says, even one already let go: a system timer's callback
+    // may have started, or be waiting for a thread, as its timer is disposed.
+    private sealed class LateTimer : TimeProvider
+    {
+        private Action? fire;
+
+        internal ITimer? Made { get; private set; }
+
+        public override ITimer CreateTimer(TimerCallback callback, object? state, TimeSpan dueTime, TimeSpan period)
+        {
+            fire = () => callback(state);
+            return Made = base.CreateTimer(_ => { }, null, Timeout.InfiniteTimeSpan, Timeout.InfiniteTimeSpan);
+        }
+
+        internal void Fire() => fire!();
+    }
 }

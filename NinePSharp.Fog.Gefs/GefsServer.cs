@@ -25,6 +25,10 @@ public sealed class GefsServer : IDisposable
     private readonly HashSet<string> released = [];
     private readonly ITimer timer;
 
+    // Held by the timer's commit, and by Dispose as it closes the device under it.
+    private readonly Lock ticking = new();
+    private bool closed;
+
     internal GefsServer(Device device, Store store, Func<string, string, bool> inGroup, TimeProvider clock)
     {
         this.device = device;
@@ -219,15 +223,21 @@ public sealed class GefsServer : IDisposable
     // releases it while it waits for the device.
     public void Sync() => store.Commit();
 
+    // Disposing the timer does not wait for a tick that has begun, nor stop one about to: the first
+    // finishes before the device is closed, and the second finds the server closed.
     public void Dispose()
     {
         timer.Dispose();
-        if (Changed())
+        lock (ticking)
         {
-            store.Commit();
-        }
+            closed = true;
+            if (Changed())
+            {
+                store.Commit();
+            }
 
-        (device as IDisposable)?.Dispose();
+            (device as IDisposable)?.Dispose();
+        }
     }
 
     // name2user: a user is in the group of its own name only if the table has it, as ingroup finds u == g.
@@ -312,19 +322,27 @@ public sealed class GefsServer : IDisposable
     // A failed commit leaves the store read only, holding why, and the next tick finds it so.
     private void Tick()
     {
-        if (Changed())
+        lock (ticking)
         {
-            try
+            if (closed)
             {
-                store.Commit();
+                return;
             }
-            catch (Exception failed) when (failed is GefsException or IOException)
-            {
-                // The store keeps why, and takes no more changes.
-            }
-        }
 
-        Unmount();
+            if (Changed())
+            {
+                try
+                {
+                    store.Commit();
+                }
+                catch (Exception failed) when (failed is GefsException or IOException)
+                {
+                    // The store keeps why, and takes no more changes.
+                }
+            }
+
+            Unmount();
+        }
     }
 
     private bool Unmounting(string label)
