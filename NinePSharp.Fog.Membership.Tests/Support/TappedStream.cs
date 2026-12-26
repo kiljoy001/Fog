@@ -3,16 +3,15 @@ using System.Buffers.Binary;
 namespace NinePSharp.Fog.Membership.Tests.Support;
 
 /// <summary>
-/// A connection to the data node that tells whether its client hung up, and that can make the
-/// server's every Rwrite say one byte fewer was written than was sent.
+/// A connection to the data node that can make the server's first Rwrite say one byte fewer was
+/// written than was sent, and can tell the type of each message before it goes to the server.
 /// </summary>
-internal sealed class TappedStream(Stream inner, bool shortWrites = false) : Stream
+internal sealed class TappedStream(Stream inner, bool shortWrite = false, Action<byte>? sending = null) : Stream
 {
     private const byte Rwrite = 119;
     private byte[] pending = [];
     private int offset;
-
-    public bool Disposed { get; private set; }
+    private bool shortened;
 
     public override bool CanRead => true;
 
@@ -36,7 +35,7 @@ internal sealed class TappedStream(Stream inner, bool shortWrites = false) : Str
 
     public override async ValueTask<int> ReadAsync(Memory<byte> buffer, CancellationToken cancellationToken = default)
     {
-        if (!shortWrites)
+        if (!shortWrite)
         {
             return await inner.ReadAsync(buffer, cancellationToken);
         }
@@ -49,8 +48,9 @@ internal sealed class TappedStream(Stream inner, bool shortWrites = false) : Str
             size.CopyTo(pending, 0);
             await inner.ReadExactlyAsync(pending.AsMemory(4), cancellationToken);
             offset = 0;
-            if (pending[4] == Rwrite)
+            if (pending[4] == Rwrite && !shortened)
             {
+                shortened = true;
                 Span<byte> count = pending.AsSpan(7, 4);
                 BinaryPrimitives.WriteUInt32LittleEndian(count, BinaryPrimitives.ReadUInt32LittleEndian(count) - 1);
             }
@@ -66,7 +66,16 @@ internal sealed class TappedStream(Stream inner, bool shortWrites = false) : Str
 
     public override void SetLength(long value) => throw new NotSupportedException();
 
-    public override void Write(byte[] buffer, int offset, int count) => inner.Write(buffer, offset, count);
+    public override void Write(byte[] buffer, int offset, int count)
+    {
+        // The kernel's mount sends each message in one write, on a thread of its own.
+        if (count > 4)
+        {
+            sending?.Invoke(buffer[offset + 4]);
+        }
+
+        inner.Write(buffer, offset, count);
+    }
 
     public override ValueTask WriteAsync(ReadOnlyMemory<byte> buffer, CancellationToken cancellationToken = default) =>
         inner.WriteAsync(buffer, cancellationToken);
@@ -79,7 +88,6 @@ internal sealed class TappedStream(Stream inner, bool shortWrites = false) : Str
 
     public override async ValueTask DisposeAsync()
     {
-        Disposed = true;
         await inner.DisposeAsync();
         await base.DisposeAsync();
     }
@@ -88,7 +96,6 @@ internal sealed class TappedStream(Stream inner, bool shortWrites = false) : Str
     {
         if (disposing)
         {
-            Disposed = true;
             inner.Dispose();
         }
 

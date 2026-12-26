@@ -5,7 +5,7 @@ Fog's silos cluster on one `fogmember-v1` table: the pinned Orleans 10.3.1
 is kept. An `IFogMembershipExecutor` runs them:
 
 - `FogMembershipFileExecutor` keeps the table as files on the cluster's data node: the one
-  gefs, set up by hand, that holds all cluster data (served with `gefs -a`, attaches
+  gefs, chosen by hand, that holds all cluster data (served with `gefs -a`, attaches
   authenticated by the data node's factotum). There is no election and no consensus; moving
   the data node is a manual step.
 - `FogMembershipControlExecutor` sends each operation to a control host as one bounded 9P
@@ -28,23 +28,20 @@ Each operation holds `member.lock`, an exclusive file (`chmod +l`), from before 
 table until after it saves it. gefs opens an exclusive file once at a time, so no other silo
 reads or writes between an operation's version check and its save: the lock is what makes
 the table version a compare-and-swap across silos. A busy lock is tried again until the
-operation's deadline. The lock is held while the session keeps the file open, so a silo that
-dies or loses its connection lets it go when gefs clunks its fids.
+operation's deadline. The lock is held while its file is open, so a silo that dies or loses
+its connection lets it go when gefs clunks its fids.
 
-The data node's operator sets the table up once, in a directory of the data node's tree, as
-the silos' user, readable and writable by that user alone:
+`FogMembershipMountSlots` is how a silo reaches the table: its own Fog kernel mounts the data
+node's tree, as 9fs does (`MREPL|MCREATE` on `/n`), and the slots are ordinary files there,
+opened, read, written and created by system calls the kernel carries as 9P on the one mount.
+Nobody sets the data node up beforehand. The first silo that needs a file makes it: the
+directory, each slot by its first save, and `member.lock` created exclusive (`DMEXCL`, as
+`chmod +l` sets it), mode 600, and so already held by the silo that made it. A file or directory
+another silo made first is used as it is. Empty or missing slots hold no table until the first
+silo's `InitializeMembershipTable(true)` makes one.
 
-```
-mkdir /cluster
-touch /cluster/member.0 /cluster/member.1 /cluster/member.lock
-chmod 600 /cluster/member.0 /cluster/member.1 /cluster/member.lock
-chmod +l /cluster/member.lock
-```
-
-A silo creates nothing there: a slot or lock that is not there is an error, and empty slots
-hold no table until the first silo's `InitializeMembershipTable(true)` makes one.
-`FogMembershipNinePSlots` reaches the directory over 9P on a connection the caller makes;
-`FogMembershipDirectorySlots` keeps it in a directory of the host, with the host's file lock.
+`FogMembershipDirectorySlots` keeps the table in a directory of the host, with the host's
+file lock.
 
 ## Silos and clients
 
@@ -57,12 +54,15 @@ node boot, whatever the silo's generation.
 ```csharp
 var options = new FogMembershipOptions("fog", "cluster", TimeSpan.FromSeconds(30));
 var admissions = new FogConfiguredAdmissionList([new(new IPEndPoint(address, 11111), "edwards", boot)]);
+Process kernel = await FogKernel.InMemory(programs, "fog").BootAsync();
+await kernel.MountStreamAsync(await ConnectToDataNodeAsync(), "/n", MountFlags.Replace | MountFlags.Create, "main");
 silo.UseFogClustering(options, admissions, _ => new FogMembershipFileExecutor(
-    new FogMembershipNinePSlots(ConnectToDataNodeAsync, "fog", "main", ["cluster"]), options));
+    new FogMembershipMountSlots(kernel, "/n/cluster"), options));
 ```
 
 The silos talk to each other on Orleans' own tcp transport. Carrying that over Fog's own
 transport (`/transport/orleans` in the cluster proposal) is not done.
 
 The tests run the table on both executors, the file table on a host directory and on Fog's
-gefs served on loopback tcp, and real silos and a client clustering through it.
+gefs served on loopback tcp, and real silos and a client, each with its own kernel mount,
+clustering on a data node nobody set up.

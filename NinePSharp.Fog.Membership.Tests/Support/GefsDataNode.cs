@@ -1,8 +1,8 @@
 using System.Net;
 using System.Net.Sockets;
-using NinePSharp.Constants;
 using NinePSharp.Fog.Gefs;
 using NinePSharp.Fog.Kernel;
+using NinePSharp.Namespaces;
 
 namespace NinePSharp.Fog.Membership.Tests.Support;
 
@@ -13,8 +13,6 @@ namespace NinePSharp.Fog.Membership.Tests.Support;
 /// </summary>
 internal sealed class GefsDataNode : IAsyncDisposable
 {
-    private const uint DirectoryBit = 0x80000000;
-    private const uint ExclusiveBit = 0x20000000;
     private readonly string path = Path.Combine(Path.GetTempPath(), $"fog-datanode-{Guid.NewGuid():N}");
     private readonly TcpListener listener = new(IPAddress.Loopback, 0);
     private readonly CancellationTokenSource stop = new();
@@ -63,37 +61,20 @@ internal sealed class GefsDataNode : IAsyncDisposable
     }
 
     /// <summary>
-    /// Sets the table up in <paramref name="directory"/> of the main tree, as the data node's
-    /// operator does: the directory, both slots, and the lock file made exclusive.
+    /// A silo's own Fog kernel with the data node's main tree mounted on <c>/n</c>, as 9fs
+    /// would mount it: one connection, held for as long as the mount is, which
+    /// <paramref name="tap"/> may stand in front of.
     /// </summary>
-    internal async Task ProvisionAsync(params string[] directory)
+    internal async Task<Process> MountAsync(Func<Stream, Stream>? tap = null, bool create = true)
     {
-        GefsServer serving;
-        lock (clients)
-        {
-            serving = server;
-        }
-
-        GefsFs files = serving.Attach("main", "adm");
-        Process init = await new FogKernel(new Dictionary<string, ProgramMain>(), files, files.Root, "adm").BootAsync();
-        string path = string.Empty;
-        foreach (string name in directory)
-        {
-            path += "/" + name;
-            await init.CloseAsync(await init.CreateAsync(path, NinePConstants.OREAD, DirectoryBit | 0x1C0));
-        }
-
-        foreach (string slot in new[] { "member.0", "member.1" })
-        {
-            await init.CloseAsync(await init.CreateAsync(path + "/" + slot, NinePConstants.OWRITE, 0x180));
-        }
-
-        await init.CloseAsync(await init.CreateAsync(path + "/member.lock", NinePConstants.OREAD, ExclusiveBit | 0x180));
-        serving.Sync();
+        Process silo = await FogKernel.InMemory(new Dictionary<string, ProgramMain>(), "adm").BootAsync();
+        Stream line = await ConnectAsync(default);
+        await silo.MountStreamAsync(tap is null ? line : tap(line), "/n", create ? MountFlags.Replace | MountFlags.Create : MountFlags.Replace, "main");
+        return silo;
     }
 
-    /// <summary>The table's slots in <paramref name="directory"/> of the data node's main tree.</summary>
-    internal FogMembershipNinePSlots Slots(params string[] directory) => new(ConnectAsync, "adm", "main", directory);
+    /// <summary>The cluster's table as a silo with a mount of its own reaches it.</summary>
+    internal async Task<FogMembershipMountSlots> SlotsAsync() => new(await MountAsync(), "/n/cluster");
 
     /// <summary>Commits the store and loads it again from its file, as a restarted data node would.</summary>
     internal void Restart()

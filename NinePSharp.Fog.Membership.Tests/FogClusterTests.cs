@@ -32,20 +32,19 @@ public sealed class FogClusterTests
     {
         var fatal = new RecordingFatalErrorHandler();
         await using var node = new GefsDataNode();
-        await node.ProvisionAsync("cluster");
         (int Silo, int Gateway)[] ports = [Free(), Free(), Free()];
         var admissions = Admit(ports[0], ports[1]);
 
-        IHost first = Silo(node, admissions, ports[0], fatal);
+        IHost first = Silo(await node.SlotsAsync(), admissions, ports[0], fatal);
         await using var firstTeardown = new Teardown(first);
         await Within(first.StartAsync);
         ClusterOptions cluster = first.Services.GetRequiredService<Microsoft.Extensions.Options.IOptions<ClusterOptions>>().Value;
         Assert.Equal((Options.ServiceId, Options.ClusterId), (cluster.ServiceId, cluster.ClusterId));
-        IHost second = Silo(node, admissions, ports[1], fatal);
+        IHost second = Silo(await node.SlotsAsync(), admissions, ports[1], fatal);
         await using var secondTeardown = new Teardown(second);
         await Within(second.StartAsync);
 
-        IHost client = Client(node, admissions);
+        IHost client = Client(await node.SlotsAsync(), admissions);
         await using var clientTeardown = new Teardown(client);
         await Within(client.StartAsync);
         IManagementGrain management = client.Services.GetRequiredService<IClusterClient>().GetGrain<IManagementGrain>(0);
@@ -55,7 +54,7 @@ public sealed class FogClusterTests
             hosts.Keys.Select(address => address.Endpoint.Port).Order());
 
         // The table on the data node says so too.
-        var table = new FogMembershipTable(new FogMembershipFileExecutor(node.Slots("cluster"), Options), admissions, Options);
+        var table = new FogMembershipTable(new FogMembershipFileExecutor(await node.SlotsAsync(), Options), admissions, Options);
         await Within(_ => table.InitializeMembershipTable(false));
         MembershipTableData data = await Within(_ => table.ReadAll());
         Assert.Equal(2, data.Members.Count(member => member.Item1.Status == SiloStatus.Active));
@@ -77,18 +76,17 @@ public sealed class FogClusterTests
     {
         var fatal = new RecordingFatalErrorHandler();
         await using var node = new GefsDataNode();
-        await node.ProvisionAsync("cluster");
         (int Silo, int Gateway)[] ports = [Free(), Free()];
         var admissions = Admit(ports[0]);
 
-        IHost admitted = Silo(node, admissions, ports[0], fatal);
+        IHost admitted = Silo(await node.SlotsAsync(), admissions, ports[0], fatal);
         await using var admittedTeardown = new Teardown(admitted);
         await Within(admitted.StartAsync);
-        IHost stranger = Silo(node, admissions, ports[1], fatal);
+        IHost stranger = Silo(await node.SlotsAsync(), admissions, ports[1], fatal);
         await using var strangerTeardown = new Teardown(stranger);
         await Assert.ThrowsAnyAsync<Exception>(() => Within(stranger.StartAsync));
 
-        var table = new FogMembershipTable(new FogMembershipFileExecutor(node.Slots("cluster"), Options), admissions, Options);
+        var table = new FogMembershipTable(new FogMembershipFileExecutor(await node.SlotsAsync(), Options), admissions, Options);
         await Within(_ => table.InitializeMembershipTable(false));
         MembershipTableData data = await Within(_ => table.ReadAll());
         Assert.DoesNotContain(data.Members, member => member.Item1.SiloAddress.Endpoint.Port == ports[1].Silo);
@@ -102,13 +100,13 @@ public sealed class FogClusterTests
             "node" + index,
             Convert.ToHexStringLower(System.Security.Cryptography.SHA256.HashData(BitConverter.GetBytes(port.Silo))))));
 
-    private static IHost Silo(GefsDataNode node, IAdmissionList admissions, (int Silo, int Gateway) ports, RecordingFatalErrorHandler fatal) =>
+    private static IHost Silo(FogMembershipMountSlots slots, IAdmissionList admissions, (int Silo, int Gateway) ports, RecordingFatalErrorHandler fatal) =>
         new HostBuilder()
             .ConfigureHostOptions(host => host.ShutdownTimeout = TimeSpan.FromSeconds(5))
             .ConfigureLogging(logging => logging.SetMinimumLevel(LogLevel.Warning))
             .UseOrleans(silo => silo
                 .ConfigureServices(services => services.AddSingleton<IFatalErrorHandler>(fatal))
-                .UseFogClustering(Options, admissions, _ => new FogMembershipFileExecutor(node.Slots("cluster"), Options))
+                .UseFogClustering(Options, admissions, _ => new FogMembershipFileExecutor(slots, Options))
                 .ConfigureEndpoints(IPAddress.Loopback, ports.Silo, ports.Gateway)
                 .Configure<ClusterMembershipOptions>(membership =>
                 {
@@ -119,14 +117,16 @@ public sealed class FogClusterTests
                 }))
             .Build();
 
-    private static IHost Client(GefsDataNode node, IAdmissionList admissions) =>
+    private static IHost Client(FogMembershipMountSlots slots, IAdmissionList admissions) =>
         new HostBuilder()
             .ConfigureHostOptions(host => host.ShutdownTimeout = TimeSpan.FromSeconds(5))
             .ConfigureLogging(logging => logging.SetMinimumLevel(LogLevel.Warning))
             .UseOrleansClient(client => client
-                .UseFogClustering(Options, admissions, _ => new FogMembershipFileExecutor(node.Slots("cluster"), Options)))
+                .UseFogClustering(Options, admissions, _ => new FogMembershipFileExecutor(slots, Options)))
             .Build();
 
+    // Each silo and client mounts the data node in a Fog kernel of its own, and the first to
+    // need the table's files makes them: nobody sets the data node up beforehand.
     private static (int Silo, int Gateway) Free()
     {
         int One()

@@ -309,10 +309,9 @@ public sealed class FileMembershipTests
     public async Task TheTableLivesOnTheDataNodesGefs()
     {
         await using var node = new GefsDataNode();
-        await node.ProvisionAsync();
         var admissions = new FakeAdmissionList();
-        var first = new FogMembershipTable(new FogMembershipFileExecutor(node.Slots(), Options), admissions, Options);
-        var second = new FogMembershipTable(new FogMembershipFileExecutor(node.Slots(), Options), admissions, Options);
+        var first = new FogMembershipTable(new FogMembershipFileExecutor(await node.SlotsAsync(), Options), admissions, Options);
+        var second = new FogMembershipTable(new FogMembershipFileExecutor(await node.SlotsAsync(), Options), admissions, Options);
         await first.InitializeMembershipTable(true);
         await second.InitializeMembershipTable(false);
 
@@ -331,7 +330,7 @@ public sealed class FileMembershipTests
         Assert.Single(seen.Members);
 
         node.Restart();
-        var after = new FogMembershipTable(new FogMembershipFileExecutor(node.Slots(), Options), admissions, Options);
+        var after = new FogMembershipTable(new FogMembershipFileExecutor(await node.SlotsAsync(), Options), admissions, Options);
         await after.InitializeMembershipTable(false);
         MembershipTableData kept = await after.ReadAll();
         Assert.Equal(seen.Version, kept.Version);
@@ -339,32 +338,17 @@ public sealed class FileMembershipTests
     }
 
     [Fact]
-    public async Task TheDataNodesLockFileOpensOnceAtATimeAndAHangUpLetsItGo()
+    public async Task ASiloThatDiesHoldingTheLockLetsItGo()
     {
         await using var node = new GefsDataNode();
-        await node.ProvisionAsync("cluster");
-        FogMembershipNinePSlots slots = node.Slots("cluster");
-        IAsyncDisposable held = Assert.IsAssignableFrom<IAsyncDisposable>(await slots.TryLockAsync(default));
-        Assert.Null(await slots.TryLockAsync(default));
-        await held.DisposeAsync();
-        IAsyncDisposable again = Assert.IsAssignableFrom<IAsyncDisposable>(await slots.TryLockAsync(default));
-        await again.DisposeAsync();
-
-        // A silo that dies holding the lock hangs up; gefs clunks its fids, and the lock is free.
-        var streams = new List<Stream>();
-        var dying = new FogMembershipNinePSlots(
-            async cancellation =>
-            {
-                Stream stream = await node.ConnectAsync(cancellation);
-                streams.Add(stream);
-                return stream;
-            },
-            "adm",
-            "main",
-            ["cluster"]);
+        var slots = new FogMembershipMountSlots(await node.MountAsync(), "/n/cluster");
+        Stream? line = null;
+        var dying = new FogMembershipMountSlots(await node.MountAsync(stream => line = stream), "/n/cluster");
         Assert.NotNull(await dying.TryLockAsync(default));
         Assert.Null(await slots.TryLockAsync(default));
-        streams[0].Dispose();
+
+        // Its connection drops; gefs clunks its fids, and the lock is free.
+        Assert.IsAssignableFrom<Stream>(line).Dispose();
         IAsyncDisposable? freed = null;
         for (int tries = 0; tries < 100 && freed is null; tries++)
         {
@@ -379,114 +363,63 @@ public sealed class FileMembershipTests
     }
 
     [Fact]
-    public async Task TheDataNodesSlotsReadWhatWasWrittenAndNothingWhereNothingWas()
-    {
-        await using var node = new GefsDataNode();
-        FogMembershipNinePSlots slots = node.Slots();
-        Assert.Null(await slots.ReadAsync("member.0", default));
-        await node.ProvisionAsync();
-        Assert.Empty(Assert.IsType<byte[]>(await slots.ReadAsync("member.0", default)));
-        Assert.Null(await new FogMembershipStore(slots).LoadAsync());
-        byte[] big = [.. Enumerable.Range(0, 30000).Select(i => (byte)i)];
-        await slots.WriteAsync("member.0", big, default);
-        Assert.Equal(big, await slots.ReadAsync("member.0", default));
-        await slots.WriteAsync("member.0", [1, 2, 3], default);
-        Assert.Equal([1, 2, 3], await slots.ReadAsync("member.0", default));
-    }
-
-    [Fact]
-    public async Task ATableTheDataNodeWasNotSetUpForIsAnError()
-    {
-        await using var node = new GefsDataNode();
-        await node.ProvisionAsync("other");
-        FogMembershipNinePSlots slots = node.Slots("cluster", "member");
-        Assert.Null(await slots.ReadAsync("member.0", default));
-        await Assert.ThrowsAsync<IOException>(() => slots.WriteAsync("member.0", [1], default));
-        await Assert.ThrowsAsync<IOException>(() => slots.TryLockAsync(default));
-        FogMembershipNinePSlots outside = node.Slots("other", "nested");
-        await Assert.ThrowsAsync<IOException>(() => outside.WriteAsync("member.0", [1], default));
-        await Assert.ThrowsAsync<IOException>(() => outside.TryLockAsync(default));
-    }
-
-    [Fact]
-    public void TheDataNodesSlotsRefuseNamesThatLeaveTheirDirectory()
-    {
-        Func<CancellationToken, Task<Stream>> connect = _ => Task.FromResult<Stream>(new MemoryStream());
-        Assert.Throws<ArgumentException>(() => new FogMembershipNinePSlots(connect, "adm", "main", [".."]));
-        Assert.Throws<ArgumentException>(() => new FogMembershipNinePSlots(connect, "adm", "main", ["."]));
-        Assert.Throws<ArgumentException>(() => new FogMembershipNinePSlots(connect, "adm", "main", ["a/b"]));
-        Assert.Throws<ArgumentException>(() => new FogMembershipNinePSlots(connect, "adm", "main", [string.Empty]));
-        Assert.Throws<ArgumentException>(() => new FogMembershipNinePSlots(connect, string.Empty, "main", []));
-        Assert.Throws<ArgumentNullException>(() => new FogMembershipNinePSlots(null!, "adm", "main", []));
-        Assert.Throws<ArgumentNullException>(() => new FogMembershipNinePSlots(connect, "adm", null!, []));
-        Assert.Throws<ArgumentNullException>(() => new FogMembershipNinePSlots(connect, "adm", "main", null!));
-    }
-
-    [Fact]
-    public async Task TheDataNodesSlotsSayWhatIsNotThere()
-    {
-        await using var node = new GefsDataNode();
-        await node.ProvisionAsync("other");
-        FogMembershipNinePSlots slots = node.Slots("other", "nested");
-        IOException slot = await Assert.ThrowsAsync<IOException>(() => slots.WriteAsync("member.0", [1], default));
-        Assert.Equal("The membership table's slot member.0 is not on the data node.", slot.Message);
-        IOException lockFile = await Assert.ThrowsAsync<IOException>(() => slots.TryLockAsync(default));
-        Assert.Equal("The membership table's lock is not on the data node.", lockFile.Message);
-        ArgumentException name = Assert.Throws<ArgumentException>(() => node.Slots(".."));
-        Assert.StartsWith("Invalid directory name.", name.Message, StringComparison.Ordinal);
-    }
-
-    [Fact]
-    public async Task TheDataNodesSlotsRefuseANullWriteBeforeTheyDial()
-    {
-        var slots = new FogMembershipNinePSlots(_ => throw new InvalidOperationException("dialled"), "adm", "main", []);
-        await Assert.ThrowsAsync<ArgumentNullException>(() => slots.WriteAsync("member.0", null!, default));
-    }
-
-    [Fact]
     public async Task AShortWriteToTheDataNodeIsAnError()
     {
         await using var node = new GefsDataNode();
-        await node.ProvisionAsync("cluster");
-        var slots = new FogMembershipNinePSlots(async token => new TappedStream(await node.ConnectAsync(token), shortWrites: true), "adm", "main", ["cluster"]);
+        var slots = new FogMembershipMountSlots(await node.MountAsync(stream => new TappedStream(stream, shortWrite: true)), "/n/cluster");
         IOException error = await Assert.ThrowsAsync<IOException>(() => slots.WriteAsync("member.0", [1, 2, 3], default));
         Assert.Equal("Short write to the membership table.", error.Message);
     }
 
     [Fact]
-    public async Task ABusyLockAndAFailedAttachHangUp()
+    public async Task ADirectoryAnotherSiloMakesFirstIsUsedAsItIs()
     {
         await using var node = new GefsDataNode();
-        await node.ProvisionAsync("cluster");
-        var taps = new List<TappedStream>();
-        async Task<Stream> Connect(CancellationToken token)
+        var theirs = new FogMembershipMountSlots(await node.MountAsync(), "/n/cluster");
+        int made = 0;
+        void TheyAreFirst(byte type)
         {
-            var tap = new TappedStream(await node.ConnectAsync(token));
-            taps.Add(tap);
-            return tap;
+            const byte Tcreate = 114;
+            if (type == Tcreate && made++ == 0)
+            {
+                theirs.WriteAsync("member.0", [7], default).GetAwaiter().GetResult();
+            }
         }
 
-        var slots = new FogMembershipNinePSlots(Connect, "adm", "main", ["cluster"]);
-        await using (IAsyncDisposable held = Assert.IsAssignableFrom<IAsyncDisposable>(await slots.TryLockAsync(default)))
-        {
-            Assert.Null(await slots.TryLockAsync(default));
-            Assert.False(taps[0].Disposed);
-            Assert.True(taps[1].Disposed);
-        }
-
-        Assert.True(taps[0].Disposed);
-        var refusing = new CannedStream();
-        var lost = new FogMembershipNinePSlots(_ => Task.FromResult<Stream>(refusing), "adm", "main", ["cluster"]);
-        Assert.Equal("no such tree", (await Assert.ThrowsAsync<NinePSharp.Client.NinePException>(() => lost.ReadAsync("member.0", default))).Message);
-        Assert.True(refusing.Disposed);
+        // Their table is made after this silo has found no directory and before its own create arrives.
+        var mine = new FogMembershipMountSlots(await node.MountAsync(stream => new TappedStream(stream, sending: TheyAreFirst)), "/n/cluster");
+        await mine.WriteAsync("member.1", [8], default);
+        Assert.Equal(2, made);
+        Assert.Equal([7], await mine.ReadAsync("member.0", default));
+        Assert.Equal([8], await theirs.ReadAsync("member.1", default));
     }
 
-    [Theory]
-    [InlineData("file locked", true)]
-    [InlineData("file in use", true)]
-    [InlineData("permission denied", false)]
-    public void OnlyALockedOrInUseRefusalIsABusyLock(string message, bool busy) =>
-        Assert.Equal(busy, FogMembershipNinePSlots.Busy(message));
+    [Fact]
+    public async Task ASaveLooksForTheDirectoryOnlyWhenItIsMissing()
+    {
+        await using var node = new GefsDataNode();
+        const byte Tstat = 124;
+        int stats = 0;
+        void Count(byte type) => stats += type == Tstat ? 1 : 0;
+        var slots = new FogMembershipMountSlots(await node.MountAsync(stream => new TappedStream(stream, sending: Count)), "/n/cluster");
+        await slots.WriteAsync("member.0", [1], default);
+        Assert.NotEqual(0, stats);
+
+        stats = 0;
+        await slots.WriteAsync("member.0", [2], default);
+        await slots.WriteAsync("member.1", [3], default);
+        Assert.Equal(0, stats);
+        Assert.Equal([2], await slots.ReadAsync("member.0", default));
+    }
+
+    [Fact]
+    public async Task AMountThatAllowsNoCreateSaysSo()
+    {
+        await using var node = new GefsDataNode();
+        var slots = new FogMembershipMountSlots(await node.MountAsync(create: false), "/n/cluster");
+        NinePSharp.Fog.Kernel.SyscallException error = await Assert.ThrowsAsync<NinePSharp.Fog.Kernel.SyscallException>(() => slots.WriteAsync("member.0", [1], default));
+        Assert.StartsWith("mounted directory forbids creation", error.Message, StringComparison.Ordinal);
+    }
 
     [Fact]
     public async Task ADirectoryLockMakesItsDirectoryAndHonoursCancellation()
@@ -507,6 +440,92 @@ public sealed class FileMembershipTests
         var slots = new FogMembershipDirectorySlots(Path.GetTempPath());
         ArgumentException refused = Assert.Throws<ArgumentException>(() => new FogMembershipFileExecutor(slots, Options, TimeSpan.Zero));
         Assert.Equal("Invalid membership lock timing.", refused.Message);
+    }
+
+    [Fact]
+    public async Task ASiloThatMountsTheDataNodeMakesTheTablesFilesItself()
+    {
+        await using var node = new GefsDataNode();
+        var mine = new FogMembershipMountSlots(await node.MountAsync(), "/n/cluster/member");
+        var theirs = new FogMembershipMountSlots(await node.MountAsync(), "/n/cluster/member");
+
+        Assert.Null(await mine.ReadAsync("member.0", default));
+        await mine.WriteAsync("member.0", [1, 2, 3], default);
+        Assert.Equal([1, 2, 3], await theirs.ReadAsync("member.0", default));
+        await theirs.WriteAsync("member.0", [9], default);
+        Assert.Equal([9], await mine.ReadAsync("member.0", default));
+
+        // The lock is made held by whichever silo asks first; the other finds it busy until it is let go.
+        IAsyncDisposable held = Assert.IsAssignableFrom<IAsyncDisposable>(await mine.TryLockAsync(default));
+        Assert.Null(await theirs.TryLockAsync(default));
+        await held.DisposeAsync();
+        await held.DisposeAsync();
+        await using (IAsyncDisposable again = Assert.IsAssignableFrom<IAsyncDisposable>(await theirs.TryLockAsync(default)))
+        {
+            Assert.Null(await mine.TryLockAsync(default));
+        }
+    }
+
+    [Fact]
+    public async Task ATableOnAMountedDataNodeStartsFromNothing()
+    {
+        await using var node = new GefsDataNode();
+        var slots = new FogMembershipMountSlots(await node.MountAsync(), "/n/cluster");
+        var admissions = new FakeAdmissionList();
+        var table = new FogMembershipTable(new FogMembershipFileExecutor(slots, Options), admissions, Options);
+        await table.InitializeMembershipTable(true);
+        MembershipTableData data = await table.ReadAll();
+        Assert.Empty(data.Members);
+        Assert.NotNull(await slots.ReadAsync("member.1", default));
+    }
+
+    [Fact]
+    public async Task MountedSlotsCarryATableLargerThanOneMessage()
+    {
+        await using var node = new GefsDataNode();
+        var slots = new FogMembershipMountSlots(await node.MountAsync(), "/n/cluster");
+        byte[] large = [.. Enumerable.Range(0, 20000).Select(index => (byte)(index * 7))];
+        await slots.WriteAsync("member.1", large, default);
+        Assert.Equal(large, await slots.ReadAsync("member.1", default));
+        await slots.WriteAsync("member.1", [5], default);
+        Assert.Equal([5], await slots.ReadAsync("member.1", default));
+        await slots.WriteAsync("member.1", [], default);
+        Assert.Empty(Assert.IsType<byte[]>(await slots.ReadAsync("member.1", default)));
+    }
+
+    [Fact]
+    public async Task MountedSlotsRefuseWhatIsNotASlot()
+    {
+        await using var node = new GefsDataNode();
+        var slots = new FogMembershipMountSlots(await node.MountAsync(), "/n/cluster");
+        await Assert.ThrowsAsync<ArgumentNullException>(() => slots.WriteAsync("member.0", null!, default));
+        foreach (string slot in new[] { "..", ".", "a/b" })
+        {
+            ArgumentException refused = await Assert.ThrowsAsync<ArgumentException>(() => slots.ReadAsync(slot, default));
+            Assert.StartsWith("A slot is a plain name in the table's directory.", refused.Message, StringComparison.Ordinal);
+        }
+
+        await Assert.ThrowsAnyAsync<ArgumentException>(() => slots.ReadAsync(string.Empty, default));
+        await Assert.ThrowsAnyAsync<OperationCanceledException>(() => slots.ReadAsync("member.0", new CancellationToken(canceled: true)));
+        await Assert.ThrowsAnyAsync<OperationCanceledException>(() => slots.TryLockAsync(new CancellationToken(canceled: true)));
+    }
+
+    [Fact]
+    public async Task MountedSlotsTakePlainNames()
+    {
+        NinePSharp.Fog.Kernel.Process process = await NinePSharp.Fog.Kernel.FogKernel.InMemory(new Dictionary<string, NinePSharp.Fog.Kernel.ProgramMain>()).BootAsync();
+        Assert.Throws<ArgumentNullException>(() => new FogMembershipMountSlots(null!, "/n"));
+        ArgumentException rooted = Assert.Throws<ArgumentException>(() => new FogMembershipMountSlots(process, "n/data"));
+        Assert.StartsWith("The table's directory is a rooted path of plain names.", rooted.Message, StringComparison.Ordinal);
+        Assert.Throws<ArgumentNullException>(() => new FogMembershipMountSlots(process, null!));
+        Assert.Throws<ArgumentException>(() => new FogMembershipMountSlots(process, string.Empty));
+        Assert.Throws<ArgumentException>(() => new FogMembershipMountSlots(process, "/n/./data"));
+        Assert.Throws<ArgumentException>(() => new FogMembershipMountSlots(process, "/n/data/"));
+        Assert.Throws<ArgumentException>(() => new FogMembershipMountSlots(process, "/n/../etc"));
+        Assert.Throws<ArgumentException>(() => new FogMembershipMountSlots(process, "/n//data"));
+        Assert.True(FogMembershipMountSlots.Busy("resource in use: '/n/data/member.lock'"));
+        Assert.True(FogMembershipMountSlots.Busy("open/create -- file is locked: '/n/cluster/member.lock'"));
+        Assert.False(FogMembershipMountSlots.Busy("permission denied"));
     }
 
     [Fact]

@@ -13,7 +13,7 @@
       "FogMembershipLedger.cs",
       "FogMembershipStore.cs",
       "FogMembershipDirectorySlots.cs",
-      "FogMembershipNinePSlots.cs",
+      "FogMembershipMountSlots.cs",
       "FogMembershipFileExecutor.cs",
       "FogMembershipControlExecutor.cs",
       "FogConfiguredAdmissionList.cs",
