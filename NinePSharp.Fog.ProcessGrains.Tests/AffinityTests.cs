@@ -33,6 +33,56 @@ public sealed class AffinityTests
     public void TheAffinityRegistryStateIsVersioned()
     {
         Assert.Equal(1, new AffinityRegistryState().StateVersion);
+        var record = new AffinityRecordModel();
+        Assert.Equal((string.Empty, string.Empty, true), (record.Key, record.Silo, record.Alive));
+    }
+
+    [Fact]
+    public async Task TheRegistryRefusesABlankKeyOrSilo()
+    {
+        FogProcessCluster cluster = await FogProcessCluster.StartAsync();
+        try
+        {
+            IAffinityRegistryGrain registry = cluster.GrainFactory.GetGrain<IAffinityRegistryGrain>("affinity");
+
+            await Assert.ThrowsAsync<ArgumentException>(() => registry.RegisterAsync(" ", "silo"));
+            await Assert.ThrowsAsync<ArgumentException>(() => registry.RegisterAsync("key", " "));
+            await Assert.ThrowsAsync<ArgumentException>(() => registry.LookupAsync(" "));
+            await Assert.ThrowsAsync<ArgumentException>(() => registry.OwnerAsync(" "));
+            await Assert.ThrowsAsync<ArgumentException>(() => registry.ClearAsync(" "));
+            await Assert.ThrowsAsync<ArgumentException>(() => registry.FailSiloAsync(" "));
+        }
+        finally
+        {
+            await cluster.StopAsync();
+        }
+    }
+
+    [Fact]
+    public async Task WhatTheRegistryIsToldOutlastsItsActivationAndNothingElseIsWritten()
+    {
+        FogProcessCluster cluster = await FogProcessCluster.StartAsync();
+        try
+        {
+            await cluster.RegisterAffinityAsync("one", TestSilo.One);
+            await cluster.RegisterAffinityAsync("two", TestSilo.Two);
+            IAffinityRegistryGrain registry = cluster.GrainFactory.GetGrain<IAffinityRegistryGrain>("affinity");
+            int stored = cluster.StoredCount("affinity-registry", registry);
+
+            await registry.ClearAsync("three");
+            Assert.Empty(await cluster.FailAffinitySiloAsync(TestSilo.Three));
+            Assert.Equal(stored, cluster.StoredCount("affinity-registry", registry));
+
+            await registry.ClearAsync("one");
+            await cluster.FailAffinitySiloAsync(TestSilo.Two);
+            await cluster.DeactivateGrainAsync(registry);
+            Assert.Null(await registry.LookupAsync("one"));
+            Assert.False((await registry.LookupAsync("two"))!.Alive);
+        }
+        finally
+        {
+            await cluster.StopAsync();
+        }
     }
 
     [Fact]

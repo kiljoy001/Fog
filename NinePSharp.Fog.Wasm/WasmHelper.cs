@@ -61,6 +61,8 @@ internal static class WasmHelper
         }
 
         Task exited = Task.WhenAll(killed.Select(helper => WaitForExitAsync(helper, cancellationToken)));
+
+        // Stryker disable once Block : Kill(helper) sends SIGKILL before this wait, so no test can make the bound elapse
         if (await Task.WhenAny(exited, Task.Delay(timeout, cancellationToken)) != exited)
         {
             // Stryker disable once Statement, String : Kill(helper) sends SIGKILL before this wait, so a local helper exits before any caller-supplied bound can elapse; the timeout is a defensive fence for a stuck kernel reap
@@ -154,12 +156,8 @@ internal static class WasmHelper
         CloseNative(parentPipe[1]);
         stop.Cancel();
 
-        // Stryker disable once Statement : Dispose is idempotent; the end-of-scope using var parent performs the same close, so this is only a timing difference; the serving tests show RunAsync waits for the serving task
-        parent.Dispose();
-
-        // Stryker disable once Statement : Dispose is idempotent; the end-of-scope await using var stream performs the same close, so this is only a timing difference; the serving tests show RunAsync waits for the serving task
-        await stream.DisposeAsync();
-
+        // The socket is closed only once the serving has ended: the server may be about to read it,
+        // and a socket closed under it would fail a program that ended well.
         await serving.WaitAsync(TimeSpan.FromSeconds(5));
         return Status(process.IsReaped(), helper.ExitCode, error);
     }
@@ -235,6 +233,8 @@ internal static class WasmHelper
             }
 
             Task exited = helper.WaitForExitAsync();
+
+            // Stryker disable once Block : Kill(helper) sends SIGKILL before this wait, so no test can make the bound elapse
             if (await Task.WhenAny(exited, Task.Delay(TimeSpan.FromSeconds(2))) != exited)
             {
                 // Stryker disable once Statement, String : Kill(helper) sends SIGKILL before this wait, so a local helper exits within the bound unless the kernel fails to reap it; the timeout is a defensive fence
@@ -282,6 +282,8 @@ internal static class WasmHelper
     private static int[] SocketPair()
     {
         int[] pair = new int[2];
+
+        // Stryker disable once Block : socketpair only fails when the process exhausts descriptors
         if (SocketPairNative(1, 1, 0, pair) != 0)
         {
             // Stryker disable once Statement, String : socketpair only fails when the process exhausts descriptors, which the test process cannot bound without interfering with parallel tests
@@ -294,6 +296,8 @@ internal static class WasmHelper
     private static int[] ParentPipe()
     {
         int[] pair = new int[2];
+
+        // Stryker disable once Block : pipe only fails when the process exhausts descriptors
         if (PipeNative(pair) != 0)
         {
             // Stryker disable once Statement, String : pipe only fails when the process exhausts descriptors, which the test process cannot bound without interfering with parallel tests

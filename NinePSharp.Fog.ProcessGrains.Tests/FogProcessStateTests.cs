@@ -19,6 +19,6 @@ public sealed class FogProcessStateTests
         Assert.Equal(string.Empty, state.RootDevice);
         Assert.Empty(state.Argv);
         Assert.Empty(state.Notes);
-        Assert.Equal(3, state.StateVersion);
+        Assert.Equal(4, state.StateVersion);
     }
 }

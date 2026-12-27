@@ -21,11 +21,16 @@ public sealed class FogMembershipMountSlots : IFogMembershipLockedSlots
     private const string NotExist = "file does not exist";
 
     // The kernel's process takes one system call at a time from this table.
-    private readonly SemaphoreSlim gate = new(1, 1);
+    private readonly SemaphoreSlim gate;
     private readonly Process process;
     private readonly string directory;
 
     public FogMembershipMountSlots(Process process, string directory)
+        : this(process, directory, new SemaphoreSlim(1, 1))
+    {
+    }
+
+    private FogMembershipMountSlots(Process process, string directory, SemaphoreSlim gate)
     {
         ArgumentNullException.ThrowIfNull(process);
         ArgumentException.ThrowIfNullOrEmpty(directory);
@@ -36,7 +41,11 @@ public sealed class FogMembershipMountSlots : IFogMembershipLockedSlots
 
         this.process = process;
         this.directory = directory;
+        this.gate = gate;
     }
+
+    /// <summary>Slots and a lock of their own in a directory below this one, over the same process.</summary>
+    public FogMembershipMountSlots Under(string name) => new(process, Path(name), gate);
 
     public async Task<byte[]?> ReadAsync(string slot, CancellationToken cancellationToken)
     {

@@ -402,7 +402,15 @@ public sealed class ArenaSteps : IDisposable
 
     [Then(@"^reading half a block before its end fails with ""(.*)""$")]
     public void ThenReadPastEnd(string message)
-        => Assert.Equal(message, Assert.Throws<GefsException>(() => file!.Read(file.Size - (B / 2), new byte[B])).Message);
+    {
+        // A read that went round at the end for ever would fail this rather than hang it.
+        GefsException error = Assert.Throws<GefsException>(() => Bounded.Run(() =>
+        {
+            file!.Read(file.Size - (B / 2), new byte[B]);
+            return ValueTask.CompletedTask;
+        }));
+        Assert.Equal(message, error.Message);
+    }
 
     [Then("it can be opened again afterwards")]
     public void ThenOpenAgain() => File.Open(path!, FileMode.Open, FileAccess.ReadWrite, FileShare.None).Dispose();

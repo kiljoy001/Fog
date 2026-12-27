@@ -11,7 +11,8 @@ public interface IFogProcessGrain : IGrainWithStringKey
     /// <summary>Commits an exec image by name.</summary>
     Task<FogProcessState> ExecAsync(string path, string[] argv);
 
-    /// <summary>Waits for one child and returns its terminal message.</summary>
+    /// <summary>Waits for one child and returns its terminal message, however long the child runs.</summary>
+    [ResponseTimeout(ProcessWait.Limit)]
     Task<FogWaitmsgModel> WaitAsync(CancellationToken cancellationToken);
 
     /// <summary>Posts a note, or kills the process when the note is kill.</summary>

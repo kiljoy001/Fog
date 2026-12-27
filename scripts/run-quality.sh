@@ -204,6 +204,8 @@ scope() {
     fog-thread) mutate NinePSharp.Fog.Thread.Tests stryker-config-fog-thread.json stryker-fog-thread ;;
     fog-wasm) mutate NinePSharp.Fog.Wasm.Tests stryker-config-fog-wasm.json stryker-fog-wasm ;;
     fog-dis) mutate NinePSharp.Fog.Dis.Tests stryker-config-fog-dis.json stryker-fog-dis ;;
+    fog-membership) mutate NinePSharp.Fog.Membership.Tests stryker-config-fog-membership.json stryker-fog-membership ;;
+    fog-silo) mutate NinePSharp.Fog.Silo.Tests stryker-config-fog-silo.json stryker-fog-silo ;;
     fog-process-grains) mutate NinePSharp.Fog.ProcessGrains.Tests stryker-config-fog-process-grains.json stryker-fog-process-grains ;;
     fog-gefs) mutate NinePSharp.Fog.Gefs.Tests stryker-config-fog-gefs.json stryker-fog-gefs ;;
     fog-host) mutate NinePSharp.Fog.Host.Tests stryker-config-fog-host.json stryker-fog-host ;;
@@ -264,7 +266,7 @@ case "$MODE" in
   full)
     quality
     step "mutation testing"
-    for each in fog fog-server fog-namespaces fog-security fog-auth fog-rc fog-commands fog-commands-factotum fog-commands-auth fog-commands-net fog-commands-srv fog-commands-rimport fog-commands-aan fog-kernel fog-thread fog-wasm fog-dis fog-process-grains fog-gefs fog-host fog-client; do
+    for each in fog fog-server fog-namespaces fog-security fog-auth fog-rc fog-commands fog-commands-factotum fog-commands-auth fog-commands-net fog-commands-srv fog-commands-rimport fog-commands-aan fog-kernel fog-thread fog-wasm fog-dis fog-process-grains fog-membership fog-silo fog-gefs fog-host fog-client; do
       scope "$each"
     done
     coyote

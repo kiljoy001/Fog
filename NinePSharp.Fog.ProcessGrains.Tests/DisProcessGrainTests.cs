@@ -20,6 +20,7 @@ public sealed class DisProcessGrainTests
 
         Assert.Equal("hello\n", await cluster.StdoutAsync(child));
         Assert.Equal(string.Empty, message.Message);
+        Assert.False(await cluster.FileExistsAsync(child, $"/tmp/echo-{child}"), "a loaded image is left in /tmp");
 
         FogProcessState state = await Grain(cluster, child).GetStateAsync();
         DescriptorSlotModel[] slots = await cluster.GrainFactory

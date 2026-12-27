@@ -194,6 +194,32 @@ public sealed class WasmHelperProcessTests
         await run.WaitAsync(TimeSpan.FromSeconds(2));
     }
 
+    [Fact]
+    public async Task TheSocketStaysOpenUntilTheServingHasEnded()
+    {
+        string owner = "process-open-" + Guid.NewGuid().ToString("N");
+        var (_, init) = await BootAsync(owner);
+        int read = -1;
+        Task<string> run = WasmHelper.RunAsync(
+            init,
+            Image("hello"),
+            ["hello"],
+            HelperPath(),
+            owner,
+            serve: async (stream, token) =>
+            {
+                await Task.Delay(Timeout.Infinite, token).ConfigureAwait(ConfigureAwaitOptions.SuppressThrowing | ConfigureAwaitOptions.ForceYielding);
+                await Task.Delay(100, CancellationToken.None);
+                read = await stream.ReadAsync(new byte[1], CancellationToken.None);
+            });
+        await WaitForHelperAsync(owner);
+        await WasmHelper.KillSiloAsync(owner, TimeSpan.FromSeconds(5));
+
+        await run.WaitAsync(TimeSpan.FromSeconds(5));
+
+        Assert.True(read >= 0);
+    }
+
     private static async Task<int> FdCountAsync(Process process)
     {
         int fd = await process.OpenAsync("/fd", NinePConstants.OREAD);

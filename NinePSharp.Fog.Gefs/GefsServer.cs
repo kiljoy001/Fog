@@ -172,6 +172,7 @@ public sealed class GefsServer : IDisposable
         {
             if (served.ContainsKey(label))
             {
+                // Stryker disable once Statement : a served tree is mounted, and the store refuses that in the same words
                 throw new GefsException("snap -- is currently mounted");
             }
         }

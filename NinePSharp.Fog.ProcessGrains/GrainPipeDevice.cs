@@ -34,27 +34,8 @@ public sealed class GrainPipeDevice : IResourceDataOperations
         => ValueTask.FromResult(new ResourceOpenHandle(resource, $"{context.OperationId.SessionId}/{context.OperationId.Sequence}", mode, 0));
 
     /// <inheritdoc/>
-    public async ValueTask<ReadOnlyMemory<byte>> ReadAsync(ResourceOpenHandle openHandle, ulong offset, uint count, CancellationToken cancellationToken)
-    {
-        IPipeGrain pipe = Pipe(openHandle);
-        while (true)
-        {
-            byte[] data = await pipe.ReadAsync((int)count);
-            if (data.Length > 0)
-            {
-                return data;
-            }
-
-            if ((await pipe.ReadinessAsync()).HungUp)
-            {
-                return ReadOnlyMemory<byte>.Empty;
-            }
-
-            // Stryker disable once Statement : this delay only paces the poll; a read returns the
-            // same bytes with or without it, so its removal changes load, not results
-            await Task.Delay(10, cancellationToken);
-        }
-    }
+    public ValueTask<ReadOnlyMemory<byte>> ReadAsync(ResourceOpenHandle openHandle, ulong offset, uint count, CancellationToken cancellationToken)
+        => ReadAsync(Pipe(openHandle), (int)count, cancellationToken);
 
     /// <inheritdoc/>
     public async ValueTask<uint> WriteAsync(ResourceOpenHandle openHandle, ulong offset, ReadOnlyMemory<byte> data, ResourceOperationContext context, CancellationToken cancellationToken)
@@ -82,6 +63,33 @@ public sealed class GrainPipeDevice : IResourceDataOperations
     /// <inheritdoc/>
     public ValueTask RemoveAsync(ResourceHandle resource, ResourceOpenHandle? openHandle, ResourceOperationContext context, CancellationToken cancellationToken)
         => throw new NotSupportedException();
+
+    /// <summary>Reads what a pipe next holds, waiting for it; nothing is the pipe's end.</summary>
+    /// <remarks>
+    /// The writer may write and hang up between the read that found nothing and the question after it,
+    /// so a pipe has ended only when it is hung up with nothing queued.
+    /// </remarks>
+    internal static async ValueTask<ReadOnlyMemory<byte>> ReadAsync(IPipeGrain pipe, int count, CancellationToken cancellationToken)
+    {
+        while (true)
+        {
+            byte[] data = await pipe.ReadAsync(count);
+            if (data.Length > 0)
+            {
+                return data;
+            }
+
+            PipeReadinessModel ready = await pipe.ReadinessAsync();
+            if (ready.HungUp && (ready.Queued == 0 || count == 0))
+            {
+                return ReadOnlyMemory<byte>.Empty;
+            }
+
+            // Stryker disable once Statement : this delay only paces the poll; a read returns the
+            // same bytes with or without it, so its removal changes load, not results
+            await Task.Delay(10, cancellationToken);
+        }
+    }
 
     private IPipeGrain Pipe(ResourceOpenHandle handle) => grains.GetGrain<IPipeGrain>(handle.Resource.Identity.Device);
 }

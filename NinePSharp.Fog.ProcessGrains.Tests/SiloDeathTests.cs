@@ -39,11 +39,10 @@ public sealed class SiloDeathTests
             long child = await cluster.SpawnAsync(parent, RforkFlags.Fdg, TestSilo.Two);
             await cluster.InstallAsync(child, "/bin/spinwrite", Fixture("spinwrite.dis"));
             await cluster.ExecAsync(child, "/bin/spinwrite", ["spinwrite"]);
-            await Task.Delay(500);
-            Assert.Equal("x", await cluster.ReadWorkspaceAsync("once"));
+            Assert.Equal("x", await cluster.WaitForWorkspaceAsync("once", "x", TimeSpan.FromSeconds(20)));
 
             await cluster.KillSiloAsync(TestSilo.Two);
-            await Task.Delay(500);
+            await WaitForStoredFailureAsync(cluster, child);
             IFogProcessGrain grain = Grain(cluster, child);
             FogProcessState first = await grain.GetStateAsync().WaitAsync(TimeSpan.FromSeconds(10));
             FogProcessState second = await grain.GetStateAsync().WaitAsync(TimeSpan.FromSeconds(10));
@@ -133,13 +132,10 @@ public sealed class SiloDeathTests
             Assert.Equal(string.Empty, first.Message);
 
             await Grain(cluster, parent).DeliverWaitAsync(new FogWaitmsgModel { Pid = child, Message = first.Message });
-            Task<FogWaitmsgModel> second = Grain(cluster, parent).WaitAsync(CancellationToken.None);
-            Task finished = await Task.WhenAny(second, Task.Delay(500));
-            Assert.Same(second, finished);
-            await Assert.ThrowsAnyAsync<Exception>(() => second);
+            await AssertNoChildAsync(Grain(cluster, parent));
 
             await cluster.DeactivateAsync(parent);
-            await Assert.ThrowsAnyAsync<Exception>(() => Grain(cluster, parent).WaitAsync(CancellationToken.None));
+            await AssertNoChildAsync(Grain(cluster, parent));
         }
         finally
         {
@@ -162,14 +158,10 @@ public sealed class SiloDeathTests
             await Grain(cluster, parent).ExitAsync(string.Empty);
 
             await cluster.KillSiloAsync(TestSilo.One);
-            await Task.Delay(500);
             FogProcessState state = await Grain(cluster, parent).GetStateAsync().WaitAsync(TimeSpan.FromSeconds(10));
             Assert.Equal(ProcessPhase.Exited, state.Phase);
 
-            Task<FogWaitmsgModel> second = Grain(cluster, parent).WaitAsync(CancellationToken.None);
-            Task finished = await Task.WhenAny(second, Task.Delay(1000));
-            Assert.Same(second, finished);
-            await Assert.ThrowsAnyAsync<Exception>(() => second);
+            await AssertNoChildAsync(Grain(cluster, parent));
         }
         finally
         {
@@ -190,7 +182,7 @@ public sealed class SiloDeathTests
             await Task.Delay(200);
 
             await cluster.KillSiloAsync(TestSilo.Two);
-            await Task.Delay(500);
+            await WaitForStoredFailureAsync(cluster, child);
             IFogProcessGrain grain = Grain(cluster, child);
             FogWaitmsgModel kill = await grain.KillAsync("kill").WaitAsync(TimeSpan.FromSeconds(10));
             FogWaitmsgModel wait = await grain.WaitAsync(CancellationToken.None).WaitAsync(TimeSpan.FromSeconds(10));
@@ -250,6 +242,29 @@ public sealed class SiloDeathTests
             FaultOnceSiloFailureSink.Reset();
             await cluster.StopAsync();
         }
+    }
+
+    private static async Task AssertNoChildAsync(IFogProcessGrain parent)
+    {
+        SyscallException error = await Assert.ThrowsAsync<SyscallException>(
+            () => parent.WaitAsync(CancellationToken.None).WaitAsync(TimeSpan.FromSeconds(20)));
+        Assert.Equal("no child", error.Message);
+    }
+
+    // Reads the stored state, so that the wait does not itself start the dead process's grain again.
+    private static async Task WaitForStoredFailureAsync(FogProcessCluster cluster, long pid)
+    {
+        for (int attempt = 0; attempt < 300; attempt++)
+        {
+            if (cluster.Stored(pid)?.Phase == ProcessPhase.Failed)
+            {
+                return;
+            }
+
+            await Task.Delay(100);
+        }
+
+        Assert.Fail($"process {pid} was not stored as failed after its silo died");
     }
 
     private static async Task WaitForAdoptedAsync(ISupervisorGrain supervisor, long child)

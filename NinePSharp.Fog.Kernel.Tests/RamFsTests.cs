@@ -20,6 +20,19 @@ public sealed class RamFsTests
     }
 
     [Fact]
+    public async Task AFileHasAParentAndTheRootNone()
+    {
+        var fs = new RamFs("ram", "#R", "glenda");
+        Assert.True(fs.IsEmpty);
+        Assert.Null(fs.Parent(fs.Root));
+        ResourceHandle directory = await fs.CreateAsync(fs.Root, "d", true, default);
+        ResourceHandle file = await fs.CreateAsync(directory, "f", false, default);
+        Assert.False(fs.IsEmpty);
+        Assert.Equal(directory.Identity, fs.Parent(file)!.Identity);
+        Assert.Equal(fs.Root.Identity, fs.Parent(directory)!.Identity);
+    }
+
+    [Fact]
     public async Task CreateAndOpenRejectsAnExistingName()
     {
         var fs = new RamFs("ram", "#R", "glenda");

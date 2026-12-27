@@ -23,6 +23,8 @@ public sealed class GroupGrainClusterTests
         Assert.Equal(1, await descriptor.DuplicateAsync(slot.Number, -1));
         await descriptor.CloseAsync(slot.Number);
         Assert.Null(await descriptor.GetAsync(slot.Number));
+        SyscallException closed = await Assert.ThrowsAsync<SyscallException>(() => descriptor.DuplicateAsync(slot.Number, -1));
+        Assert.Equal("bad file descriptor", closed.Message);
 
         IEnvironmentGroupGrain environment = cluster.GrainFactory.GetGrain<IEnvironmentGroupGrain>(key);
         await environment.SetAsync("region", "north");

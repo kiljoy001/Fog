@@ -175,20 +175,28 @@ public sealed class EnvironmentTests
     }
 
     // A process that ends closes the descriptors it alone held: a pipe whose last writer was the
-    // child's reads as ended once the child is gone.
+    // child's reads as ended once the child is gone. Released tells of it.
     [Fact]
     public async Task AProcessesEndClosesTheDescriptorsItAloneHeld()
     {
         Process init = await BootAsync();
         (int reader, int writer) = await init.PipeAsync();
         var go = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
-        init.Fork(RforkFlags.Proc | RforkFlags.Fdg, _ => go.Task);
+        var started = new TaskCompletionSource<Process>(TaskCreationOptions.RunContinuationsAsynchronously);
+        init.Fork(RforkFlags.Proc | RforkFlags.Fdg, self =>
+        {
+            started.SetResult(self);
+            return go.Task;
+        });
+        Process child = await started.Task.WaitAsync(Bound);
         await init.CloseAsync(writer);
         Task<ReadOnlyMemory<byte>> read = init.ReadAsync(reader, 10).AsTask();
         Assert.False(read.IsCompleted);
+        Assert.False(child.Released.IsCompleted);
 
         go.SetResult();
         await init.WaitAsync().WaitAsync(Bound);
+        await child.Released.WaitAsync(Bound);
 
         Assert.Equal(0, (await read.WaitAsync(Bound)).Length);
     }

@@ -11,11 +11,18 @@ public sealed class FogProcess
 {
     private static readonly PidAllocator DefaultPids = new();
     private readonly object gate = new();
-    private readonly Channel<Waitmsg> waits = Channel.CreateUnbounded<Waitmsg>();
+    private readonly Channel<FogWaitmsgModel> waits = Channel.CreateUnbounded<FogWaitmsgModel>();
 
-    /// <summary>Creates the lifecycle around durable state.</summary>
+    /// <summary>Creates the lifecycle around durable state, with the messages it holds still to be waited for.</summary>
     public FogProcess(FogProcessState state)
-        => State = state ?? throw new ArgumentNullException(nameof(state));
+    {
+        ArgumentNullException.ThrowIfNull(state);
+        State = state;
+        foreach (FogWaitmsgModel message in state.Waits)
+        {
+            waits.Writer.TryWrite(message);
+        }
+    }
 
     /// <summary>Gets the durable state.</summary>
     public FogProcessState State { get; }
@@ -165,7 +172,17 @@ public sealed class FogProcess
     public void Deliver(Waitmsg message)
     {
         ArgumentNullException.ThrowIfNull(message);
-        waits.Writer.TryWrite(message);
+        var kept = new FogWaitmsgModel { Pid = message.Pid, Message = message.Message };
+        lock (gate)
+        {
+            // A secret process does not outlive its activation, so what it was told is not stored.
+            if (!State.Secret)
+            {
+                State.Waits.Add(kept);
+            }
+        }
+
+        waits.Writer.TryWrite(kept);
     }
 
     /// <summary>Waits for one child, or fails with no child when the count is zero.</summary>
@@ -179,13 +196,14 @@ public sealed class FogProcess
             }
         }
 
-        Waitmsg message = await waits.Reader.ReadAsync(cancellationToken);
+        FogWaitmsgModel message = await waits.Reader.ReadAsync(cancellationToken);
         lock (gate)
         {
             State.ChildCount--;
+            State.Waits.Remove(message);
         }
 
-        return message;
+        return new Waitmsg(message.Pid, message.Message);
     }
 
     /// <summary>Ends the process with its status, written once.</summary>

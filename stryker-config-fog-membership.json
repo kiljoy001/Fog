@@ -17,7 +17,8 @@
       "FogMembershipFileExecutor.cs",
       "FogMembershipControlExecutor.cs",
       "FogConfiguredAdmissionList.cs",
-      "FogClusteringExtensions.cs"
+      "FogClusteringExtensions.cs",
+      "FogGrainStorage.cs"
     ],
     "mutation-level": "Standard",
     "ignore-methods": [

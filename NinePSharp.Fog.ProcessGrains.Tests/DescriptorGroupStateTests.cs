@@ -46,6 +46,14 @@ public sealed class DescriptorGroupStateTests
     }
 
     [Fact]
+    public void ASlotThatIsNotThereIsNotRenumbered()
+    {
+        SyscallException error = Assert.Throws<SyscallException>(() => new DescriptorGroupState().Renumber(3, 4));
+
+        Assert.Equal("bad file descriptor", error.Message);
+    }
+
+    [Fact]
     public void InstallRejectsANullHandle()
     {
         var group = new DescriptorGroupState();

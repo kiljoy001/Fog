@@ -6,7 +6,8 @@ namespace NinePSharp.Fog.ProcessGrains;
 public static class FogProcessStateCodec
 {
     private const int FormatVersion = 1;
-    private const int StateVersion = 3;
+    private const int StateVersion = 4;
+    private const int AffinityStateVersion = 3;
     private const int SecretStateVersion = 2;
     private const int OldestStateVersion = 1;
     private const int MaxStateBytes = 1 << 20;
@@ -47,15 +48,21 @@ public static class FogProcessStateCodec
         WriteString(writer, state.RootProvider);
         WriteString(writer, state.RootDevice);
         writer.Write(state.RootPath);
-        if (state.StateVersion >= StateVersion)
+        if (state.StateVersion >= SecretStateVersion)
         {
             writer.Write(state.Secret);
+        }
+
+        if (state.StateVersion >= AffinityStateVersion)
+        {
             WriteString(writer, state.Affinity);
             writer.Write(state.AffinityEpoch);
         }
-        else if (state.StateVersion == SecretStateVersion)
+
+        if (state.StateVersion >= StateVersion)
         {
-            writer.Write(state.Secret);
+            WritePids(writer, state.Waits.ConvertAll(message => message.Pid));
+            WriteList(writer, state.Waits.ConvertAll(message => message.Message));
         }
 
         // Stryker disable once Statement : MemoryStream's Flush is a no-op
@@ -120,10 +127,22 @@ public static class FogProcessStateCodec
                 RootPath = reader.ReadUInt64(),
                 Secret = version >= SecretStateVersion && reader.ReadBoolean(),
             };
-            if (version >= StateVersion)
+            if (version >= AffinityStateVersion)
             {
                 state.Affinity = ReadString(reader);
                 state.AffinityEpoch = reader.ReadInt64();
+            }
+
+            if (version >= StateVersion)
+            {
+                List<long> pids = ReadPids(reader);
+                List<string> messages = ReadList(reader);
+                if (pids.Count != messages.Count)
+                {
+                    throw new FogProcessStateFormatException("unmatched wait messages");
+                }
+
+                state.Waits = [.. pids.Zip(messages, (pid, message) => new FogWaitmsgModel { Pid = pid, Message = message })];
             }
 
             if (state.StateVersion is < OldestStateVersion or > StateVersion)

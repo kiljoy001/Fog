@@ -68,7 +68,7 @@ public sealed class FogProcessState
 
     /// <summary>Gets or sets the state format version.</summary>
     [Id(15)]
-    public int StateVersion { get; set; } = 3;
+    public int StateVersion { get; set; } = 4;
 
     /// <summary>Gets or sets the exec arguments.</summary>
     [Id(16)]
@@ -105,4 +105,8 @@ public sealed class FogProcessState
     /// <summary>Gets or sets the affinity ownership epoch recorded at spawn.</summary>
     [Id(24)]
     public long AffinityEpoch { get; set; }
+
+    /// <summary>Gets or sets the children's terminal messages not yet waited for.</summary>
+    [Id(25)]
+    public List<FogWaitmsgModel> Waits { get; set; } = [];
 }

@@ -14,8 +14,9 @@ public sealed class GrainPipeHost : IPipeHost
     /// <summary>Creates the host over the cluster's pipe grains.</summary>
     public GrainPipeHost(IGrainFactory grains)
     {
-        this.grains = grains ?? throw new ArgumentNullException(nameof(grains));
+        // The device refuses a missing factory.
         device = new GrainPipeDevice(grains);
+        this.grains = grains;
     }
 
     /// <inheritdoc/>

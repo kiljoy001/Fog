@@ -12,6 +12,7 @@ using NinePSharp.Fog.Wasm;
 using NinePSharp.Namespaces;
 using NinePSharp.Namespaces.Orleans;
 using Orleans;
+using Orleans.Configuration;
 using Orleans.Hosting;
 using Orleans.Runtime;
 using Orleans.Runtime.Hosting;
@@ -37,16 +38,18 @@ public sealed class FogProcessCluster
     ];
 
     private readonly TestCluster cluster;
-    private readonly IGrainFactory grains;
+    private readonly string clusterId;
     private readonly IPidAllocatorGrain pids;
     private readonly ITestApplicationGrain application;
     private readonly IFogRootGrain root;
     private readonly Dictionary<string, ResourceHandleModel> standard = new(StringComparer.Ordinal);
     private readonly Dictionary<(long Pid, string Path), byte[]> images = new();
+    private IGrainFactory grains;
     private long nextGroupId;
 
-    private FogProcessCluster(TestCluster cluster)
+    private FogProcessCluster(TestCluster cluster, string clusterId)
     {
+        this.clusterId = clusterId;
         this.cluster = cluster;
         grains = cluster.GrainFactory;
         pids = grains.GetGrain<IPidAllocatorGrain>("pids");
@@ -62,6 +65,7 @@ public sealed class FogProcessCluster
         WallLimit,
         FailureFault,
         RegistryFault,
+        ShortClientCalls,
     }
 
     /// <summary>Gets the cluster's grain factory, for the group-grain coverage tests.</summary>
@@ -70,11 +74,23 @@ public sealed class FogProcessCluster
     /// <summary>Gets the cluster's supervisor that adopts orphans.</summary>
     public ISupervisorGrain Supervisor => grains.GetGrain<ISupervisorGrain>("init");
 
+    /// <summary>Gets the loader that counts this cluster's program loads.</summary>
+    public CountingLoader Loader => CountingLoader.For(clusterId);
+
+    /// <summary>Gets every state this cluster has stored, as it was written.</summary>
+    public IReadOnlyList<string> RecordedWrites => SharedMemoryGrainStorage.Recorded(clusterId);
+
+    /// <summary>Gets every line this cluster's silos have logged.</summary>
+    public IReadOnlyList<string> RecordedLog => RecordingLoggerProvider.Recorded(clusterId);
+
     /// <summary>Starts the three in-process silos.</summary>
     public static Task<FogProcessCluster> StartAsync() => StartCoreAsync(WasmMode.None);
 
     /// <summary>Starts the three in-process silos with WASM applications run in the host helper.</summary>
     public static Task<FogProcessCluster> StartWithWasmHelperAsync() => StartCoreAsync(WasmMode.Helper);
+
+    /// <summary>Starts the silos with a client whose calls are given up after five seconds.</summary>
+    public static Task<FogProcessCluster> StartWithShortClientCallsAsync() => StartCoreAsync(WasmMode.ShortClientCalls);
 
     /// <summary>Starts the silos with one concurrent WASM helper admission slot.</summary>
     public static Task<FogProcessCluster> StartWithWasmAdmissionAsync() => StartCoreAsync(WasmMode.Admission);
@@ -167,6 +183,9 @@ public sealed class FogProcessCluster
     /// <summary>Gets one silo's address as the cluster records it.</summary>
     public string SiloAddress(TestSilo silo) => Address(silo).ToString();
 
+    /// <summary>Gets one silo's address, for a placement hint.</summary>
+    public SiloAddress AddressOf(TestSilo silo) => Address(silo);
+
     /// <summary>Waits for membership to settle after a silo loss.</summary>
     public Task WaitForLivenessAsync() => cluster.WaitForLivenessToStabilizeAsync();
 
@@ -230,10 +249,12 @@ public sealed class FogProcessCluster
     public Task<bool> FileExistsAsync(long pid, string path)
         => Grain(pid).ExistsAsync(path);
 
-    /// <summary>Waits for one child of the parent.</summary>
+    /// <summary>Waits for one child of the parent, half a minute at most: the grain's own wait has no such end.</summary>
+    /// <remarks>The grain is told to stop waiting too, or its silo would wait for it when the cluster stops.</remarks>
     public async Task<Waitmsg> WaitAsync(long parentPid)
     {
-        FogWaitmsgModel message = await Grain(parentPid).WaitAsync(CancellationToken.None);
+        using var limit = new CancellationTokenSource(TimeSpan.FromSeconds(30));
+        FogWaitmsgModel message = await Grain(parentPid).WaitAsync(limit.Token).WaitAsync(TimeSpan.FromSeconds(31));
         return new Waitmsg(message.Pid, message.Message);
     }
 
@@ -347,19 +368,49 @@ public sealed class FogProcessCluster
         throw new InvalidOperationException($"the process is on unknown silo {host}");
     }
 
-    /// <summary>Stops every silo.</summary>
+    /// <summary>Stops every silo, letting go of an image a failed test left held.</summary>
     public async Task StopAsync()
     {
+        Loader.ReleaseHeld();
         await cluster.StopAllSilosAsync();
         cluster.Dispose();
     }
 
     /// <summary>Kills one silo, as a machine loss does.</summary>
-    public Task KillSiloAsync(TestSilo silo) => cluster.KillSiloAsync(cluster.Silos[(int)silo]);
+    /// <remarks>
+    /// The test then calls from a silo that is left, as Fog's own processes do. The cluster's client
+    /// may still be sending through the dead one, whose gateway takes a call it can no longer answer,
+    /// and the client hears nothing until that call times out.
+    /// </remarks>
+    public async Task KillSiloAsync(TestSilo silo)
+    {
+        SiloHandle left = cluster.Silos.First(other => other != cluster.Silos[(int)silo] && other.IsActive);
+        grains = cluster.GetSiloServiceProvider(left.SiloAddress).GetRequiredService<IGrainFactory>();
+        await cluster.KillSiloAsync(cluster.Silos[(int)silo]);
+    }
 
     /// <summary>Deactivates one process grain and waits for the deactivation.</summary>
     public Task DeactivateAsync(long pid)
         => cluster.DeactivateAsync(Grain(pid));
+
+    /// <summary>Gets a process's state as it is stored, without touching its grain.</summary>
+    public FogProcessState? Stored(long pid)
+        => SharedMemoryGrainStorage.Stored<FogProcessState>(clusterId, "fog-process", Grain(pid).GetGrainId());
+
+    /// <summary>Puts a process's state back in storage, as a machine leaves it that dies before it can write.</summary>
+    public void Store(long pid, FogProcessState state)
+        => SharedMemoryGrainStorage.Store(clusterId, "fog-process", Grain(pid).GetGrainId(), state);
+
+    /// <summary>Gets how often a process's state has been stored.</summary>
+    public int StoredCount(long pid)
+        => SharedMemoryGrainStorage.WriteCount(clusterId, "fog-process", Grain(pid).GetGrainId());
+
+    /// <summary>Gets how often another grain's state has been stored.</summary>
+    public int StoredCount(string stateName, IGrain grain)
+        => SharedMemoryGrainStorage.WriteCount(clusterId, stateName, grain.GetGrainId());
+
+    /// <summary>Holds this cluster's next process-state write open until it is released.</summary>
+    public SharedMemoryGrainStorage.HeldWrite HoldNextProcessWrite() => SharedMemoryGrainStorage.HoldNextProcessWrite(clusterId);
 
     /// <summary>Reserves one PID from the cluster allocator.</summary>
     public Task<long> ReservePidAsync() => pids.ReserveAsync();
@@ -372,11 +423,12 @@ public sealed class FogProcessCluster
 
     private static async Task<FogProcessCluster> StartCoreAsync(WasmMode mode)
     {
+        string clusterId = Guid.NewGuid().ToString("N");
         var builder = new TestClusterBuilder(3);
         builder.ConfigureHostConfiguration(config =>
             config.AddInMemoryCollection(new Dictionary<string, string>
             {
-                ["FogTestCluster"] = Guid.NewGuid().ToString("N"),
+                ["FogTestCluster"] = clusterId,
             }));
         switch (mode)
         {
@@ -395,6 +447,10 @@ public sealed class FogProcessCluster
             case WasmMode.Helper:
                 builder.AddSiloBuilderConfigurator<WasmHelperSiloConfigurator>();
                 break;
+            case WasmMode.ShortClientCalls:
+                builder.AddSiloBuilderConfigurator<SiloConfigurator>();
+                builder.AddClientBuilderConfigurator<ShortCallClientConfigurator>();
+                break;
             default:
                 builder.AddSiloBuilderConfigurator<SiloConfigurator>();
                 break;
@@ -403,7 +459,7 @@ public sealed class FogProcessCluster
         var cluster = builder.Build();
         cluster.Deploy();
         await cluster.WaitForLivenessToStabilizeAsync();
-        var result = new FogProcessCluster(cluster);
+        var result = new FogProcessCluster(cluster, clusterId);
         await result.application.SeedAsync("hello", "from-a");
         await result.root.InitializeAsync();
         await result.InitializeStandardAsync();
@@ -415,7 +471,7 @@ public sealed class FogProcessCluster
     {
         siloBuilder.ConfigureServices(services =>
             services.AddGrainStorage("Default", (_, _) => new SharedMemoryGrainStorage(clusterId)));
-        siloBuilder.ConfigureServices(services => services.AddSingleton<ILoggerProvider, RecordingLoggerProvider>());
+        siloBuilder.ConfigureServices(services => services.AddSingleton<ILoggerProvider>(new RecordingLoggerProvider(clusterId)));
         siloBuilder.AddPlacementDirector<FogProcessPlacementStrategy, FogProcessPlacementDirector>();
         siloBuilder.AddProcessGrainLifecycle();
         siloBuilder.ConfigureServices(services =>
@@ -427,7 +483,7 @@ public sealed class FogProcessCluster
                     ResourceProviderRegistration.For<ITestWorkspaceGrain>(TestWorkspaceGrain.Provider),
                     ResourceProviderRegistration.For<IFogRootGrain>("fog-root"),
                 })));
-            services.AddSingleton<ExecLoader>(CountingLoader.LoadAsync);
+            services.AddSingleton<ExecLoader>(CountingLoader.For(clusterId).LoadAsync);
             services.AddSingleton<ExecLoader>(new DisLoader().LoadAsync);
             string? helper = mode is WasmMode.Helper or WasmMode.Admission or WasmMode.WallLimit
                 ? Path.Combine(AppContext.BaseDirectory, "fog-wasm-helper.dll")
@@ -584,6 +640,12 @@ public sealed class FogProcessCluster
     private long NextId() => Interlocked.Increment(ref nextGroupId);
 
     private SiloAddress Address(TestSilo silo) => cluster.Silos[(int)silo].SiloAddress;
+
+    private sealed class ShortCallClientConfigurator : IClientBuilderConfigurator
+    {
+        public void Configure(IConfiguration configuration, IClientBuilder clientBuilder)
+            => clientBuilder.Configure<ClientMessagingOptions>(options => options.ResponseTimeout = TimeSpan.FromSeconds(5));
+    }
 
     private sealed class SiloConfigurator : ISiloConfigurator
     {

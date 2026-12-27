@@ -15,14 +15,12 @@ public sealed class SecretProcessTests
         FogProcessCluster cluster = await FogProcessCluster.StartAsync();
         try
         {
-            SharedMemoryGrainStorage.ClearRecorded();
-            RecordingLoggerProvider.Clear();
             long parent = await cluster.SpawnAsync(0, RforkFlags.Proc, TestSilo.One);
             long child = await cluster.SpawnSecretAsync(parent, RforkFlags.Fdg, TestSilo.Two);
             await cluster.InstallAsync(child, "/bin/spinwrite", Fixture("spinwrite.dis"));
             await cluster.ExecAsync(child, "/bin/spinwrite", ["spinwrite", SecretArgument]);
             await Grain(cluster, child).PostNoteAsync(SecretNote);
-            await Task.Delay(300);
+            Assert.Equal("x", await cluster.WaitForWorkspaceAsync("once", "x", TimeSpan.FromSeconds(20)));
 
             FogProcessState running = await Grain(cluster, child).GetStateAsync();
             Assert.True(running.Secret);
@@ -31,14 +29,12 @@ public sealed class SecretProcessTests
             await cluster.KillSiloAsync(TestSilo.Two);
             Waitmsg message = await cluster.WaitAsync(parent).WaitAsync(TimeSpan.FromSeconds(30));
 
-            AssertFailedWithoutSecret(cluster, child, message);
-            AssertNoSecretInRecordings();
+            await AssertFailedWithoutSecret(cluster, child, message);
+            AssertNoSecretInRecordings(cluster);
             Assert.Equal("x", await cluster.ReadWorkspaceAsync("once"));
         }
         finally
         {
-            SharedMemoryGrainStorage.ClearRecorded();
-            RecordingLoggerProvider.Clear();
             await cluster.StopAsync();
         }
     }
@@ -49,18 +45,16 @@ public sealed class SecretProcessTests
         FogProcessCluster cluster = await FogProcessCluster.StartAsync();
         try
         {
-            SharedMemoryGrainStorage.ClearRecorded();
-            RecordingLoggerProvider.Clear();
             long parent = await cluster.SpawnAsync(0, RforkFlags.Proc, TestSilo.One);
             long child = await cluster.SpawnSecretAsync(parent, RforkFlags.Fdg, TestSilo.One);
             await cluster.InstallAsync(child, "/bin/spinwrite", Fixture("spinwrite.dis"));
             await cluster.ExecAsync(child, "/bin/spinwrite", ["spinwrite", SecretArgument]);
             await Grain(cluster, child).PostNoteAsync(SecretNote);
-            await Task.Delay(300);
+            Assert.Equal("x", await cluster.WaitForWorkspaceAsync("once", "x", TimeSpan.FromSeconds(20)));
 
-            CountingLoader.Reset();
+            cluster.Loader.Reset();
             await cluster.DeactivateAsync(child);
-            Assert.Equal(0, CountingLoader.Calls);
+            Assert.Equal(0, cluster.Loader.Calls);
             FogProcessState state = await Grain(cluster, child).GetStateAsync();
 
             Assert.Equal(ProcessPhase.Failed, state.Phase);
@@ -68,15 +62,13 @@ public sealed class SecretProcessTests
             Assert.True(state.Secret);
             Assert.True(state.Pinned);
             Assert.Equal("x", await cluster.ReadWorkspaceAsync("once"));
-            AssertNoSecretInRecordings();
+            AssertNoSecretInRecordings(cluster);
             ProcessRecordModel? record = await Registry(cluster).GetAsync(child);
             Assert.NotNull(record);
             Assert.Equal(string.Empty, record.Text);
         }
         finally
         {
-            SharedMemoryGrainStorage.ClearRecorded();
-            RecordingLoggerProvider.Clear();
             await cluster.StopAsync();
         }
     }
@@ -106,22 +98,28 @@ public sealed class SecretProcessTests
     public async Task ANotePostedDuringASecretStateWriteSurvives()
     {
         FogProcessCluster cluster = await FogProcessCluster.StartAsync();
+        SharedMemoryGrainStorage.HeldWrite? held = null;
         try
         {
             long parent = await cluster.SpawnAsync(0, RforkFlags.Proc, TestSilo.One);
             long child = await cluster.SpawnSecretAsync(parent, RforkFlags.Fdg, TestSilo.Two);
             await cluster.InstallAsync(child, "/bin/spinwrite", Fixture("spinwrite.dis"));
             await cluster.ExecAsync(child, "/bin/spinwrite", ["spinwrite", SecretArgument]);
-            await Task.Delay(200);
+            Assert.Equal("x", await cluster.WaitForWorkspaceAsync("once", "x", TimeSpan.FromSeconds(20)));
 
-            SharedMemoryGrainStorage.PauseNextProcessWrite();
+            held = cluster.HoldNextProcessWrite();
             Task first = Grain(cluster, child).PostNoteAsync("first-note");
-            await SharedMemoryGrainStorage.WaitForWriteStartedAsync();
+            await held.Started.WaitAsync(TimeSpan.FromSeconds(20));
             Task second = Grain(cluster, child).PostNoteAsync("second-note");
-            await Task.Delay(100);
             string[] during = await Grain(cluster, child).PendingNotesAsync();
+            for (int attempt = 0; attempt < 200 && !during.Contains("second-note"); attempt++)
+            {
+                await Task.Delay(100);
+                during = await Grain(cluster, child).PendingNotesAsync();
+            }
+
             Assert.Contains("second-note", during);
-            SharedMemoryGrainStorage.ReleaseWrite();
+            held.Release();
             await first;
             await second;
 
@@ -131,7 +129,7 @@ public sealed class SecretProcessTests
         }
         finally
         {
-            SharedMemoryGrainStorage.ReleaseWrite();
+            held?.Release();
             await cluster.StopAsync();
         }
     }
@@ -151,12 +149,12 @@ public sealed class SecretProcessTests
         Assert.Equal(string.Empty, record.Text);
     }
 
-    private static void AssertNoSecretInRecordings()
+    private static void AssertNoSecretInRecordings(FogProcessCluster cluster)
     {
-        Assert.DoesNotContain(SharedMemoryGrainStorage.Recorded(), write => write.Contains(SecretArgument, StringComparison.Ordinal));
-        Assert.DoesNotContain(SharedMemoryGrainStorage.Recorded(), write => write.Contains(SecretNote, StringComparison.Ordinal));
-        Assert.DoesNotContain(RecordingLoggerProvider.Recorded(), line => line.Contains(SecretArgument, StringComparison.Ordinal));
-        Assert.DoesNotContain(RecordingLoggerProvider.Recorded(), line => line.Contains(SecretNote, StringComparison.Ordinal));
+        Assert.DoesNotContain(cluster.RecordedWrites, write => write.Contains(SecretArgument, StringComparison.Ordinal));
+        Assert.DoesNotContain(cluster.RecordedWrites, write => write.Contains(SecretNote, StringComparison.Ordinal));
+        Assert.DoesNotContain(cluster.RecordedLog, line => line.Contains(SecretArgument, StringComparison.Ordinal));
+        Assert.DoesNotContain(cluster.RecordedLog, line => line.Contains(SecretNote, StringComparison.Ordinal));
     }
 
     private static IFogProcessGrain Grain(FogProcessCluster cluster, long pid)

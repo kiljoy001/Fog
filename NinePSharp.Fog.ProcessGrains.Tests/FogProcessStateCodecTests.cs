@@ -80,6 +80,56 @@ public sealed class FogProcessStateCodecTests
     }
 
     [Fact]
+    public void WaitMessagesRoundTripVersionFour()
+    {
+        var state = new FogProcessState
+        {
+            Pid = 1,
+            DeliveredWaitPids = [8, 9, 10],
+            Waits = [new FogWaitmsgModel { Pid = 9, Message = "one" }, new FogWaitmsgModel { Pid = 10, Message = string.Empty }],
+        };
+
+        FogProcessState decoded = FogProcessStateCodec.Decode(FogProcessStateCodec.Encode(state));
+
+        Assert.Equal(4, decoded.StateVersion);
+        Assert.Equal(state.DeliveredWaitPids, decoded.DeliveredWaitPids);
+        Assert.Equal([(9L, "one"), (10L, string.Empty)], decoded.Waits.Select(message => (message.Pid, message.Message)));
+    }
+
+    [Fact]
+    public void DecodeRejectsAPidWithoutItsMessage()
+    {
+        byte[] encoded = FogProcessStateCodec.Encode(new FogProcessState { Pid = 1 });
+        byte[] unmatched = [.. encoded[..^8], 1, 0, 0, 0, 9, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0];
+
+        FogProcessStateFormatException error = Assert.Throws<FogProcessStateFormatException>(() => FogProcessStateCodec.Decode(unmatched));
+        Assert.Equal("unmatched wait messages", error.Message);
+    }
+
+    [Fact]
+    public void ASecretStateIsEncodedWithoutItsArgumentsOrNotes()
+    {
+        var state = new FogProcessState { Pid = 1, Secret = true, Argv = ["argument"], Notes = ["note"] };
+
+        FogProcessState decoded = FogProcessStateCodec.Decode(FogProcessStateCodec.Encode(state));
+
+        Assert.Empty(decoded.Argv);
+        Assert.Empty(decoded.Notes);
+    }
+
+    [Fact]
+    public void TheLongestPidListRoundTripsAndALongerOneIsRefused()
+    {
+        var state = new FogProcessState { Pid = 1, DeliveredWaitPids = [.. Enumerable.Range(1, 1 << 12).Select(pid => (long)pid)] };
+
+        Assert.Equal(state.DeliveredWaitPids, FogProcessStateCodec.Decode(FogProcessStateCodec.Encode(state)).DeliveredWaitPids);
+
+        state.DeliveredWaitPids.Add(1);
+        FogProcessStateFormatException error = Assert.Throws<FogProcessStateFormatException>(() => FogProcessStateCodec.Encode(state));
+        Assert.Equal("list too long", error.Message);
+    }
+
+    [Fact]
     public void AnOlderVersionWithoutSecretStillReads()
     {
         var state = new FogProcessState { Pid = 1, Secret = false, StateVersion = 1 };

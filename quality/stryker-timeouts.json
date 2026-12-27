@@ -392,14 +392,6 @@
     "reason": "compression takes blocks for the log without keeping them, so it never has enough and loops forever"
   },
   {
-    "file": "FileDevice.cs",
-    "mutator": "Statement mutation",
-    "line": "throw new GefsException(\"i/o error\");",
-    "commit": "be9ddb0f1e8e",
-    "print": "5ab29cc8e9402f8d",
-    "reason": "a read past the end gets no bytes and goes round forever"
-  },
-  {
     "file": "Scan.cs",
     "mutator": "Statement mutation",
     "line": "path[^1].Vi++;",

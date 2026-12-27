@@ -1,0 +1,37 @@
+<Project Sdk="Microsoft.NET.Sdk">
+
+  <PropertyGroup>
+    <TargetFramework>net10.0</TargetFramework>
+    <ImplicitUsings>enable</ImplicitUsings>
+    <Nullable>enable</Nullable>
+    <IsPackable>false</IsPackable>
+  </PropertyGroup>
+
+  <ItemGroup>
+    <PackageReference Include="coverlet.collector" Version="6.0.4" />
+    <PackageReference Include="coverlet.msbuild" Version="6.0.4" />
+    <PackageReference Include="Microsoft.NET.Test.Sdk" Version="17.14.1" />
+    <PackageReference Include="Microsoft.Orleans.Server" Version="10.3.1" />
+    <PackageReference Include="xunit" Version="2.9.3" />
+    <PackageReference Include="xunit.runner.visualstudio" Version="3.1.4" />
+  </ItemGroup>
+
+  <ItemGroup>
+    <ProjectReference Include="..\NinePSharp.Fog.Gefs\NinePSharp.Fog.Gefs.csproj" />
+    <ProjectReference Include="..\NinePSharp.Fog.Silo\NinePSharp.Fog.Silo.csproj" />
+  </ItemGroup>
+
+  <ItemGroup>
+    <Compile Include="..\NinePSharp.Fog.Membership.Tests\Support\GefsDataNode.cs" Link="Support\GefsDataNode.cs" />
+    <Compile Include="..\NinePSharp.Fog.Membership.Tests\Support\RecordingFatalErrorHandler.cs" Link="Support\RecordingFatalErrorHandler.cs" />
+  </ItemGroup>
+
+  <ItemGroup>
+    <None Include="..\NinePSharp.Fog.Dis.Tests\Fixtures\echo.dis" Link="Fixtures\echo.dis" CopyToOutputDirectory="PreserveNewest" />
+    <None Include="..\NinePSharp.Fog.Dis.Tests\Fixtures\status.dis" Link="Fixtures\status.dis" CopyToOutputDirectory="PreserveNewest" />
+    <None Include="..\NinePSharp.Fog.ProcessGrains.Tests\Fixtures\spin.dis" Link="Fixtures\spin.dis" CopyToOutputDirectory="PreserveNewest" />
+    <None Include="..\NinePSharp.Fog.Wasm.Tests\Fixtures\hello.wasm" Link="Fixtures\hello.wasm" CopyToOutputDirectory="PreserveNewest" />
+    <None Include="..\NinePSharp.Fog.Wasm.Tests\Fixtures\exit-3.wasm" Link="Fixtures\exit-3.wasm" CopyToOutputDirectory="PreserveNewest" />
+  </ItemGroup>
+
+</Project>

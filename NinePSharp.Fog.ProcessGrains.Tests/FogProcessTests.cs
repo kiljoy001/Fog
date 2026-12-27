@@ -396,6 +396,28 @@ public sealed class FogProcessTests
     }
 
     [Fact]
+    public void AProcessNeedsItsState()
+    {
+        Assert.Throws<ArgumentNullException>(() => new FogProcess(null!));
+    }
+
+    [Theory]
+    [InlineData(false, 1)]
+    [InlineData(true, 0)]
+    public async Task AMessageIsInTheStateUntilItIsWaitedForUnlessTheProcessIsSecret(bool secret, int kept)
+    {
+        var process = new FogProcess(new FogProcessState { Pid = 1, Phase = ProcessPhase.Running, Secret = secret });
+        process.RegisterChild(101);
+        process.Deliver(new Waitmsg(101, "one"));
+        Assert.Equal(kept, process.State.Waits.Count);
+
+        Waitmsg waited = await process.WaitAsync().AsTask().WaitAsync(TimeSpan.FromSeconds(5));
+
+        Assert.Equal(new Waitmsg(101, "one"), waited);
+        Assert.Empty(process.State.Waits);
+    }
+
+    [Fact]
     public void DeliverRejectsANullMessage()
     {
         FogProcess process = New(ProcessPhase.Running);

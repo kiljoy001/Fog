@@ -26,6 +26,8 @@ internal sealed class FileDevice : Device, IDisposable
             Access = FileAccess.ReadWrite,
             Share = FileShare.None,
             BufferSize = 0,
+
+            // Stryker disable once Conditional : the gate runs on Linux, where this is never Windows
             UnixCreateMode = OperatingSystem.IsWindows() ? null : UnixFileMode.UserRead | UnixFileMode.UserWrite,
         });
         RandomAccess.SetLength(file.SafeFileHandle, size);

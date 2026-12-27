@@ -47,15 +47,8 @@ internal sealed class SiloFailureWatcher(ISiloHealth health, ISiloFailureSink si
             }
             catch (Exception)
             {
-                try
-                {
-                    await Task.Delay(delay, stoppingToken);
-                }
-                catch (OperationCanceledException)
-                {
-                    return;
-                }
-
+                // A stop cuts the wait short, and the loop ends on it.
+                await Task.Delay(delay, stoppingToken).ConfigureAwait(ConfigureAwaitOptions.SuppressThrowing);
                 delay = TimeSpan.FromMilliseconds(Math.Min(delay.TotalMilliseconds * 2, 5000));
             }
         }

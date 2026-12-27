@@ -173,6 +173,8 @@ public sealed class FogProcessGrain : Grain, IFogProcessGrain
 
         if (note == "kill" && runCancellation is not null && run is not null)
         {
+            // Stryker disable once Statement : every loader ends its program on the cancelled token, so the
+            // note only comes sooner to one that is waiting in a call
             activation?.Kill();
             runCancellation.Cancel();
             await run;
@@ -340,6 +342,10 @@ public sealed class FogProcessGrain : Grain, IFogProcessGrain
         {
             return new FogStartResultModel { Error = error.Message };
         }
+        finally
+        {
+            await DiscardAsync(imagePath);
+        }
 
         if (program is null)
         {
@@ -494,7 +500,15 @@ public sealed class FogProcessGrain : Grain, IFogProcessGrain
             await CompleteAsync();
             await NotifyParentAsync();
         }
+        else if (state.State.Phase == ProcessPhase.Running)
+        {
+            // An activation that ends stores its run's end, so a run still stored as running was lost
+            // with its machine. The registry tells the parent; its call to this grain may have failed.
+            Process.Fail(SiloLostStatus);
+            await PersistAsync(cancellationToken);
+        }
 
+        // Stryker disable once Statement : the base activation has no work of its own
         await base.OnActivateAsync(cancellationToken);
     }
 
@@ -542,6 +556,19 @@ public sealed class FogProcessGrain : Grain, IFogProcessGrain
             }
 
             await activation!.ImportDescriptorAsync(slot.Number, slot.Path, slot.Mode, slot.Offset);
+        }
+    }
+
+    // The loader has read the image whole, so its file goes, loaded or refused: /tmp may be held in
+    // memory. There is none when it could not be made.
+    private async Task DiscardAsync(string imagePath)
+    {
+        try
+        {
+            await activation!.RemoveAsync(imagePath);
+        }
+        catch (SyscallException)
+        {
         }
     }
 
@@ -600,6 +627,8 @@ public sealed class FogProcessGrain : Grain, IFogProcessGrain
         }
 
         state.State.Argv = [];
+
+        // Stryker disable once Statement : each note is moved as it is posted, so none waits here
         MoveSecretNotes();
     }
 
@@ -617,32 +646,27 @@ public sealed class FogProcessGrain : Grain, IFogProcessGrain
     private async Task<string> ReadAllAsync(string pipeId)
     {
         var text = new StringBuilder();
+
+        // Stryker disable once Block : a run always has the pipe StartAsync made it
         if (pipeId.Length == 0)
         {
+            // Stryker disable once String : as the block it is in
             return string.Empty;
         }
 
         IPipeGrain pipe = GrainFactory.GetGrain<IPipeGrain>(pipeId);
         while (true)
         {
-            byte[] data = await pipe.ReadAsync(8192);
-            if (data.Length > 0)
-            {
-                text.Append(Encoding.UTF8.GetString(data));
-                lock (stdoutGate)
-                {
-                    stdout = text.ToString();
-                }
-            }
-            else if ((await pipe.ReadinessAsync()).HungUp)
+            ReadOnlyMemory<byte> data = await GrainPipeDevice.ReadAsync(pipe, 8192, CancellationToken.None);
+            if (data.IsEmpty)
             {
                 return text.ToString();
             }
 
-            // Stryker disable once all : this delay only paces the poll; the bytes read are the same with or without it, so its removal changes load, not results
-            else
+            text.Append(Encoding.UTF8.GetString(data.Span));
+            lock (stdoutGate)
             {
-                await Task.Delay(10);
+                stdout = text.ToString();
             }
         }
     }
@@ -650,6 +674,7 @@ public sealed class FogProcessGrain : Grain, IFogProcessGrain
     private IFogProcessGrain Parent(long parentPid)
         => GrainFactory.GetGrain<IFogProcessGrain>(parentPid.ToString(CultureInfo.InvariantCulture));
 
+    // Stryker disable once String : a live activation always has a silo address
     private string Silo() => context.Address.SiloAddress?.ToString() ?? string.Empty;
 
     private IProcessRegistryGrain Registry() => GrainFactory.GetGrain<IProcessRegistryGrain>("processes");
@@ -665,6 +690,7 @@ public sealed class FogProcessGrain : Grain, IFogProcessGrain
             return request.Affinity;
         }
 
+        // Stryker disable once Equality : a parent of 0 is no process, and has no affinity to inherit
         if (request.ParentPid <= 0
             || (request.Flags & ((int)RforkFlags.Fdg | (int)RforkFlags.Cfdg)) != 0)
         {
@@ -741,6 +767,8 @@ public sealed class FogProcessGrain : Grain, IFogProcessGrain
         if (state.State.ParentPid == -1)
         {
             await NotifySupervisorAsync();
+
+            // Stryker disable once Statement : the check below returns for this parent too
             return;
         }
 

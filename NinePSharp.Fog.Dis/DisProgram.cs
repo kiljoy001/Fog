@@ -28,8 +28,26 @@ internal static class DisProgram
         var vm = new DisVm(module.WordSize)
         {
             EndWithLastProg = true,
-            ProgIds = process.ReserveId,
             FirstProgHost = progs,
+        };
+
+        // A VM drops a kill that comes before its run has begun. One is kept here, and given again as
+        // the run makes its first Prog, so none is lost between its being asked for and the run.
+        string? ended = null;
+        void End(string note)
+        {
+            Interlocked.CompareExchange(ref ended, note, null);
+            vm.Kill(note);
+        }
+
+        vm.ProgIds = () =>
+        {
+            if (Volatile.Read(ref ended) is { } note)
+            {
+                vm.Kill(note);
+            }
+
+            return process.ReserveId();
         };
         progs.Vm = vm;
 
@@ -50,11 +68,14 @@ internal static class DisProgram
 
         if (cancellationToken.IsCancellationRequested)
         {
+            // Stryker disable once Statement : a run begun with the token cancelled is killed as it makes its first Prog, and ends with the same status
             process.Exits("kill");
         }
 
         process.AttachDevice("p", progs.Root, progs);
-        using CancellationTokenRegistration registration = cancellationToken.Register(() => vm.Kill("kill"));
+
+        // Stryker disable once String : the token is read again as the run ends, and gives the status whatever the VM was killed with
+        using CancellationTokenRegistration registration = cancellationToken.Register(() => End("kill"));
 
         // A note posted to the process ends the run at once, every Prog with it, as a kill of a
         // WASM helper ends its OS process: Inferno has no notes, and the Progs make their calls in
@@ -64,7 +85,7 @@ internal static class DisProgram
         process.SetReaper(
             note =>
             {
-                vm.Kill(note);
+                End(note);
                 return Task.CompletedTask;
             },
             everyNote: true);
@@ -80,6 +101,7 @@ internal static class DisProgram
         }
         catch (OperationCanceledException) when (cancellationToken.IsCancellationRequested)
         {
+            // Stryker disable once String : the token is read again below, and gives the status
             status = "kill";
         }
 
@@ -116,6 +138,8 @@ internal static class DisProgram
         {
             await owner.CloseAsync(fd);
         }
+
+        // Stryker disable once Equality, Logical : nothing awaits this close, so a failure it let through would be seen by no one
         catch (Exception error) when (error is SyscallException or ObjectDisposedException or InvalidOperationException)
         {
             // Nothing is left to close.

@@ -11,7 +11,8 @@ public interface ISupervisorGrain : IGrainWithStringKey
     /// <summary>Delivers one child's terminal message to the supervisor.</summary>
     Task DeliverWaitAsync(FogWaitmsgModel message);
 
-    /// <summary>Waits for the next terminal message.</summary>
+    /// <summary>Waits for the next terminal message, however long that takes.</summary>
+    [ResponseTimeout(ProcessWait.Limit)]
     Task<FogWaitmsgModel> WaitAsync(CancellationToken cancellationToken);
 
     /// <summary>Gets the adopted PIDs.</summary>

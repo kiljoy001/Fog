@@ -14,7 +14,7 @@ public sealed class SupervisorState
     [Id(0)]
     public List<long> Adopted { get; set; } = [];
 
-    /// <summary>Gets or sets the observed terminal messages.</summary>
+    /// <summary>Gets or sets the terminal messages not yet waited for.</summary>
     [Id(1)]
     public List<FogWaitmsgModel> Waits { get; set; } = [];
 
@@ -61,8 +61,26 @@ public sealed class SupervisorGrain : Grain, ISupervisorGrain
 
     /// <inheritdoc/>
     public async Task<FogWaitmsgModel> WaitAsync(CancellationToken cancellationToken)
-        => await waits.Reader.ReadAsync(cancellationToken);
+    {
+        FogWaitmsgModel message = await waits.Reader.ReadAsync(cancellationToken);
+        state.State.Waits.Remove(message);
+
+        // The message is taken now, whether or not the caller still waits.
+        await state.WriteStateAsync(CancellationToken.None);
+        return message;
+    }
 
     /// <inheritdoc/>
     public Task<long[]> AdoptedAsync() => Task.FromResult(state.State.Adopted.ToArray());
+
+    /// <summary>Puts the messages an earlier activation was not asked for back in line.</summary>
+    public override Task OnActivateAsync(CancellationToken cancellationToken)
+    {
+        foreach (FogWaitmsgModel message in state.State.Waits)
+        {
+            waits.Writer.TryWrite(message);
+        }
+
+        return Task.CompletedTask;
+    }
 }

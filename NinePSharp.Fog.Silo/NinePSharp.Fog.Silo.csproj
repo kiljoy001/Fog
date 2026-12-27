@@ -1,0 +1,28 @@
+<Project Sdk="Microsoft.NET.Sdk">
+
+  <PropertyGroup>
+    <TargetFramework>net10.0</TargetFramework>
+    <ImplicitUsings>enable</ImplicitUsings>
+    <Nullable>enable</Nullable>
+    <IsPackable>false</IsPackable>
+  </PropertyGroup>
+
+  <ItemGroup>
+    <PackageReference Include="Microsoft.Orleans.Runtime" Version="10.3.1" />
+  </ItemGroup>
+
+  <ItemGroup>
+    <ProjectReference Include="..\NinePSharp.Fog.Dis\NinePSharp.Fog.Dis.csproj" />
+    <ProjectReference Include="..\NinePSharp.Fog.Kernel\NinePSharp.Fog.Kernel.csproj" />
+    <ProjectReference Include="..\NinePSharp.Fog.Membership\NinePSharp.Fog.Membership.csproj" />
+    <ProjectReference Include="..\NinePSharp.Fog.Namespaces\NinePSharp.Fog.Namespaces.csproj" />
+    <ProjectReference Include="..\NinePSharp.Fog.ProcessGrains\NinePSharp.Fog.ProcessGrains.csproj" />
+    <ProjectReference Include="..\NinePSharp.Fog.Wasm\NinePSharp.Fog.Wasm.csproj" />
+    <ProjectReference Include="..\NinePSharp.Fog.Wasm.Helper\NinePSharp.Fog.Wasm.Helper.csproj" />
+  </ItemGroup>
+
+  <ItemGroup>
+    <InternalsVisibleTo Include="NinePSharp.Fog.Silo.Tests" />
+  </ItemGroup>
+
+</Project>

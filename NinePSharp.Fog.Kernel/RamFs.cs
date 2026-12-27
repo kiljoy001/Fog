@@ -36,6 +36,18 @@ internal sealed class RamFs : IResourceDataOperations, IResourceWStatOperations
 
     public ResourceHandle Root => Handle(0, nodes[0]);
 
+    // Whether the root holds nothing.
+    public bool IsEmpty
+    {
+        get
+        {
+            lock (gate)
+            {
+                return nodes[0].Children.Count == 0;
+            }
+        }
+    }
+
     private uint Now => (uint)clock.GetUtcNow().ToUnixTimeSeconds();
 
     public RamFs Copy()
@@ -49,6 +61,15 @@ internal sealed class RamFs : IResourceDataOperations, IResourceWStatOperations
             }
 
             return copy;
+        }
+    }
+
+    // The directory a file is in, or none for the root.
+    public ResourceHandle? Parent(ResourceHandle resource)
+    {
+        lock (gate)
+        {
+            return nodes[resource.Identity.Path].Parent is { } parent ? Handle(parent, nodes[parent]) : null;
         }
     }
 
